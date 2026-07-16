@@ -1,0 +1,145 @@
+openapi: 3.1.0
+info:
+    title: KodiYT Media API
+    version: 0.1.0
+servers:
+    - url: /api/media/v1
+paths:
+    /catalog/search:
+        get:
+            operationId: searchMediaCatalog
+            parameters:
+                - { name: q, in: query, required: true, schema: { type: string } }
+                - { name: type, in: query, schema: { $ref: "#/components/schemas/MediaType" } }
+                - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 24 } }
+            responses:
+                "200":
+                    description: Matching canonical media
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [items]
+                                properties:
+                                    items:
+                                        type: array
+                                        items: { $ref: "#/components/schemas/CatalogResult" }
+                "503": { $ref: "#/components/responses/NotConfigured" }
+    /requests:
+        get:
+            operationId: listMediaRequests
+            responses:
+                "200":
+                    description: Requests ordered newest first
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [items]
+                                properties:
+                                    items:
+                                        type: array
+                                        items: { $ref: "#/components/schemas/MediaRequest" }
+        post:
+            operationId: createMediaRequest
+            parameters:
+                - name: Idempotency-Key
+                  in: header
+                  schema: { type: string, maxLength: 200 }
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: "#/components/schemas/CreateMediaRequest" }
+            responses:
+                "201":
+                    description: Created, or the existing result of an idempotent retry
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/MediaRequest" }
+                "400": { $ref: "#/components/responses/InvalidRequest" }
+    /requests/{id}:
+        get:
+            operationId: getMediaRequest
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+            responses:
+                "200":
+                    description: Request state
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/MediaRequest" }
+                "404": { $ref: "#/components/responses/NotFound" }
+components:
+    schemas:
+        MediaType:
+            type: string
+            enum: [movie, tv]
+        MediaRef:
+            type: object
+            required: [source, type, id]
+            properties:
+                source: { type: string, examples: [tmdb] }
+                type: { $ref: "#/components/schemas/MediaType" }
+                id: { type: string }
+        RequestScope:
+            type: object
+            required: [kind]
+            properties:
+                kind: { type: string, enum: [movie, show, season, episode] }
+                season: { type: integer, minimum: 0 }
+                episode: { type: integer, minimum: 1 }
+        CreateMediaRequest:
+            type: object
+            required: [media, title, scope, qualityProfile, requestedBy]
+            properties:
+                media: { $ref: "#/components/schemas/MediaRef" }
+                title: { type: string }
+                scope: { $ref: "#/components/schemas/RequestScope" }
+                qualityProfile: { type: string }
+                requestedBy: { type: string }
+        MediaRequest:
+            allOf:
+                - { $ref: "#/components/schemas/CreateMediaRequest" }
+                - type: object
+                  required: [id, status, createdAt, updatedAt]
+                  properties:
+                      id: { type: string }
+                      status:
+                          type: string
+                          enum: [requested, searching, downloading, importing, available, failed, cancelled]
+                      correlationId: { type: string }
+                      error: { type: string }
+                      createdAt: { type: string, format: date-time }
+                      updatedAt: { type: string, format: date-time }
+        CatalogResult:
+            type: object
+            required: [media, title, inLibrary]
+            properties:
+                media: { $ref: "#/components/schemas/MediaRef" }
+                title: { type: string }
+                year: { type: integer }
+                overview: { type: string }
+                posterUrl: { type: string, format: uri }
+                inLibrary: { type: boolean }
+                requestId: { type: string }
+        APIError:
+            type: object
+            required: [error]
+            properties:
+                error:
+                    type: object
+                    required: [code, message]
+                    properties:
+                        code: { type: string }
+                        message: { type: string }
+    responses:
+        InvalidRequest:
+            description: Invalid request
+            content: { application/json: { schema: { $ref: "#/components/schemas/APIError" } } }
+        NotFound:
+            description: Not found
+            content: { application/json: { schema: { $ref: "#/components/schemas/APIError" } } }
+        NotConfigured:
+            description: Provider not configured
+            content: { application/json: { schema: { $ref: "#/components/schemas/APIError" } } }
