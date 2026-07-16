@@ -81,6 +81,38 @@ const (
 	RequestStatusCancelled   RequestStatus = "cancelled"
 )
 
+func (status RequestStatus) IsTerminal() bool {
+	return status == RequestStatusAvailable || status == RequestStatusFailed || status == RequestStatusCancelled
+}
+
+func (status RequestStatus) CanTransitionTo(next RequestStatus) bool {
+	if status == next {
+		return true
+	}
+	allowed := map[RequestStatus]map[RequestStatus]bool{
+		RequestStatusRequested: {
+			RequestStatusSearching: true,
+			RequestStatusCancelled: true,
+			RequestStatusFailed:    true,
+		},
+		RequestStatusSearching: {
+			RequestStatusDownloading: true,
+			RequestStatusCancelled:   true,
+			RequestStatusFailed:      true,
+		},
+		RequestStatusDownloading: {
+			RequestStatusImporting: true,
+			RequestStatusCancelled: true,
+			RequestStatusFailed:    true,
+		},
+		RequestStatusImporting: {
+			RequestStatusAvailable: true,
+			RequestStatusFailed:    true,
+		},
+	}
+	return allowed[status][next]
+}
+
 type MediaRequest struct {
 	ID             string        `json:"id"`
 	Media          MediaRef      `json:"media"`

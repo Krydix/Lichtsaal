@@ -54,3 +54,37 @@ func TestCreateRequestCommandValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestStatusTransitions(t *testing.T) {
+	valid := [][2]RequestStatus{
+		{RequestStatusRequested, RequestStatusSearching},
+		{RequestStatusSearching, RequestStatusDownloading},
+		{RequestStatusDownloading, RequestStatusImporting},
+		{RequestStatusImporting, RequestStatusAvailable},
+		{RequestStatusDownloading, RequestStatusCancelled},
+		{RequestStatusSearching, RequestStatusFailed},
+	}
+	for _, transition := range valid {
+		if !transition[0].CanTransitionTo(transition[1]) {
+			t.Errorf("expected %s -> %s to be valid", transition[0], transition[1])
+		}
+	}
+
+	invalid := [][2]RequestStatus{
+		{RequestStatusRequested, RequestStatusAvailable},
+		{RequestStatusAvailable, RequestStatusCancelled},
+		{RequestStatusFailed, RequestStatusSearching},
+		{RequestStatusImporting, RequestStatusCancelled},
+	}
+	for _, transition := range invalid {
+		if transition[0].CanTransitionTo(transition[1]) {
+			t.Errorf("expected %s -> %s to be invalid", transition[0], transition[1])
+		}
+	}
+	if !RequestStatusAvailable.IsTerminal() || !RequestStatusFailed.IsTerminal() || !RequestStatusCancelled.IsTerminal() {
+		t.Fatal("available, failed, and cancelled must be terminal")
+	}
+	if RequestStatusDownloading.IsTerminal() {
+		t.Fatal("downloading must not be terminal")
+	}
+}

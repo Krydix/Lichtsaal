@@ -98,7 +98,7 @@ func (s *Service) CancelRequest(ctx context.Context, id, actorID, correlationID 
 	if request.Status == RequestStatusCancelled {
 		return request, nil
 	}
-	if request.Status == RequestStatusAvailable || request.Status == RequestStatusImporting || request.Status == RequestStatusFailed {
+	if !request.Status.CanTransitionTo(RequestStatusCancelled) {
 		return MediaRequest{}, fmt.Errorf("%w: request in %q state cannot be cancelled", ErrConflict, request.Status)
 	}
 
