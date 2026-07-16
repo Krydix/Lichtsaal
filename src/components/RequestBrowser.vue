@@ -4,12 +4,16 @@
             <div>
                 <p class="eyebrow">{{ section === "activity" ? "Request queue" : "Request something new" }}</p>
                 <h1>{{ title }}</h1>
+                <p v-if="section !== 'activity'" class="request-heading-copy">
+                    {{ query && !loading ? `Results for “${query}”` : `Popular ${title.toLowerCase()} to discover` }}
+                </p>
             </div>
             <form v-if="section !== 'activity'" class="library-tools request-tools" @submit.prevent="search">
                 <input
                     v-model.trim="query"
                     :aria-label="`Search requestable ${title.toLowerCase()}`"
                     :placeholder="`Search ${title.toLowerCase()}`"
+                    autocomplete="off"
                 />
                 <select v-model="qualityProfile" aria-label="Quality profile">
                     <option value="1080p">1080p</option>
@@ -17,14 +21,20 @@
                     <option value="any">Any quality</option>
                 </select>
                 <button class="button primary" :disabled="loading || !query">
-                    {{ loading ? "Searching…" : "Search" }}
+                    {{ loading && query ? "Searching…" : "Search" }}
+                </button>
+                <button v-if="query" class="button secondary request-clear" type="button" @click="clearSearch">
+                    Clear
                 </button>
             </form>
             <button v-else class="button secondary" :disabled="loading" @click="loadActivity">Refresh</button>
         </div>
 
-        <p v-if="error" class="notice error-text">{{ error }}</p>
-        <p v-if="message" class="notice request-success">{{ message }}</p>
+        <div v-if="error" class="notice error-text request-error" role="alert">
+            <span>{{ error }}</span>
+            <button class="text-button" @click="retry">Try again</button>
+        </div>
+        <p v-if="message" class="notice request-success" role="status">{{ message }}</p>
 
         <div v-if="section === 'activity' && requests.length" class="request-activity">
             <article v-for="item in requests" :key="item.id" class="request-activity-item">
@@ -47,25 +57,58 @@
             </article>
         </div>
 
-        <div v-else-if="section !== 'activity' && results.length" class="poster-grid request-grid">
+        <div v-else-if="section !== 'activity' && results.length" class="poster-grid request-grid" aria-live="polite">
             <article v-for="item in results" :key="`${item.media.source}:${item.media.id}`" class="request-card">
-                <div class="poster-art">
-                    <img v-if="item.posterUrl" :src="item.posterUrl" :alt="`${item.title} poster`" loading="lazy" />
-                    <span v-else aria-hidden="true">{{ item.media.type === "movie" ? "▰" : "▣" }}</span>
-                    <span v-if="item.inLibrary" class="request-availability">In library</span>
-                </div>
-                <div class="request-card-copy">
-                    <strong>{{ item.title }}</strong>
-                    <small>{{ item.year || "Year unknown" }}</small>
-                </div>
                 <button
-                    class="button primary request-button"
-                    :disabled="item.inLibrary || requesting === item.media.id"
-                    @click="requestMedia(item)"
+                    class="request-card-open"
+                    :aria-label="`View details for ${item.title}`"
+                    @click="openDetails(item, $event)"
                 >
-                    {{ item.inLibrary ? "Available" : requesting === item.media.id ? "Requesting…" : "Request" }}
+                    <span class="poster-art">
+                        <img v-if="item.posterUrl" :src="item.posterUrl" :alt="`${item.title} poster`" loading="lazy" />
+                        <span v-else aria-hidden="true">{{ item.media.type === "movie" ? "▰" : "▣" }}</span>
+                        <span v-if="item.inLibrary" class="request-availability">In library</span>
+                        <span v-else-if="item.requestId" class="request-availability requested">{{
+                            item.media.type === "movie" ? "Already requested" : "Has requests"
+                        }}</span>
+                        <span class="request-detail-hint" aria-hidden="true">Details</span>
+                    </span>
+                    <span class="request-card-copy">
+                        <strong>{{ item.title }}</strong>
+                        <small>{{ item.year || "Year unknown" }}</small>
+                    </span>
+                </button>
+                <button
+                    v-if="item.requestId && item.media.type === 'movie'"
+                    class="button secondary request-button"
+                    @click="openActivity"
+                >
+                    View activity
+                </button>
+                <button v-else-if="item.inLibrary" class="button secondary request-button" disabled>Available</button>
+                <button
+                    v-else-if="item.media.type === 'movie'"
+                    class="button primary request-button"
+                    :disabled="Boolean(requesting)"
+                    @click="requestMedia(item, { kind: 'movie' })"
+                >
+                    {{ isRequesting(item, { kind: "movie" }) ? "Requesting…" : "Request" }}
+                </button>
+                <button v-else class="button secondary request-button" @click="openDetails(item, $event)">
+                    Choose episodes
+                </button>
+                <button
+                    v-if="item.requestId && item.media.type === 'tv'"
+                    class="text-button request-card-activity"
+                    @click="openActivity"
+                >
+                    Has requests · View activity
                 </button>
             </article>
+        </div>
+
+        <div v-else-if="loading && section !== 'activity'" class="poster-grid request-grid" aria-label="Loading titles">
+            <span v-for="index in 12" :key="index" class="poster-placeholder" />
         </div>
 
         <div v-else-if="!loading" class="empty-state request-empty">
@@ -73,11 +116,212 @@
             <h2>{{ emptyTitle }}</h2>
             <p>{{ emptyMessage }}</p>
         </div>
+
+        <Teleport to="body">
+            <div v-if="selected" class="request-dialog-backdrop" @mousedown.self="closeDetails">
+                <section
+                    ref="dialogPanel"
+                    class="request-dialog"
+                    role="dialog"
+                    aria-modal="true"
+                    :aria-labelledby="detailTitleId"
+                    tabindex="-1"
+                >
+                    <button class="request-dialog-close" aria-label="Close details" @click="closeDetails">×</button>
+                    <div
+                        class="request-detail-hero"
+                        :class="{ 'has-backdrop': selected.backdropUrl }"
+                        :style="selected.backdropUrl ? { backgroundImage: `url(${selected.backdropUrl})` } : {}"
+                    >
+                        <div class="request-detail-shade" />
+                        <img
+                            v-if="selected.posterUrl"
+                            class="request-detail-poster"
+                            :src="selected.posterUrl"
+                            :alt="`${selected.title} poster`"
+                        />
+                        <div v-else class="request-detail-poster placeholder" aria-hidden="true">
+                            {{ selected.media.type === "movie" ? "▰" : "▣" }}
+                        </div>
+                        <div class="request-detail-copy">
+                            <p class="eyebrow">{{ selected.media.type === "movie" ? "Movie" : "TV show" }}</p>
+                            <h2 :id="detailTitleId">{{ selected.title }}</h2>
+                            <p class="request-detail-meta">{{ detailMetadata }}</p>
+                            <p v-if="genreLabel" class="request-detail-genres">{{ genreLabel }}</p>
+                            <p v-if="selected.overview" class="request-detail-overview">{{ selected.overview }}</p>
+                        </div>
+                    </div>
+
+                    <div class="request-detail-body">
+                        <p v-if="detailLoading" class="request-detail-loading" role="status">Loading full details…</p>
+                        <div v-if="detailError" class="notice error-text request-error" role="alert">
+                            <span>{{ detailError }}</span>
+                            <button class="text-button" @click="loadDetails">Try again</button>
+                        </div>
+
+                        <div class="request-detail-actions">
+                            <label>
+                                <span>Quality</span>
+                                <select v-model="qualityProfile" aria-label="Request quality profile">
+                                    <option value="1080p">1080p</option>
+                                    <option value="4k">4K</option>
+                                    <option value="any">Any quality</option>
+                                </select>
+                            </label>
+                            <button
+                                v-if="selected.requestId && selected.media.type === 'movie'"
+                                class="button secondary"
+                                @click="openActivity"
+                            >
+                                Already requested · View activity
+                            </button>
+                            <button v-else-if="selected.inLibrary" class="button secondary" disabled>In library</button>
+                            <button
+                                v-else
+                                class="button primary"
+                                :disabled="Boolean(requesting)"
+                                @click="
+                                    requestMedia(selected, { kind: selected.media.type === 'movie' ? 'movie' : 'show' })
+                                "
+                            >
+                                {{
+                                    isRequesting(selected, { kind: selected.media.type === "movie" ? "movie" : "show" })
+                                        ? "Requesting…"
+                                        : selected.media.type === "movie"
+                                          ? "Request movie"
+                                          : "Request full show"
+                                }}
+                            </button>
+                            <button
+                                v-if="selected.requestId && selected.media.type === 'tv'"
+                                class="text-button request-detail-activity"
+                                @click="openActivity"
+                            >
+                                Has requests · View activity
+                            </button>
+                        </div>
+
+                        <section
+                            v-if="selected.media.type === 'tv' && selected.seasons?.length"
+                            class="request-seasons"
+                        >
+                            <div class="request-section-heading">
+                                <div>
+                                    <p class="eyebrow">Browse episodes</p>
+                                    <h3>Seasons</h3>
+                                </div>
+                                <small>{{ selected.seasons.length }} seasons</small>
+                            </div>
+
+                            <article v-for="season in selected.seasons" :key="season.number" class="request-season">
+                                <div class="request-season-summary">
+                                    <button
+                                        class="request-season-open"
+                                        :aria-expanded="openSeason === season.number"
+                                        @click="toggleSeason(season)"
+                                    >
+                                        <img v-if="season.posterUrl" :src="season.posterUrl" alt="" loading="lazy" />
+                                        <span v-else class="request-season-placeholder" aria-hidden="true"
+                                            >S{{ season.number }}</span
+                                        >
+                                        <span>
+                                            <strong>{{ season.name || seasonName(season.number) }}</strong>
+                                            <small>
+                                                {{ season.episodeCount || "Unknown" }} episodes<span
+                                                    v-if="season.airDate"
+                                                >
+                                                    · {{ formatDate(season.airDate) }}</span
+                                                >
+                                            </small>
+                                        </span>
+                                        <b aria-hidden="true">{{ openSeason === season.number ? "−" : "+" }}</b>
+                                    </button>
+                                    <button
+                                        class="button secondary request-season-button"
+                                        :disabled="selected.inLibrary || Boolean(requesting)"
+                                        @click="requestMedia(selected, { kind: 'season', season: season.number })"
+                                    >
+                                        {{
+                                            isRequesting(selected, { kind: "season", season: season.number })
+                                                ? "Requesting…"
+                                                : "Request season"
+                                        }}
+                                    </button>
+                                </div>
+
+                                <div v-if="openSeason === season.number" class="request-episodes">
+                                    <p v-if="seasonLoading === season.number" class="request-detail-loading">
+                                        Loading episodes…
+                                    </p>
+                                    <div
+                                        v-else-if="seasonErrors[season.number]"
+                                        class="notice error-text request-error"
+                                        role="alert"
+                                    >
+                                        <span>{{ seasonErrors[season.number] }}</span>
+                                        <button class="text-button" @click="loadSeason(season.number, true)">
+                                            Try again
+                                        </button>
+                                    </div>
+                                    <article
+                                        v-for="episode in seasonData[season.number]?.episodes ?? []"
+                                        v-else
+                                        :key="episode.number"
+                                        class="request-episode"
+                                    >
+                                        <img v-if="episode.stillUrl" :src="episode.stillUrl" alt="" loading="lazy" />
+                                        <span v-else class="request-episode-placeholder" aria-hidden="true"
+                                            >E{{ episode.number }}</span
+                                        >
+                                        <div>
+                                            <strong
+                                                >{{ episode.number }}.
+                                                {{ episode.name || `Episode ${episode.number}` }}</strong
+                                            >
+                                            <small v-if="episode.airDate">{{ formatDate(episode.airDate) }}</small>
+                                            <p v-if="episode.overview">{{ episode.overview }}</p>
+                                        </div>
+                                        <button
+                                            class="button secondary"
+                                            :aria-label="`Request ${episode.name || `episode ${episode.number}`}`"
+                                            :disabled="selected.inLibrary || Boolean(requesting)"
+                                            @click="
+                                                requestMedia(selected, {
+                                                    kind: 'episode',
+                                                    season: season.number,
+                                                    episode: episode.number,
+                                                })
+                                            "
+                                        >
+                                            {{
+                                                isRequesting(selected, {
+                                                    kind: "episode",
+                                                    season: season.number,
+                                                    episode: episode.number,
+                                                })
+                                                    ? "Requesting…"
+                                                    : "Request"
+                                            }}
+                                        </button>
+                                    </article>
+                                    <p
+                                        v-if="seasonData[season.number] && !seasonData[season.number].episodes?.length"
+                                        class="request-detail-loading"
+                                    >
+                                        No episode details are available for this season.
+                                    </p>
+                                </div>
+                            </article>
+                        </section>
+                    </div>
+                </section>
+            </div>
+        </Teleport>
     </section>
 </template>
 
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { api } from "../api.js";
 
 const props = defineProps({
@@ -87,6 +331,7 @@ const props = defineProps({
         validator: value => ["movies", "tvshows", "activity"].includes(value),
     },
 });
+const emit = defineEmits(["open-activity"]);
 
 const query = ref("");
 const qualityProfile = ref("1080p");
@@ -97,20 +342,63 @@ const requesting = ref("");
 const cancelling = ref("");
 const error = ref("");
 const message = ref("");
+const selected = ref(null);
+const detailLoading = ref(false);
+const detailError = ref("");
+const dialogPanel = ref(null);
+const openSeason = ref(null);
+const seasonData = ref({});
+const seasonErrors = ref({});
+const seasonLoading = ref(null);
+let detailOpener = null;
 
 const title = computed(() => {
     if (props.section === "tvshows") return "TV Shows";
     if (props.section === "activity") return "Activity";
     return "Movies";
 });
+const mediaType = computed(() => (props.section === "movies" ? "movie" : "tv"));
 const emptyTitle = computed(() => {
     if (props.section === "activity") return "No requests yet";
-    return `Search for ${title.value.toLowerCase()}`;
+    return query.value ? "No matching titles" : `No ${title.value.toLowerCase()} to show`;
 });
 const emptyMessage = computed(() => {
     if (props.section === "activity") return "Requested, downloading, and recently available media will appear here.";
-    return `Find a ${props.section === "movies" ? "movie" : "show"} by title, then request it with one click.`;
+    if (query.value) return "Try another title or clear the search to return to Discover.";
+    return "The catalog did not return any titles. Try refreshing in a moment.";
 });
+const detailTitleId = computed(() => `request-detail-${selected.value?.media?.id ?? "title"}`);
+const genreLabel = computed(() =>
+    (selected.value?.genres ?? [])
+        .map(genre => (typeof genre === "string" ? genre : genre.name))
+        .filter(Boolean)
+        .join(" · "),
+);
+const detailMetadata = computed(() => {
+    if (!selected.value) return "";
+    const parts = [];
+    if (selected.value.year) parts.push(selected.value.year);
+    else if (selected.value.releaseDate) parts.push(new Date(selected.value.releaseDate).getFullYear());
+    if (selected.value.runtimeMinutes) parts.push(formatRuntime(selected.value.runtimeMinutes));
+    if (selected.value.releaseDate) parts.push(formatDate(selected.value.releaseDate));
+    return parts.join(" · ") || "Details unavailable";
+});
+
+async function loadDiscover() {
+    if (loading.value || props.section === "activity") return;
+    loading.value = true;
+    error.value = "";
+    message.value = "";
+    try {
+        const payload = await api.discoverMedia(mediaType.value, 24);
+        results.value = payload.items ?? [];
+    } catch (caught) {
+        error.value = `Couldn’t load ${title.value.toLowerCase()}. ${caught.message}`;
+        results.value = [];
+    } finally {
+        loading.value = false;
+    }
+}
 
 async function search() {
     if (!query.value || loading.value) return;
@@ -118,38 +406,138 @@ async function search() {
     error.value = "";
     message.value = "";
     try {
-        const payload = await api.mediaCatalog(query.value, props.section === "movies" ? "movie" : "tv");
+        const payload = await api.mediaCatalog(query.value, mediaType.value);
         results.value = payload.items ?? [];
     } catch (caught) {
-        error.value = caught.message;
+        error.value = `Search failed. ${caught.message}`;
         results.value = [];
     } finally {
         loading.value = false;
     }
 }
 
-async function requestMedia(item) {
-    if (requesting.value) return;
-    requesting.value = item.media.id;
+async function clearSearch() {
+    query.value = "";
+    await loadDiscover();
+}
+
+async function openDetails(item, event) {
+    detailOpener = event?.currentTarget ?? document.activeElement;
+    selected.value = { ...item };
+    detailError.value = "";
+    openSeason.value = null;
+    seasonData.value = {};
+    seasonErrors.value = {};
+    document.body.classList.add("request-dialog-open");
+    document.addEventListener("keydown", handleDialogKeydown);
+    await nextTick();
+    dialogPanel.value?.focus();
+    await loadDetails();
+}
+
+async function loadDetails() {
+    if (!selected.value) return;
+    const identity = `${selected.value.media.type}:${selected.value.media.id}`;
+    detailLoading.value = true;
+    detailError.value = "";
+    try {
+        const payload = await api.mediaDetails(selected.value.media.type, selected.value.media.id);
+        const details = payload.item ?? payload;
+        if (`${selected.value?.media?.type}:${selected.value?.media?.id}` !== identity) return;
+        selected.value = { ...selected.value, ...details, media: details.media ?? selected.value.media };
+    } catch (caught) {
+        detailError.value = `Couldn’t load full details. ${caught.message}`;
+    } finally {
+        detailLoading.value = false;
+    }
+}
+
+function closeDetails() {
+    selected.value = null;
+    detailError.value = "";
+    openSeason.value = null;
+    document.body.classList.remove("request-dialog-open");
+    document.removeEventListener("keydown", handleDialogKeydown);
+    nextTick(() => detailOpener?.focus?.());
+}
+
+function handleDialogKeydown(event) {
+    if (event.key === "Escape") {
+        event.preventDefault();
+        closeDetails();
+        return;
+    }
+    if (event.key !== "Tab" || !dialogPanel.value) return;
+    const focusable = [
+        ...dialogPanel.value.querySelectorAll("button:not(:disabled), select:not(:disabled), [tabindex='0']"),
+    ];
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+    }
+}
+
+async function toggleSeason(season) {
+    if (openSeason.value === season.number) {
+        openSeason.value = null;
+        return;
+    }
+    openSeason.value = season.number;
+    await loadSeason(season.number);
+}
+
+async function loadSeason(number, force = false) {
+    if (!selected.value || (!force && seasonData.value[number])) return;
+    seasonLoading.value = number;
+    seasonErrors.value = { ...seasonErrors.value, [number]: "" };
+    try {
+        const payload = await api.mediaSeason(selected.value.media.id, number);
+        seasonData.value = { ...seasonData.value, [number]: payload.season ?? payload };
+    } catch (caught) {
+        seasonErrors.value = { ...seasonErrors.value, [number]: `Couldn’t load this season. ${caught.message}` };
+    } finally {
+        seasonLoading.value = null;
+    }
+}
+
+async function requestMedia(item, scope) {
+    if (requesting.value || item.inLibrary || (item.media.type === "movie" && item.requestId)) return;
+    requesting.value = scopeKey(item, scope);
     error.value = "";
     message.value = "";
     try {
-        await api.createMediaRequest(
+        const created = await api.createMediaRequest(
             {
                 media: item.media,
                 title: item.title,
-                scope: { kind: item.media.type === "movie" ? "movie" : "show" },
+                scope,
                 qualityProfile: qualityProfile.value,
                 requestedBy: "user:local",
             },
             requestKey(),
         );
-        message.value = `${item.title} was added to Activity.`;
+        const requestId = created.id ?? "requested";
+        results.value = results.value.map(candidate =>
+            sameMedia(candidate, item) ? { ...candidate, requestId } : candidate,
+        );
+        if (selected.value && sameMedia(selected.value, item)) selected.value = { ...selected.value, requestId };
+        message.value = `${item.title} (${scopeDescription(scope)}) was added to Activity.`;
     } catch (caught) {
-        error.value = caught.message;
+        error.value = `Couldn’t create the request. ${caught.message}`;
     } finally {
         requesting.value = "";
     }
+}
+
+function openActivity() {
+    closeDetails();
+    emit("open-activity");
 }
 
 async function loadActivity() {
@@ -160,7 +548,7 @@ async function loadActivity() {
         const payload = await api.mediaRequests();
         requests.value = payload.items ?? [];
     } catch (caught) {
-        error.value = caught.message;
+        error.value = `Couldn’t load request activity. ${caught.message}`;
         requests.value = [];
     } finally {
         loading.value = false;
@@ -174,10 +562,15 @@ async function cancel(item) {
         const updated = await api.cancelMediaRequest(item.id);
         requests.value = requests.value.map(candidate => (candidate.id === updated.id ? updated : candidate));
     } catch (caught) {
-        error.value = caught.message;
+        error.value = `Couldn’t cancel ${item.title}. ${caught.message}`;
     } finally {
         cancelling.value = "";
     }
+}
+
+function retry() {
+    if (props.section === "activity") return loadActivity();
+    return query.value ? search() : loadDiscover();
 }
 
 function canCancel(item) {
@@ -190,6 +583,45 @@ function scopeLabel(item) {
     return item.scope.kind === "show" ? "Full show" : "Movie";
 }
 
+function scopeDescription(scope) {
+    if (scope.kind === "season") return `Season ${scope.season}`;
+    if (scope.kind === "episode") return `S${scope.season}E${scope.episode}`;
+    return scope.kind === "show" ? "full show" : "movie";
+}
+
+function scopeKey(item, scope) {
+    return [item.media.id, scope.kind, scope.season, scope.episode].filter(value => value !== undefined).join(":");
+}
+
+function isRequesting(item, scope) {
+    return requesting.value === scopeKey(item, scope);
+}
+
+function sameMedia(left, right) {
+    return (
+        left.media.source === right.media.source &&
+        left.media.type === right.media.type &&
+        left.media.id === right.media.id
+    );
+}
+
+function seasonName(number) {
+    return number === 0 ? "Specials" : `Season ${number}`;
+}
+
+function formatRuntime(minutes) {
+    const hours = Math.floor(minutes / 60);
+    const remainder = minutes % 60;
+    return hours ? `${hours}h ${remainder}m` : `${remainder}m`;
+}
+
+function formatDate(value) {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime())
+        ? value
+        : new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" }).format(date);
+}
+
 function requestKey() {
     return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
@@ -197,12 +629,19 @@ function requestKey() {
 watch(
     () => props.section,
     section => {
+        closeDetails();
         query.value = "";
         results.value = [];
         error.value = "";
         message.value = "";
         if (section === "activity") void loadActivity();
+        else void loadDiscover();
     },
     { immediate: true },
 );
+
+onBeforeUnmount(() => {
+    document.body.classList.remove("request-dialog-open");
+    document.removeEventListener("keydown", handleDialogKeydown);
+});
 </script>

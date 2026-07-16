@@ -488,7 +488,11 @@
                 </template>
             </section>
 
-            <RequestBrowser v-else-if="view === 'request-browser'" :section="requestSection" />
+            <RequestBrowser
+                v-else-if="view === 'request-browser'"
+                :section="requestSection"
+                @open-activity="openRequests('activity')"
+            />
 
             <section v-else-if="view === 'remote'" class="page remote-page">
                 <div class="page-heading">

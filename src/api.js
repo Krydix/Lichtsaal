@@ -42,6 +42,11 @@ export const api = {
     discoverKodi: () => request("/api/devices/discover"),
     mediaCatalog: (query, type = "movie") =>
         request(`/api/media/v1/catalog/search?q=${encodeURIComponent(query)}&type=${encodeURIComponent(type)}`),
+    discoverMedia: (type = "movie", limit = 24) =>
+        request(`/api/media/v1/catalog/discover?type=${encodeURIComponent(type)}&limit=${encodeURIComponent(limit)}`),
+    mediaDetails: (type, id) => request(`/api/media/v1/catalog/${encodeURIComponent(type)}/${encodeURIComponent(id)}`),
+    mediaSeason: (id, season) =>
+        request(`/api/media/v1/catalog/tv/${encodeURIComponent(id)}/seasons/${encodeURIComponent(season)}`),
     mediaRequests: () => request("/api/media/v1/requests"),
     mediaRequest: id => request(`/api/media/v1/requests/${encodeURIComponent(id)}`),
     createMediaRequest: (payload, idempotencyKey = "") =>
