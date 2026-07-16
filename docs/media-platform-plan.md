@@ -10,18 +10,18 @@ The application manages media the user is authorized to access. Reference projec
 
 ## Reference map
 
-| Capability | Primary behavior references | Principle to adopt |
-| --- | --- | --- |
-| Request UX | Seerr, KodiYT-Remote | Movie/show separation, clear availability and request state, one-click defaults with optional control |
-| Monitoring and lifecycle | Sonarr, Radarr, Lidarr, Readarr | Explicit state machines, durable commands, retries, history, profiles, predictable naming |
-| Indexer integration | Prowlarr, Jackett | Torznab-style normalized results and per-indexer health/backoff |
-| Release parsing and choice | Sonarr, Radarr, guessit, FlexGet | Parse first, score deterministically, keep a human-readable decision trace |
-| Torrent runtime | anacrolix/torrent, qBittorrent, Transmission | Persist torrent identity, separate protocol engine from policy, expose progress and pause/resume |
-| Automation and announce flow | autobrr, cross-seed | Event-driven jobs and idempotent follow-up actions |
-| Import and post-processing | Sonarr, Radarr, Unpackerr | Import only verified complete payloads; preserve a stable seed path |
-| Retention and repair | Maintainerr, Cleanuparr, Tdarr, Unmanic | Policies are dry-run capable, explainable, and isolated from acquisition |
-| Library and playback | Kodi, Jellyfin, Tautulli, Jellystat | Stable media identity, scan/playback adapters, observable library state |
-| Configuration | Recyclarr | Versioned profiles with explicit defaults and validation |
+| Capability                   | Primary behavior references                  | Principle to adopt                                                                                    |
+| ---------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Request UX                   | Seerr, KodiYT-Remote                         | Movie/show separation, clear availability and request state, one-click defaults with optional control |
+| Monitoring and lifecycle     | Sonarr, Radarr, Lidarr, Readarr              | Explicit state machines, durable commands, retries, history, profiles, predictable naming             |
+| Indexer integration          | Prowlarr, Jackett                            | Torznab-style normalized results and per-indexer health/backoff                                       |
+| Release parsing and choice   | Sonarr, Radarr, guessit, FlexGet             | Parse first, score deterministically, keep a human-readable decision trace                            |
+| Torrent runtime              | anacrolix/torrent, qBittorrent, Transmission | Persist torrent identity, separate protocol engine from policy, expose progress and pause/resume      |
+| Automation and announce flow | autobrr, cross-seed                          | Event-driven jobs and idempotent follow-up actions                                                    |
+| Import and post-processing   | Sonarr, Radarr, Unpackerr                    | Import only verified complete payloads; preserve a stable seed path                                   |
+| Retention and repair         | Maintainerr, Cleanuparr, Tdarr, Unmanic      | Policies are dry-run capable, explainable, and isolated from acquisition                              |
+| Library and playback         | Kodi, Jellyfin, Tautulli, Jellystat          | Stable media identity, scan/playback adapters, observable library state                               |
+| Configuration                | Recyclarr                                    | Versioned profiles with explicit defaults and validation                                              |
 
 ## Runtime shape
 
