@@ -7,8 +7,9 @@ install:
 	$(PNPM) install
 
 dev:
-	@node ./server/index.mjs & server_pid=$$!; \
-	trap 'kill $$server_pid 2>/dev/null || true' EXIT INT TERM; \
+	@cd backend && go run ./cmd/media-server & media_pid=$$!; \
+	node ./server/index.mjs & server_pid=$$!; \
+	trap 'kill $$server_pid $$media_pid 2>/dev/null || true' EXIT INT TERM; \
 	$(PNPM) dev
 
 build:

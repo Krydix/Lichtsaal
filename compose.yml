@@ -9,6 +9,7 @@ services:
             - "${KODIYT_REMOTE_PORT:-8095}:8095"
         environment:
             YT_SYNC_BASE_URL: http://youtube-session:8091
+            KODIYT_MEDIA_BASE_URL: http://media-backend:8096
             KODI_REQUEST_TIMEOUT_MS: ${KODI_REQUEST_TIMEOUT_MS:-5000}
             YT_DLP_TIMEOUT_MS: ${YT_DLP_TIMEOUT_MS:-30000}
             SPONSORBLOCK_API_URL: ${SPONSORBLOCK_API_URL:-https://sponsor.ajay.app}
@@ -17,6 +18,21 @@ services:
         depends_on:
             youtube-session:
                 condition: service_healthy
+            media-backend:
+                condition: service_healthy
+
+    media-backend:
+        build:
+            context: backend
+        image: kodiyt-remote-media:local
+        restart: unless-stopped
+        volumes:
+            - media-data:/data
+        healthcheck:
+            test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8096/healthz"]
+            interval: 5s
+            timeout: 2s
+            retries: 10
 
     youtube-session:
         build:
@@ -41,4 +57,5 @@ services:
 
 volumes:
     app-data:
+    media-data:
     youtube-session-data:

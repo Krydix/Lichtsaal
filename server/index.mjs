@@ -6,6 +6,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
@@ -21,6 +23,7 @@ const port = Number(process.env.PORT ?? 8095);
 const ytDlpBin = process.env.YT_DLP_BIN ?? "yt-dlp";
 const ffmpegBin = process.env.FFMPEG_BIN ?? "ffmpeg";
 const connectorUrl = (process.env.YT_SYNC_BASE_URL ?? "http://127.0.0.1:8091").replace(/\/$/, "");
+const mediaBackendUrl = (process.env.KODIYT_MEDIA_BASE_URL ?? "http://127.0.0.1:8096").replace(/\/$/, "");
 const sponsorBlockApiUrl = (process.env.SPONSORBLOCK_API_URL ?? "https://sponsor.ajay.app").replace(/\/$/, "");
 const sponsorCategories = ["sponsor", "interaction", "selfpromo", "music_offtopic"];
 const resolveTimeout = Number(process.env.YT_DLP_TIMEOUT_MS ?? 30_000);
@@ -1153,6 +1156,55 @@ async function serveStatic(response, pathname) {
     }
 }
 
+async function mediaBackendHealth() {
+    try {
+        const response = await fetch(`${mediaBackendUrl}/healthz`, { signal: AbortSignal.timeout(1_000) });
+        return response.ok;
+    } catch {
+        return false;
+    }
+}
+
+async function readProxyBody(request, limit = 1024 * 1024) {
+    if (["GET", "HEAD"].includes(request.method)) return undefined;
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of request) {
+        total += chunk.length;
+        if (total > limit) throw new Error("Media API request is too large.");
+        chunks.push(chunk);
+    }
+    return chunks.length ? Buffer.concat(chunks) : undefined;
+}
+
+async function proxyMediaRequest(request, response, url) {
+    const controller = new AbortController();
+    request.once("aborted", () => controller.abort());
+    response.once("close", () => controller.abort());
+    const body = await readProxyBody(request);
+    const headers = {};
+    for (const name of ["accept", "content-type", "idempotency-key", "last-event-id", "x-correlation-id"]) {
+        if (request.headers[name]) headers[name] = request.headers[name];
+    }
+    const upstream = await fetch(`${mediaBackendUrl}${url.pathname}${url.search}`, {
+        method: request.method,
+        headers,
+        body,
+        signal: controller.signal,
+    });
+    const responseHeaders = {};
+    for (const name of ["cache-control", "content-type", "location", "x-content-type-options", "x-correlation-id"]) {
+        const value = upstream.headers.get(name);
+        if (value) responseHeaders[name] = value;
+    }
+    response.writeHead(upstream.status, responseHeaders);
+    if (!upstream.body || request.method === "HEAD") {
+        response.end();
+        return;
+    }
+    await pipeline(Readable.fromWeb(upstream.body), response);
+}
+
 function serveSilentAudio(request, response, url) {
     const requestedDuration = Number(url.searchParams.get("duration"));
     const duration =
@@ -1226,6 +1278,7 @@ function serveSilentAudio(request, response, url) {
 const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, `http://${request.headers.host ?? "localhost"}`);
     try {
+        if (url.pathname.startsWith("/api/media/")) return await proxyMediaRequest(request, response, url);
         if (url.pathname === "/api/status") {
             let account = { connected: false };
             try {
@@ -1240,7 +1293,12 @@ const server = http.createServer(async (request, response) => {
             } catch {
                 /* shown in status */
             }
-            return sendJson(response, 200, { ...snapshot(), account, kodiConnected });
+            return sendJson(response, 200, {
+                ...snapshot(),
+                account,
+                kodiConnected,
+                mediaBackendConnected: await mediaBackendHealth(),
+            });
         }
         if (url.pathname === "/api/account/session" && request.method === "GET")
             return sendJson(response, 200, await connectorRequest("/api/ytsync/session"));

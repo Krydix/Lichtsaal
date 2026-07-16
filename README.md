@@ -2,7 +2,7 @@
 
 KodiYT-Remote is a self-hosted web remote for browsing YouTube and playing videos on Kodi. It also exposes the Kodi video library, maintains a shared playback queue, and keeps Kodi credentials on the server.
 
-The application uses `yt-dlp` for anonymous YouTube search and stream resolution. An optional local YouTube session adds personalized Home recommendations, comments, and watch-history synchronization.
+The application uses `yt-dlp` for anonymous YouTube search and stream resolution. An optional local YouTube session adds personalized Home recommendations, comments, and watch-history synchronization. A Go media backend is being introduced for durable movie and TV requests, download automation, and future MCP access.
 
 ## Features
 
@@ -77,6 +77,8 @@ The guided Chrome sign-in must be performed while running `pnpm start` directly 
 | `FFMPEG_BIN`                  | `ffmpeg`                      | ffmpeg executable             |
 | `KODI_REQUEST_TIMEOUT_MS`     | `5000`                        | Kodi JSON-RPC timeout         |
 | `SPONSORBLOCK_API_URL`        | `https://sponsor.ajay.app`    | SponsorBlock server           |
+| `KODIYT_MEDIA_BASE_URL`       | `http://127.0.0.1:8096`       | Go media backend URL          |
+| `KODIYT_MEDIA_DATA_DIR`       | `.local-data/media`           | Media backend state directory |
 | `YOUTUBE_BROWSER_EXECUTABLE`  | auto-detected                 | Chrome/Chromium executable    |
 | `YOUTUBE_BROWSER_PROFILE_DIR` | OS application-data directory | Isolated sign-in profile      |
 
@@ -96,6 +98,8 @@ pnpm build
 src/                 Vue user interface
 server/              Application API, Kodi integration, and WebSocket state
 connector/           YouTube session and page normalization service
+backend/             Go media request and download application core
+contracts/           Stable API contracts shared by adapters
 Dockerfile           Production application image
 compose.yml          Complete local appliance
 ```
