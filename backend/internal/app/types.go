@@ -85,6 +85,10 @@ func (status RequestStatus) IsTerminal() bool {
 	return status == RequestStatusAvailable || status == RequestStatusFailed || status == RequestStatusCancelled
 }
 
+func (status RequestStatus) IsActive() bool {
+	return status == RequestStatusRequested || status == RequestStatusSearching || status == RequestStatusDownloading || status == RequestStatusImporting
+}
+
 func (status RequestStatus) CanTransitionTo(next RequestStatus) bool {
 	if status == next {
 		return true
@@ -165,4 +169,43 @@ type CatalogResult struct {
 	PosterURL string   `json:"posterUrl,omitempty"`
 	InLibrary bool     `json:"inLibrary"`
 	RequestID string   `json:"requestId,omitempty"`
+}
+
+type CatalogSeason struct {
+	Number       int    `json:"number"`
+	Name         string `json:"name"`
+	EpisodeCount int    `json:"episodeCount"`
+	AirDate      string `json:"airDate,omitempty"`
+	PosterURL    string `json:"posterUrl,omitempty"`
+}
+
+type CatalogDetails struct {
+	Media          MediaRef        `json:"media"`
+	Title          string          `json:"title"`
+	Year           int             `json:"year,omitempty"`
+	Overview       string          `json:"overview,omitempty"`
+	PosterURL      string          `json:"posterUrl,omitempty"`
+	BackdropURL    string          `json:"backdropUrl,omitempty"`
+	InLibrary      bool            `json:"inLibrary"`
+	Genres         []string        `json:"genres"`
+	ReleaseDate    string          `json:"releaseDate,omitempty"`
+	RuntimeMinutes int             `json:"runtimeMinutes,omitempty"`
+	Seasons        []CatalogSeason `json:"seasons"`
+}
+
+type CatalogEpisode struct {
+	Number   int    `json:"number"`
+	Name     string `json:"name"`
+	Overview string `json:"overview,omitempty"`
+	AirDate  string `json:"airDate,omitempty"`
+	StillURL string `json:"stillUrl,omitempty"`
+}
+
+type CatalogSeasonDetails struct {
+	Media     MediaRef         `json:"media"`
+	Number    int              `json:"number"`
+	Name      string           `json:"name"`
+	Overview  string           `json:"overview,omitempty"`
+	PosterURL string           `json:"posterUrl,omitempty"`
+	Episodes  []CatalogEpisode `json:"episodes"`
 }

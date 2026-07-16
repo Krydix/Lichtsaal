@@ -44,6 +44,9 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.health)
 	s.mux.HandleFunc("GET /api/media/v1/catalog/search", s.searchCatalog)
+	s.mux.HandleFunc("GET /api/media/v1/catalog/discover", s.discoverCatalog)
+	s.mux.HandleFunc("GET /api/media/v1/catalog/tv/{id}/seasons/{number}", s.catalogSeason)
+	s.mux.HandleFunc("GET /api/media/v1/catalog/{type}/{id}", s.catalogDetails)
 	s.mux.HandleFunc("GET /api/media/v1/settings/tmdb", s.tmdbStatus)
 	s.mux.HandleFunc("PUT /api/media/v1/settings/tmdb", s.configureTMDB)
 	s.mux.HandleFunc("POST /api/media/v1/settings/tmdb/test", s.testTMDB)
@@ -141,6 +144,58 @@ func (s *Server) searchCatalog(response http.ResponseWriter, request *http.Reque
 		return
 	}
 	writeJSON(response, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) discoverCatalog(response http.ResponseWriter, request *http.Request) {
+	mediaType, err := requiredMediaType(request.URL.Query().Get("type"))
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	items, err := s.service.DiscoverCatalog(request.Context(), mediaType, parseLimit(request, 24))
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) catalogDetails(response http.ResponseWriter, request *http.Request) {
+	mediaType, err := requiredMediaType(request.PathValue("type"))
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	id, err := positivePathInteger(request.PathValue("id"), "catalog id", false)
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	details, err := s.service.CatalogDetails(request.Context(), mediaType, strconv.Itoa(id))
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, details)
+}
+
+func (s *Server) catalogSeason(response http.ResponseWriter, request *http.Request) {
+	id, err := positivePathInteger(request.PathValue("id"), "catalog id", false)
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	season, err := positivePathInteger(request.PathValue("number"), "season", true)
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	details, err := s.service.CatalogSeason(request.Context(), strconv.Itoa(id), season)
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, details)
 }
 
 func (s *Server) createRequest(response http.ResponseWriter, request *http.Request) {
@@ -301,6 +356,25 @@ func parseLimit(request *http.Request, fallback int) int {
 		return fallback
 	}
 	return value
+}
+
+func requiredMediaType(value string) (app.MediaType, error) {
+	mediaType := app.MediaType(strings.TrimSpace(value))
+	if mediaType != app.MediaTypeMovie && mediaType != app.MediaTypeTV {
+		return "", fmt.Errorf("type must be movie or tv")
+	}
+	return mediaType, nil
+}
+
+func positivePathInteger(value, name string, allowZero bool) (int, error) {
+	parsed, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || parsed < 0 || (!allowZero && parsed == 0) {
+		if allowZero {
+			return 0, fmt.Errorf("%s must be a non-negative integer", name)
+		}
+		return 0, fmt.Errorf("%s must be a positive integer", name)
+	}
+	return parsed, nil
 }
 
 type contextKey string

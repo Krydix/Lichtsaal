@@ -88,3 +88,18 @@ func TestRequestStatusTransitions(t *testing.T) {
 		t.Fatal("downloading must not be terminal")
 	}
 }
+
+func TestOnlyWorkflowStatesAreActiveRequests(t *testing.T) {
+	active := []RequestStatus{RequestStatusRequested, RequestStatusSearching, RequestStatusDownloading, RequestStatusImporting}
+	for _, status := range active {
+		if !status.IsActive() {
+			t.Errorf("expected %q to be active", status)
+		}
+	}
+	inactive := []RequestStatus{RequestStatusAvailable, RequestStatusFailed, RequestStatusCancelled}
+	for _, status := range inactive {
+		if status.IsActive() {
+			t.Errorf("expected %q not to be active", status)
+		}
+	}
+}

@@ -46,6 +46,30 @@ func (provider *Provider) Search(ctx context.Context, query string, mediaType ap
 	return New(token, provider.language, provider.options...).Search(ctx, query, mediaType, limit)
 }
 
+func (provider *Provider) Discover(ctx context.Context, mediaType app.MediaType, limit int) ([]app.CatalogResult, error) {
+	token, err := provider.token(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return New(token, provider.language, provider.options...).Discover(ctx, mediaType, limit)
+}
+
+func (provider *Provider) Details(ctx context.Context, mediaType app.MediaType, id string) (app.CatalogDetails, error) {
+	token, err := provider.token(ctx)
+	if err != nil {
+		return app.CatalogDetails{}, err
+	}
+	return New(token, provider.language, provider.options...).Details(ctx, mediaType, id)
+}
+
+func (provider *Provider) Season(ctx context.Context, id string, season int) (app.CatalogSeasonDetails, error) {
+	token, err := provider.token(ctx)
+	if err != nil {
+		return app.CatalogSeasonDetails{}, err
+	}
+	return New(token, provider.language, provider.options...).Season(ctx, id, season)
+}
+
 func (provider *Provider) Status(ctx context.Context) (ConfigurationStatus, error) {
 	if provider.environment != "" {
 		return ConfigurationStatus{Configured: true, Managed: true, Source: "environment"}, nil

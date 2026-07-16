@@ -24,4 +24,7 @@ type Store interface {
 
 type Catalog interface {
 	Search(context.Context, string, MediaType, int) ([]CatalogResult, error)
+	Discover(context.Context, MediaType, int) ([]CatalogResult, error)
+	Details(context.Context, MediaType, string) (CatalogDetails, error)
+	Season(context.Context, string, int) (CatalogSeasonDetails, error)
 }

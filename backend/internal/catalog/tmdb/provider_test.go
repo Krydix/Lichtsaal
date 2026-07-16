@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/christiantrieb/kodiyt-remote/backend/internal/app"
 )
 
 type memoryCredentials struct{ value string }
@@ -71,5 +73,29 @@ func TestProviderEnvironmentTokenIsManaged(t *testing.T) {
 	}
 	if _, err := provider.Configure(context.Background(), "replacement"); err == nil {
 		t.Fatal("expected environment override conflict")
+	}
+}
+
+func TestProviderDelegatesCatalogBrowseWithStoredToken(t *testing.T) {
+	httpClient := jsonClient(t, func(request *http.Request) string {
+		if request.Header.Get("Authorization") != "Bearer stored-token" {
+			t.Fatalf("authorization = %q", request.Header.Get("Authorization"))
+		}
+		if request.URL.Path != "/discover/tv" {
+			t.Fatalf("path = %q", request.URL.Path)
+		}
+		return `{"page":1,"total_pages":1,"results":[{"id":95396,"name":"Severance","first_air_date":"2022-02-18"}]}`
+	})
+	provider := NewProvider(
+		&memoryCredentials{value: "stored-token"}, "", "en-US",
+		WithBaseURL("https://tmdb.test"), WithHTTPClient(httpClient),
+	)
+
+	results, err := provider.Discover(context.Background(), app.MediaTypeTV, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].Media.ID != "95396" || results[0].Title != "Severance" {
+		t.Fatalf("results = %#v", results)
 	}
 }

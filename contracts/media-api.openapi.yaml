@@ -25,6 +25,56 @@ paths:
                                         type: array
                                         items: { $ref: "#/components/schemas/CatalogResult" }
                 "503": { $ref: "#/components/responses/NotConfigured" }
+    /catalog/discover:
+        get:
+            operationId: discoverMediaCatalog
+            parameters:
+                - { name: type, in: query, required: true, schema: { $ref: "#/components/schemas/MediaType" } }
+                - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 24 } }
+            responses:
+                "200":
+                    description: Popular media for the selected type
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [items]
+                                properties:
+                                    items:
+                                        type: array
+                                        items: { $ref: "#/components/schemas/CatalogResult" }
+                "400": { $ref: "#/components/responses/InvalidRequest" }
+                "503": { $ref: "#/components/responses/NotConfigured" }
+    /catalog/{type}/{id}:
+        get:
+            operationId: getCatalogDetails
+            parameters:
+                - { name: type, in: path, required: true, schema: { $ref: "#/components/schemas/MediaType" } }
+                - { name: id, in: path, required: true, schema: { type: string, pattern: "^[1-9][0-9]*$" } }
+            responses:
+                "200":
+                    description: Provider-neutral movie or show details
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/CatalogDetails" }
+                "400": { $ref: "#/components/responses/InvalidRequest" }
+                "404": { $ref: "#/components/responses/NotFound" }
+                "503": { $ref: "#/components/responses/NotConfigured" }
+    /catalog/tv/{id}/seasons/{number}:
+        get:
+            operationId: getCatalogSeason
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string, pattern: "^[1-9][0-9]*$" } }
+                - { name: number, in: path, required: true, schema: { type: integer, minimum: 0 } }
+            responses:
+                "200":
+                    description: Provider-neutral season and episode details
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/CatalogSeasonDetails" }
+                "400": { $ref: "#/components/responses/InvalidRequest" }
+                "404": { $ref: "#/components/responses/NotFound" }
+                "503": { $ref: "#/components/responses/NotConfigured" }
     /settings/tmdb:
         get:
             operationId: getTmdbSettings
@@ -186,6 +236,55 @@ components:
                 posterUrl: { type: string, format: uri }
                 inLibrary: { type: boolean }
                 requestId: { type: string }
+        CatalogSeason:
+            type: object
+            required: [number, name, episodeCount]
+            properties:
+                number: { type: integer, minimum: 0 }
+                name: { type: string }
+                episodeCount: { type: integer, minimum: 0 }
+                airDate: { type: string, format: date }
+                posterUrl: { type: string, format: uri }
+        CatalogDetails:
+            type: object
+            required: [media, title, inLibrary, genres, seasons]
+            properties:
+                media: { $ref: "#/components/schemas/MediaRef" }
+                title: { type: string }
+                year: { type: integer }
+                overview: { type: string }
+                posterUrl: { type: string, format: uri }
+                backdropUrl: { type: string, format: uri }
+                inLibrary: { type: boolean }
+                genres:
+                    type: array
+                    items: { type: string }
+                releaseDate: { type: string, format: date }
+                runtimeMinutes: { type: integer, minimum: 1 }
+                seasons:
+                    type: array
+                    items: { $ref: "#/components/schemas/CatalogSeason" }
+        CatalogEpisode:
+            type: object
+            required: [number, name]
+            properties:
+                number: { type: integer, minimum: 1 }
+                name: { type: string }
+                overview: { type: string }
+                airDate: { type: string, format: date }
+                stillUrl: { type: string, format: uri }
+        CatalogSeasonDetails:
+            type: object
+            required: [media, number, name, episodes]
+            properties:
+                media: { $ref: "#/components/schemas/MediaRef" }
+                number: { type: integer, minimum: 0 }
+                name: { type: string }
+                overview: { type: string }
+                posterUrl: { type: string, format: uri }
+                episodes:
+                    type: array
+                    items: { $ref: "#/components/schemas/CatalogEpisode" }
         TmdbSettings:
             type: object
             required: [configured, managed, source]
