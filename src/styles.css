@@ -1926,9 +1926,126 @@ button {
     text-transform: uppercase;
 }
 
+.request-success {
+    color: #8ee9be;
+    border-color: #79e6b83d;
+}
+
+.request-grid {
+    align-items: start;
+}
+
+.request-card {
+    display: grid;
+    min-width: 0;
+    gap: 10px;
+}
+
+.request-card-copy {
+    display: grid;
+    min-width: 0;
+    gap: 3px;
+}
+
+.request-card-copy strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.request-card-copy small,
+.request-activity-item small {
+    color: #7f8993;
+}
+
+.request-button {
+    width: 100%;
+}
+
+.request-availability {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    padding: 5px 7px;
+    border-radius: 999px;
+    color: #09100c;
+    background: #79e6b8;
+    font-size: 11px;
+    font-weight: 800;
+}
+
+.request-activity {
+    display: grid;
+    gap: 10px;
+}
+
+.request-activity-item {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 14px;
+    padding: 14px;
+    border: 1px solid #ffffff12;
+    border-radius: 13px;
+    background: #14181d;
+}
+
+.request-activity-item > div {
+    display: grid;
+    gap: 4px;
+}
+
+.request-activity-icon {
+    display: grid;
+    width: 42px;
+    height: 42px;
+    place-items: center;
+    border-radius: 10px;
+    color: #79e6b8;
+    background: #79e6b814;
+}
+
+.request-state {
+    padding: 5px 8px;
+    border-radius: 999px;
+    color: #b9c2cb;
+    background: #ffffff0a;
+    font-size: 11px;
+    font-weight: 800;
+    text-transform: uppercase;
+}
+
+.request-state[data-state="available"] {
+    color: #79e6b8;
+    background: #79e6b814;
+}
+
+.request-state[data-state="failed"] {
+    color: #ff9696;
+    background: #ff6b6b14;
+}
+
 @media (max-width: 680px) {
     .request-tools input {
         min-width: 0;
+    }
+
+    .request-tools {
+        display: grid;
+        width: 100%;
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .request-tools input {
+        grid-column: 1 / -1;
+    }
+
+    .request-activity-item {
+        grid-template-columns: auto minmax(0, 1fr) auto;
+    }
+
+    .request-cancel {
+        grid-column: 2 / -1;
     }
 }
 
