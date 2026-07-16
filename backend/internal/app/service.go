@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -87,6 +88,42 @@ func (s *Service) CreateRequest(ctx context.Context, command CreateRequestComman
 
 func (s *Service) GetRequest(ctx context.Context, id string) (MediaRequest, error) {
 	return s.store.GetRequest(ctx, strings.TrimSpace(id))
+}
+
+func (s *Service) CancelRequest(ctx context.Context, id, actorID, correlationID string) (MediaRequest, error) {
+	request, err := s.GetRequest(ctx, id)
+	if err != nil {
+		return MediaRequest{}, err
+	}
+	if request.Status == RequestStatusCancelled {
+		return request, nil
+	}
+	if request.Status == RequestStatusAvailable || request.Status == RequestStatusImporting || request.Status == RequestStatusFailed {
+		return MediaRequest{}, fmt.Errorf("%w: request in %q state cannot be cancelled", ErrConflict, request.Status)
+	}
+
+	request.Status = RequestStatusCancelled
+	request.UpdatedAt = s.now().UTC()
+	request.Error = ""
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return MediaRequest{}, err
+	}
+	event := events.Event{
+		ID:            s.newID(),
+		Type:          "request.cancelled",
+		AggregateID:   request.ID,
+		CorrelationID: strings.TrimSpace(correlationID),
+		ActorID:       strings.TrimSpace(actorID),
+		OccurredAt:    request.UpdatedAt,
+		Payload:       payload,
+	}
+	storedEvent, err := s.store.UpdateRequest(ctx, request, event)
+	if err != nil {
+		return MediaRequest{}, err
+	}
+	s.bus.Publish(storedEvent)
+	return request, nil
 }
 
 func (s *Service) ListRequests(ctx context.Context, limit int) ([]MediaRequest, error) {

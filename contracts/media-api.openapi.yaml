@@ -70,6 +70,21 @@ paths:
                         application/json:
                             schema: { $ref: "#/components/schemas/MediaRequest" }
                 "404": { $ref: "#/components/responses/NotFound" }
+        delete:
+            operationId: cancelMediaRequest
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+                - { name: X-Actor-ID, in: header, schema: { type: string } }
+            responses:
+                "200":
+                    description: Cancelled request, or the existing result of an idempotent retry
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/MediaRequest" }
+                "404": { $ref: "#/components/responses/NotFound" }
+                "409":
+                    description: Request can no longer be safely cancelled
+                    content: { application/json: { schema: { $ref: "#/components/schemas/APIError" } } }
 components:
     schemas:
         MediaType:

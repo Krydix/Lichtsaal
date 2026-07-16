@@ -35,6 +35,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/media/v1/requests", s.createRequest)
 	s.mux.HandleFunc("GET /api/media/v1/requests", s.listRequests)
 	s.mux.HandleFunc("GET /api/media/v1/requests/{id}", s.getRequest)
+	s.mux.HandleFunc("DELETE /api/media/v1/requests/{id}", s.cancelRequest)
 	s.mux.HandleFunc("GET /api/media/v1/events", s.events)
 }
 
@@ -92,6 +93,21 @@ func (s *Server) listRequests(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	writeJSON(response, http.StatusOK, map[string]any{"items": requests})
+}
+
+func (s *Server) cancelRequest(response http.ResponseWriter, request *http.Request) {
+	actorID := strings.TrimSpace(request.Header.Get("X-Actor-ID"))
+	if actorID == "" {
+		actorID = "user:local"
+	}
+	cancelled, err := s.service.CancelRequest(
+		request.Context(), request.PathValue("id"), actorID, correlationID(request.Context()),
+	)
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, cancelled)
 }
 
 func (s *Server) events(response http.ResponseWriter, request *http.Request) {
@@ -190,6 +206,8 @@ func writeError(response http.ResponseWriter, err error) {
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, app.ErrNotConfigured):
 		status, code = http.StatusServiceUnavailable, "not_configured"
+	case errors.Is(err, app.ErrConflict):
+		status, code = http.StatusConflict, "conflict"
 	}
 	writeJSON(response, status, map[string]any{"error": map[string]string{"code": code, "message": err.Error()}})
 }

@@ -155,6 +155,45 @@ func (s *Store) GetRequest(ctx context.Context, id string) (app.MediaRequest, er
 	return scanRequest(s.db.QueryRowContext(ctx, requestSelect+` WHERE id = ?`, id))
 }
 
+func (s *Store) UpdateRequest(ctx context.Context, request app.MediaRequest, event events.Event) (events.Event, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return events.Event{}, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE media_requests
+		SET status = ?, error = ?, updated_at = ?, correlation_id = COALESCE(NULLIF(?, ''), correlation_id)
+		WHERE id = ?`, request.Status, request.Error, formatTime(request.UpdatedAt), request.CorrelationID, request.ID)
+	if err != nil {
+		return events.Event{}, fmt.Errorf("update request: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return events.Event{}, err
+	}
+	if rows == 0 {
+		return events.Event{}, app.ErrNotFound
+	}
+
+	result, err = tx.ExecContext(ctx, `INSERT INTO outbox_events(
+		id, type, aggregate_id, correlation_id, actor_id, occurred_at, payload
+	) VALUES(?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?)`,
+		event.ID, event.Type, event.AggregateID, event.CorrelationID, event.ActorID,
+		formatTime(event.OccurredAt), []byte(event.Payload),
+	)
+	if err != nil {
+		return events.Event{}, fmt.Errorf("insert request event: %w", err)
+	}
+	event.Sequence, err = result.LastInsertId()
+	if err != nil {
+		return events.Event{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return events.Event{}, err
+	}
+	return event, nil
+}
+
 func (s *Store) ListRequests(ctx context.Context, limit int) ([]app.MediaRequest, error) {
 	rows, err := s.db.QueryContext(ctx, requestSelect+` ORDER BY created_at DESC LIMIT ?`, limit)
 	if err != nil {

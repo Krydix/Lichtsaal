@@ -54,4 +54,19 @@ func TestCreateAndReadRequest(t *testing.T) {
 	if fetched.ID != created.ID || fetched.CorrelationID == "" {
 		t.Fatalf("fetched request = %#v", fetched)
 	}
+
+	response = httptest.NewRecorder()
+	cancelRequest := httptest.NewRequest(http.MethodDelete, "/api/media/v1/requests/"+created.ID, nil)
+	cancelRequest.Header.Set("X-Actor-ID", "agent:test")
+	handler.ServeHTTP(response, cancelRequest)
+	if response.Code != http.StatusOK {
+		t.Fatalf("DELETE status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var cancelled app.MediaRequest
+	if err := json.NewDecoder(response.Body).Decode(&cancelled); err != nil {
+		t.Fatal(err)
+	}
+	if cancelled.Status != app.RequestStatusCancelled {
+		t.Fatalf("cancelled status = %q", cancelled.Status)
+	}
 }
