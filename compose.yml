@@ -26,6 +26,9 @@ services:
             context: backend
         image: kodiyt-remote-media:local
         restart: unless-stopped
+        environment:
+            TMDB_API_TOKEN: ${TMDB_API_TOKEN:-}
+            TMDB_LANGUAGE: ${TMDB_LANGUAGE:-en-US}
         volumes:
             - media-data:/data
         healthcheck:

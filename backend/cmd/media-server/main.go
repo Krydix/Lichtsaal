@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/christiantrieb/kodiyt-remote/backend/internal/app"
+	"github.com/christiantrieb/kodiyt-remote/backend/internal/catalog/tmdb"
 	"github.com/christiantrieb/kodiyt-remote/backend/internal/events"
 	"github.com/christiantrieb/kodiyt-remote/backend/internal/httpapi"
 	sqlitestore "github.com/christiantrieb/kodiyt-remote/backend/internal/platform/sqlite"
@@ -37,7 +38,11 @@ func run() error {
 	}
 	defer store.Close()
 
-	service := app.NewService(store, nil, events.NewBus())
+	var catalog app.Catalog
+	if token := os.Getenv("TMDB_API_TOKEN"); token != "" {
+		catalog = tmdb.New(token, env("TMDB_LANGUAGE", "en-US"))
+	}
+	service := app.NewService(store, catalog, events.NewBus())
 	server := &http.Server{
 		Addr:              env("KODIYT_MEDIA_ADDRESS", "127.0.0.1:8096"),
 		Handler:           httpapi.New(service).Handler(),

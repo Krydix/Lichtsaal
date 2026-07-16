@@ -20,4 +20,4 @@ Current endpoints:
 - `GET /api/media/v1/requests/{id}`
 - `GET /api/media/v1/events` (server-sent events with durable replay)
 
-The catalog endpoint intentionally returns `503 not_configured` until a metadata provider is connected.
+Set `TMDB_API_TOKEN` to a TMDB API read-access token to enable movie and TV catalog search. `TMDB_LANGUAGE` defaults to `en-US`. Without a token, the catalog endpoint intentionally returns `503 not_configured` while request persistence and the other endpoints remain available.
