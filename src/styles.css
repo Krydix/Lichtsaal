@@ -973,6 +973,35 @@ button {
     background: #ffffff0b;
     color: #d4d9df;
 }
+.setup-guide {
+    padding: 16px;
+    border: 1px solid #79e6b82b;
+    border-radius: 13px;
+    background: #79e6b80a;
+    color: #c5ccd3;
+}
+.setup-guide ol {
+    display: grid;
+    gap: 9px;
+    padding-left: 20px;
+    margin: 12px 0 0;
+    color: #9fa8b2;
+    font-size: 13px;
+    line-height: 1.5;
+}
+.setup-guide a {
+    color: #79e6b8;
+    font-weight: 750;
+}
+.settings-footnote {
+    margin: 18px 0 0;
+    color: #747e88;
+    font-size: 12px;
+    line-height: 1.5;
+}
+.danger-button {
+    color: #ff8d9b;
+}
 .discovery-row {
     display: flex;
     align-items: center;

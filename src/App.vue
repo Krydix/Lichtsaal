@@ -11,10 +11,9 @@
                 <span>{{ status?.kodiConnected ? "Kodi connected" : "Kodi offline" }}</span>
             </div>
             <button
-                v-if="mode === 'kodi'"
                 class="header-settings"
                 :class="{ active: view === 'settings' }"
-                aria-label="Kodi settings"
+                aria-label="Application settings"
                 @click="navigate('settings')"
             >
                 <UiIcon name="settings" />
@@ -619,6 +618,91 @@
                 <div class="settings-card">
                     <div class="settings-title">
                         <div>
+                            <h2>Movie and TV discovery</h2>
+                            <p>TMDB supplies searchable titles, posters, descriptions, seasons, and release dates.</p>
+                        </div>
+                        <span class="badge" :class="tmdbSettings.configured ? 'good' : ''">{{
+                            tmdbSettings.configured
+                                ? tmdbSettings.managed
+                                    ? "Managed"
+                                    : "Connected"
+                                : "Setup required"
+                        }}</span>
+                    </div>
+                    <div class="setup-guide">
+                        <strong>Get a free API Read Access Token</strong>
+                        <ol>
+                            <li>
+                                Open
+                                <a
+                                    href="https://www.themoviedb.org/settings/api"
+                                    target="_blank"
+                                    rel="noreferrer noopener"
+                                    >TMDB API settings ↗</a
+                                >
+                                and sign in or create an account.
+                            </li>
+                            <li>
+                                Choose a developer API key. For a personal installation, use
+                                <code>http://localhost:8095</code> as the application URL (or use the KodiYT-Remote
+                                repository URL) and describe it as a personal self-hosted media request interface.
+                            </li>
+                            <li>Copy the long <strong>API Read Access Token</strong>, not the shorter v3 API key.</li>
+                        </ol>
+                    </div>
+                    <template v-if="tmdbSettings.managed">
+                        <p class="muted">
+                            TMDB is configured by <code>TMDB_API_TOKEN</code>. Change that deployment secret and restart
+                            the media backend to replace it.
+                        </p>
+                    </template>
+                    <template v-else>
+                        <label class="field"
+                            ><span>API Read Access Token</span
+                            ><input
+                                v-model.trim="tmdbToken"
+                                type="password"
+                                autocomplete="new-password"
+                                :placeholder="
+                                    tmdbSettings.configured ? 'Saved — paste a new token to replace' : 'eyJ…'
+                                "
+                        /></label>
+                    </template>
+                    <div class="button-row">
+                        <button
+                            v-if="tmdbSettings.configured"
+                            class="button secondary"
+                            :disabled="tmdbBusy"
+                            @click="testTmdb"
+                        >
+                            Test connection
+                        </button>
+                        <button
+                            v-if="tmdbSettings.configured && !tmdbSettings.managed"
+                            class="button secondary danger-button"
+                            :disabled="tmdbBusy"
+                            @click="removeTmdb"
+                        >
+                            Remove
+                        </button>
+                        <button
+                            v-if="!tmdbSettings.managed"
+                            class="button primary"
+                            :disabled="tmdbBusy || !tmdbToken"
+                            @click="saveTmdb"
+                        >
+                            {{ tmdbBusy ? "Checking…" : "Save and verify" }}
+                        </button>
+                    </div>
+                    <p v-if="tmdbMessage" :class="tmdbError ? 'error-text' : 'success-text'">{{ tmdbMessage }}</p>
+                    <p class="settings-footnote">
+                        The token is sent only to the local Go backend, is never returned to this browser, and is used
+                        only for TMDB requests. TMDB is free for non-commercial use with attribution.
+                    </p>
+                </div>
+                <div class="settings-card">
+                    <div class="settings-title">
+                        <div>
                             <h2>Kodi</h2>
                             <p>Playback and controls stay on your home network.</p>
                         </div>
@@ -981,6 +1065,11 @@ const kodiForm = ref({ address: "", username: "", password: "" });
 const settingsMessage = ref("");
 const settingsError = ref(false);
 const saving = ref(false);
+const tmdbSettings = ref({ configured: false, managed: false, source: "none" });
+const tmdbToken = ref("");
+const tmdbBusy = ref(false);
+const tmdbMessage = ref("");
+const tmdbError = ref(false);
 const toast = ref(null);
 const discovering = ref(false);
 const discoveryComplete = ref(false);
@@ -1339,7 +1428,7 @@ function navigate(next) {
     }
     view.value = next;
     if (focusSearch) nextTick(() => searchInput.value?.focus());
-    if (next === "settings") void refreshBrowserAuth();
+    if (next === "settings") void Promise.all([refreshBrowserAuth(), refreshTmdbSettings()]);
     window.scrollTo({ top: 0, behavior: "smooth" });
 }
 function goToModeHome() {
@@ -1477,6 +1566,60 @@ async function saveKodi() {
         saving.value = false;
     }
 }
+async function refreshTmdbSettings() {
+    try {
+        tmdbSettings.value = await api.tmdbSettings();
+    } catch (error) {
+        tmdbError.value = true;
+        tmdbMessage.value = error.message;
+    }
+}
+async function saveTmdb() {
+    if (!tmdbToken.value) return;
+    tmdbBusy.value = true;
+    tmdbMessage.value = "";
+    try {
+        tmdbSettings.value = await api.saveTmdbSettings(tmdbToken.value);
+        tmdbToken.value = "";
+        tmdbError.value = false;
+        tmdbMessage.value = "TMDB connected. Movie and TV search is ready.";
+    } catch (error) {
+        tmdbError.value = true;
+        tmdbMessage.value = error.message;
+    } finally {
+        tmdbBusy.value = false;
+    }
+}
+async function testTmdb() {
+    tmdbBusy.value = true;
+    tmdbMessage.value = "";
+    try {
+        tmdbSettings.value = await api.testTmdbSettings();
+        tmdbError.value = false;
+        tmdbMessage.value = "TMDB responded successfully.";
+    } catch (error) {
+        tmdbError.value = true;
+        tmdbMessage.value = error.message;
+    } finally {
+        tmdbBusy.value = false;
+    }
+}
+async function removeTmdb() {
+    if (!window.confirm("Remove the saved TMDB token? Movie and TV discovery will stop working.")) return;
+    tmdbBusy.value = true;
+    tmdbMessage.value = "";
+    try {
+        tmdbSettings.value = await api.removeTmdbSettings();
+        tmdbToken.value = "";
+        tmdbError.value = false;
+        tmdbMessage.value = "TMDB token removed.";
+    } catch (error) {
+        tmdbError.value = true;
+        tmdbMessage.value = error.message;
+    } finally {
+        tmdbBusy.value = false;
+    }
+}
 async function discoverKodi() {
     discovering.value = true;
     discoveryComplete.value = false;
@@ -1531,7 +1674,7 @@ async function completeAccountBrowser() {
         await api.completeBrowserAuth();
         accountError.value = false;
         accountMessage.value = "YouTube connected. Your personalized Home feed is ready.";
-        await Promise.all([refreshStatus(), loadHome(), refreshBrowserAuth()]);
+        await Promise.all([refreshStatus(), loadHome(), refreshBrowserAuth(), refreshTmdbSettings()]);
     } catch (error) {
         accountError.value = true;
         accountMessage.value = error.message;

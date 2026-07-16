@@ -51,6 +51,11 @@ export const api = {
             body: JSON.stringify(payload),
         }),
     cancelMediaRequest: id => request(`/api/media/v1/requests/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    tmdbSettings: () => request("/api/media/v1/settings/tmdb"),
+    saveTmdbSettings: token =>
+        request("/api/media/v1/settings/tmdb", { method: "PUT", body: JSON.stringify({ token }) }),
+    testTmdbSettings: () => request("/api/media/v1/settings/tmdb/test", { method: "POST" }),
+    removeTmdbSettings: () => request("/api/media/v1/settings/tmdb", { method: "DELETE" }),
     youtubeSession: () => request("/api/account/session"),
     browserAuth: () => request("/api/account/browser"),
     startBrowserAuth: () => request("/api/account/browser/start", { method: "POST" }),

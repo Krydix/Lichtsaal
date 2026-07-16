@@ -25,6 +25,54 @@ paths:
                                         type: array
                                         items: { $ref: "#/components/schemas/CatalogResult" }
                 "503": { $ref: "#/components/responses/NotConfigured" }
+    /settings/tmdb:
+        get:
+            operationId: getTmdbSettings
+            responses:
+                "200":
+                    description: Redacted TMDB configuration status; the token is never returned
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/TmdbSettings" }
+        put:
+            operationId: configureTmdb
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [token]
+                            properties:
+                                token: { type: string, minLength: 1, writeOnly: true }
+            responses:
+                "200":
+                    description: Token validated and stored
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/TmdbSettings" }
+                "400": { $ref: "#/components/responses/InvalidRequest" }
+                "409":
+                    description: Configuration is managed by the environment
+                    content: { application/json: { schema: { $ref: "#/components/schemas/APIError" } } }
+        delete:
+            operationId: removeTmdbConfiguration
+            responses:
+                "200":
+                    description: Stored token removed
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/TmdbSettings" }
+    /settings/tmdb/test:
+        post:
+            operationId: testTmdbConfiguration
+            responses:
+                "200":
+                    description: Configured token accepted by TMDB
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/TmdbSettings" }
+                "503": { $ref: "#/components/responses/NotConfigured" }
     /requests:
         get:
             operationId: listMediaRequests
@@ -138,6 +186,13 @@ components:
                 posterUrl: { type: string, format: uri }
                 inLibrary: { type: boolean }
                 requestId: { type: string }
+        TmdbSettings:
+            type: object
+            required: [configured, managed, source]
+            properties:
+                configured: { type: boolean }
+                managed: { type: boolean }
+                source: { type: string, enum: [none, settings, environment] }
         APIError:
             type: object
             required: [error]

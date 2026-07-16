@@ -14,6 +14,7 @@ The application uses `yt-dlp` for anonymous YouTube search and stream resolution
 - Kodi discovery over Zeroconf/mDNS with a constrained local-network fallback
 - SponsorBlock segment skipping
 - Server-side storage for Kodi credentials and YouTube session data
+- Guided TMDB setup for movie and TV discovery
 
 ## Requirements
 
@@ -79,6 +80,8 @@ The guided Chrome sign-in must be performed while running `pnpm start` directly 
 | `SPONSORBLOCK_API_URL`        | `https://sponsor.ajay.app`    | SponsorBlock server           |
 | `KODIYT_MEDIA_BASE_URL`       | `http://127.0.0.1:8096`       | Go media backend URL          |
 | `KODIYT_MEDIA_DATA_DIR`       | `.local-data/media`           | Media backend state directory |
+| `TMDB_API_TOKEN`              | configured in Settings        | Deployment-managed TMDB token |
+| `TMDB_LANGUAGE`               | `en-US`                       | TMDB metadata language        |
 | `YOUTUBE_BROWSER_EXECUTABLE`  | auto-detected                 | Chrome/Chromium executable    |
 | `YOUTUBE_BROWSER_PROFILE_DIR` | OS application-data directory | Isolated sign-in profile      |
 

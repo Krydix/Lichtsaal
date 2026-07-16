@@ -87,6 +87,11 @@ func (s *Store) migrate(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS outbox_events_aggregate
 			ON outbox_events(aggregate_id, sequence)`,
+		`CREATE TABLE IF NOT EXISTS app_settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -105,7 +110,43 @@ func (s *Store) migrate(ctx context.Context) error {
 	); err != nil {
 		return fmt.Errorf("record migration: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(2, ?)`,
+		time.Now().UTC().Format(time.RFC3339Nano),
+	); err != nil {
+		return fmt.Errorf("record settings migration: %w", err)
+	}
 	return tx.Commit()
+}
+
+func (s *Store) Setting(ctx context.Context, key string) (string, error) {
+	var value string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read setting %q: %w", key, err)
+	}
+	return value, nil
+}
+
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	if strings.TrimSpace(key) == "" {
+		return errors.New("setting key is required")
+	}
+	if value == "" {
+		_, err := s.db.ExecContext(ctx, `DELETE FROM app_settings WHERE key = ?`, key)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO app_settings(key, value, updated_at) VALUES(?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		key, value, formatTime(time.Now()),
+	)
+	if err != nil {
+		return fmt.Errorf("write setting %q: %w", key, err)
+	}
+	return nil
 }
 
 func (s *Store) CreateRequest(ctx context.Context, request app.MediaRequest, event events.Event) (app.MediaRequest, events.Event, error) {

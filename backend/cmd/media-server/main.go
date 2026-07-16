@@ -38,14 +38,11 @@ func run() error {
 	}
 	defer store.Close()
 
-	var catalog app.Catalog
-	if token := os.Getenv("TMDB_API_TOKEN"); token != "" {
-		catalog = tmdb.New(token, env("TMDB_LANGUAGE", "en-US"))
-	}
+	catalog := tmdb.NewProvider(store, os.Getenv("TMDB_API_TOKEN"), env("TMDB_LANGUAGE", "en-US"))
 	service := app.NewService(store, catalog, events.NewBus())
 	server := &http.Server{
 		Addr:              env("KODIYT_MEDIA_ADDRESS", "127.0.0.1:8096"),
-		Handler:           httpapi.New(service).Handler(),
+		Handler:           httpapi.New(service, catalog).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

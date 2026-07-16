@@ -60,3 +60,27 @@ func TestRequestAndEventArePersistedAtomically(t *testing.T) {
 		t.Fatalf("idempotent retry created %d events, want 1", len(eventList))
 	}
 }
+
+func TestSettingsCanBeStoredAndRemoved(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "media.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	if err := store.SetSetting(ctx, "catalog.tmdb.token", "token-value"); err != nil {
+		t.Fatal(err)
+	}
+	value, err := store.Setting(ctx, "catalog.tmdb.token")
+	if err != nil || value != "token-value" {
+		t.Fatalf("value = %q, error = %v", value, err)
+	}
+	if err := store.SetSetting(ctx, "catalog.tmdb.token", ""); err != nil {
+		t.Fatal(err)
+	}
+	value, err = store.Setting(ctx, "catalog.tmdb.token")
+	if err != nil || value != "" {
+		t.Fatalf("removed value = %q, error = %v", value, err)
+	}
+}

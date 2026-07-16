@@ -108,6 +108,26 @@ func (client *Client) Search(ctx context.Context, query string, mediaType app.Me
 	return results, nil
 }
 
+func (client *Client) Validate(ctx context.Context) error {
+	if client.token == "" {
+		return app.ErrNotConfigured
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, client.baseURL+"/authentication", nil)
+	if err != nil {
+		return err
+	}
+	client.authorize(request)
+	response, err := client.http.Do(request)
+	if err != nil {
+		return fmt.Errorf("validate TMDB token: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("TMDB rejected the API read access token (status %d)", response.StatusCode)
+	}
+	return nil
+}
+
 func (client *Client) searchPage(ctx context.Context, endpoint, query string, page int) (searchResponse, error) {
 	parameters := url.Values{}
 	parameters.Set("query", query)
@@ -118,9 +138,7 @@ func (client *Client) searchPage(ctx context.Context, endpoint, query string, pa
 	if err != nil {
 		return searchResponse{}, err
 	}
-	request.Header.Set("Authorization", "Bearer "+client.token)
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("User-Agent", "KodiYT-Remote/1")
+	client.authorize(request)
 
 	response, err := client.http.Do(request)
 	if err != nil {
@@ -136,6 +154,12 @@ func (client *Client) searchPage(ctx context.Context, endpoint, query string, pa
 		return searchResponse{}, fmt.Errorf("decode TMDB response: %w", err)
 	}
 	return payload, nil
+}
+
+func (client *Client) authorize(request *http.Request) {
+	request.Header.Set("Authorization", "Bearer "+client.token)
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", "KodiYT-Remote/1")
 }
 
 func (client *Client) catalogResult(item searchResult, mediaType app.MediaType) app.CatalogResult {

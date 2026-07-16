@@ -12,15 +12,27 @@ import (
 	"time"
 
 	"github.com/christiantrieb/kodiyt-remote/backend/internal/app"
+	"github.com/christiantrieb/kodiyt-remote/backend/internal/catalog/tmdb"
 )
 
 type Server struct {
-	service *app.Service
-	mux     *http.ServeMux
+	service         *app.Service
+	catalogSettings CatalogSettings
+	mux             *http.ServeMux
 }
 
-func New(service *app.Service) *Server {
+type CatalogSettings interface {
+	Status(context.Context) (tmdb.ConfigurationStatus, error)
+	Configure(context.Context, string) (tmdb.ConfigurationStatus, error)
+	Validate(context.Context) error
+	Remove(context.Context) (tmdb.ConfigurationStatus, error)
+}
+
+func New(service *app.Service, settings ...CatalogSettings) *Server {
 	server := &Server{service: service, mux: http.NewServeMux()}
+	if len(settings) > 0 {
+		server.catalogSettings = settings[0]
+	}
 	server.routes()
 	return server
 }
@@ -32,11 +44,82 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.health)
 	s.mux.HandleFunc("GET /api/media/v1/catalog/search", s.searchCatalog)
+	s.mux.HandleFunc("GET /api/media/v1/settings/tmdb", s.tmdbStatus)
+	s.mux.HandleFunc("PUT /api/media/v1/settings/tmdb", s.configureTMDB)
+	s.mux.HandleFunc("POST /api/media/v1/settings/tmdb/test", s.testTMDB)
+	s.mux.HandleFunc("DELETE /api/media/v1/settings/tmdb", s.removeTMDB)
 	s.mux.HandleFunc("POST /api/media/v1/requests", s.createRequest)
 	s.mux.HandleFunc("GET /api/media/v1/requests", s.listRequests)
 	s.mux.HandleFunc("GET /api/media/v1/requests/{id}", s.getRequest)
 	s.mux.HandleFunc("DELETE /api/media/v1/requests/{id}", s.cancelRequest)
 	s.mux.HandleFunc("GET /api/media/v1/events", s.events)
+}
+
+func (s *Server) tmdbStatus(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	if s.catalogSettings == nil {
+		writeJSON(response, http.StatusOK, tmdb.ConfigurationStatus{Source: "none"})
+		return
+	}
+	status, err := s.catalogSettings.Status(request.Context())
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, status)
+}
+
+func (s *Server) configureTMDB(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	if s.catalogSettings == nil {
+		writeError(response, app.ErrNotConfigured)
+		return
+	}
+	var command struct {
+		Token string `json:"token"`
+	}
+	if err := decodeJSON(request, &command); err != nil {
+		writeError(response, err)
+		return
+	}
+	status, err := s.catalogSettings.Configure(request.Context(), command.Token)
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, status)
+}
+
+func (s *Server) testTMDB(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	if s.catalogSettings == nil {
+		writeError(response, app.ErrNotConfigured)
+		return
+	}
+	if err := s.catalogSettings.Validate(request.Context()); err != nil {
+		writeError(response, err)
+		return
+	}
+	status, err := s.catalogSettings.Status(request.Context())
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, status)
+}
+
+func (s *Server) removeTMDB(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	if s.catalogSettings == nil {
+		writeError(response, app.ErrNotConfigured)
+		return
+	}
+	status, err := s.catalogSettings.Remove(request.Context())
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, status)
 }
 
 func (s *Server) health(response http.ResponseWriter, _ *http.Request) {
