@@ -40,6 +40,17 @@ export const api = {
     saveKodi: config => request("/api/settings/kodi", { method: "PUT", body: JSON.stringify(config) }),
     testKodi: config => request("/api/settings/kodi/test", { method: "POST", body: JSON.stringify(config) }),
     discoverKodi: () => request("/api/devices/discover"),
+    mediaCatalog: (query, type = "movie") =>
+        request(`/api/media/v1/catalog/search?q=${encodeURIComponent(query)}&type=${encodeURIComponent(type)}`),
+    mediaRequests: () => request("/api/media/v1/requests"),
+    mediaRequest: id => request(`/api/media/v1/requests/${encodeURIComponent(id)}`),
+    createMediaRequest: (payload, idempotencyKey = "") =>
+        request("/api/media/v1/requests", {
+            method: "POST",
+            headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {},
+            body: JSON.stringify(payload),
+        }),
+    cancelMediaRequest: id => request(`/api/media/v1/requests/${encodeURIComponent(id)}`, { method: "DELETE" }),
     youtubeSession: () => request("/api/account/session"),
     browserAuth: () => request("/api/account/browser"),
     startBrowserAuth: () => request("/api/account/browser/start", { method: "POST" }),
