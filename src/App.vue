@@ -1,9 +1,9 @@
 <template>
     <div class="app-shell">
         <header class="topbar">
-            <button class="brand" @click="navigate('home')">
-                <span class="brand-mark" :class="{ kodi: mode === 'kodi' }"
-                    ><UiIcon :name="mode === 'kodi' ? 'tv' : 'play'" /></span
+            <button class="brand" @click="goToModeHome">
+                <span class="brand-mark" :class="{ kodi: mode === 'kodi', requests: mode === 'requests' }"
+                    ><UiIcon :name="mode === 'kodi' ? 'tv' : mode === 'requests' ? 'discover' : 'play'" /></span
                 ><span>KodiYT-Remote</span>
             </button>
             <div class="status-cluster">
@@ -489,6 +489,8 @@
                 </template>
             </section>
 
+            <RequestBrowser v-else-if="view === 'request-browser'" :section="requestSection" />
+
             <section v-else-if="view === 'remote'" class="page remote-page">
                 <div class="page-heading">
                     <div>
@@ -762,8 +764,9 @@
                 <span>▷</span>Queue<i v-if="state.queue.length">{{ state.queue.length }}</i>
             </button>
             <button @click="setMode('kodi')"><span>▰</span>Kodi</button>
+            <button @click="setMode('requests')"><span>＋</span>Requests</button>
         </nav>
-        <nav v-else class="bottom-nav" aria-label="Kodi navigation">
+        <nav v-else-if="mode === 'kodi'" class="bottom-nav" aria-label="Kodi navigation">
             <button
                 :class="{ active: view === 'kodi-library' && libraryType === 'movies' }"
                 @click="openLibrary('movies')"
@@ -777,10 +780,32 @@
                 <span>▣</span>TV Shows
             </button>
             <button :class="{ active: view === 'remote' }" @click="navigate('remote')"><span>⌾</span>Remote</button>
+            <button @click="setMode('requests')"><span>＋</span>Requests</button>
             <button v-if="canNavigateBackInKodi" aria-label="Back in Kodi" @click="navigateBackInKodi">
                 <span>←</span>Back
             </button>
             <button v-else @click="setMode('youtube')"><span>▶</span>YouTube</button>
+        </nav>
+        <nav v-else-if="mode === 'requests'" class="bottom-nav" aria-label="Request navigation">
+            <button
+                :class="{ active: view === 'request-browser' && requestSection === 'movies' }"
+                @click="openRequests('movies')"
+            >
+                <span>▰</span>Movies
+            </button>
+            <button
+                :class="{ active: view === 'request-browser' && requestSection === 'tvshows' }"
+                @click="openRequests('tvshows')"
+            >
+                <span>▣</span>TV Shows
+            </button>
+            <button
+                :class="{ active: view === 'request-browser' && requestSection === 'activity' }"
+                @click="openRequests('activity')"
+            >
+                <span>↧</span>Activity
+            </button>
+            <button @click="setMode('kodi')"><span>▰</span>Kodi</button>
         </nav>
     </div>
 </template>
@@ -789,10 +814,12 @@
 import { computed, defineComponent, h, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { api } from "./api.js";
 import { createNowPlayingSession } from "./nowPlayingSession.js";
+import RequestBrowser from "./components/RequestBrowser.vue";
 
 const iconPaths = {
     tv: "M4 7.5h16v11H4z M9 4l3 3.5L15 4",
     play: "M9 6l8 6-8 6z",
+    discover: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M15.5 8.5l-2 5-5 2 2-5z",
     pause: "M9 7v10 M15 7v10",
     settings:
         "M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M12 3v2 M12 19v2 M3 12h2 M19 12h2 M5.6 5.6 7 7 M17 17l1.4 1.4 M18.4 5.6 17 7 M7 17l-1.4 1.4",
@@ -922,6 +949,7 @@ const searchInput = ref(null);
 const mode = ref(localStorage.getItem("kodiyt-remote:mode") || "youtube");
 const richView = ref(localStorage.getItem("kodiyt-remote:youtube-view") === "rich");
 const libraryType = ref("movies");
+const requestSection = ref("movies");
 const libraryItems = ref([]);
 const libraryQuery = ref("");
 const libraryFilter = ref("all");
@@ -1314,6 +1342,11 @@ function navigate(next) {
     if (next === "settings") void refreshBrowserAuth();
     window.scrollTo({ top: 0, behavior: "smooth" });
 }
+function goToModeHome() {
+    if (mode.value === "kodi") void openLibrary(libraryType.value);
+    else if (mode.value === "requests") openRequests(requestSection.value);
+    else navigate("home");
+}
 function navigateBackInKodi() {
     const history = [...kodiNavigationHistory.value];
     const previous = history.pop();
@@ -1326,7 +1359,12 @@ function setMode(next) {
     mode.value = next;
     localStorage.setItem("kodiyt-remote:mode", next);
     if (next === "youtube") navigate("home");
-    else openLibrary(libraryType.value);
+    else if (next === "kodi") void openLibrary(libraryType.value);
+    else openRequests(requestSection.value);
+}
+function openRequests(section) {
+    requestSection.value = section;
+    navigate("request-browser");
 }
 async function openLibrary(type) {
     libraryType.value = type;
@@ -1565,6 +1603,7 @@ onMounted(async () => {
         await Promise.all([refreshStatus(), loadHome(), refreshBrowserAuth()]);
         connectEvents();
         if (mode.value === "kodi") await openLibrary(libraryType.value);
+        else if (mode.value === "requests") openRequests(requestSection.value);
     } catch (error) {
         showToast(error.message, true);
     }

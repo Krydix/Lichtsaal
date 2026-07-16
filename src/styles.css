@@ -1886,6 +1886,52 @@ button {
         grid-template-columns: 82px minmax(0, 1fr);
     }
 }
+.brand-mark.requests {
+    color: #0b0d10;
+    background: #79e6b8;
+}
+
+.request-browser {
+    min-height: calc(100vh - 9rem);
+}
+
+.request-tools input {
+    min-width: min(24rem, 55vw);
+}
+
+.request-empty {
+    min-height: 22rem;
+    border: 1px dashed #ffffff24;
+    background: linear-gradient(145deg, #171c21, #101316);
+}
+
+.request-empty-icon {
+    display: grid;
+    width: 3.75rem;
+    height: 3.75rem;
+    place-items: center;
+    border-radius: 50%;
+    color: #79e6b8;
+    background: #79e6b817;
+    font-size: 1.8rem;
+}
+
+.request-status {
+    padding: 0.45rem 0.75rem;
+    border-radius: 999px;
+    color: #aab3ba;
+    background: #ffffff0a;
+    font-size: 0.78rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+@media (max-width: 680px) {
+    .request-tools input {
+        min-width: 0;
+    }
+}
+
 @media (max-width: 650px) {
     .media-grid.rich-grid {
         grid-template-columns: 1fr;
