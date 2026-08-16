@@ -163,7 +163,17 @@ func (client *Client) Search(ctx context.Context, query indexers.Query) ([]index
 	defer response.Body.Close()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
-		return nil, &HTTPStatusError{StatusCode: response.StatusCode, Status: response.Status, Body: strings.TrimSpace(string(body))}
+		statusErr := &HTTPStatusError{
+			StatusCode: response.StatusCode,
+			Status:     response.Status,
+			Body:       strings.TrimSpace(string(body)),
+		}
+		if unsupportedExternalID(statusErr, query.ExternalIDs) {
+			fallback := query
+			fallback.ExternalIDs = nil
+			return client.Search(ctx, fallback)
+		}
+		return nil, statusErr
 	}
 	if strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/html") {
 		return nil, fmt.Errorf("%w: unexpected HTML content type", ErrInvalidResponse)
@@ -173,6 +183,74 @@ func (client *Client) Search(ctx context.Context, query indexers.Query) ([]index
 		return nil, err
 	}
 	return client.parse(body)
+}
+
+func unsupportedExternalID(err *HTTPStatusError, externalIDs map[string]string) bool {
+	if err == nil || len(externalIDs) == 0 || err.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	body := strings.ToLower(err.Body)
+	if !strings.Contains(body, `code="203"`) && !strings.Contains(body, `code='203'`) {
+		return false
+	}
+	for namespace, parameter := range map[string]string{
+		"imdb": "imdbid", "tmdb": "tmdbid", "tvdb": "tvdbid", "tvmaze": "tvmazeid", "trakt": "traktid",
+	} {
+		if externalID(externalIDs, namespace) != "" && strings.Contains(body, parameter) {
+			return true
+		}
+	}
+	return false
+}
+
+// Test verifies credentials and protocol compatibility using the lightweight
+// Torznab capabilities document instead of performing a real media search.
+func (client *Client) Test(ctx context.Context) error {
+	requestURL := *client.baseURL
+	parameters := requestURL.Query()
+	parameters.Set("t", "caps")
+	if client.apiKey != "" {
+		parameters.Set("apikey", client.apiKey)
+	}
+	requestURL.RawQuery = parameters.Encode()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL.String(), nil)
+	if err != nil {
+		return fmt.Errorf("create Torznab capabilities request: %w", err)
+	}
+	request.Header.Set("Accept", "application/xml, text/xml")
+	request.Header.Set("User-Agent", "KodiYT-Remote/1")
+	response, err := client.httpClient.Do(request)
+	if err != nil {
+		return fmt.Errorf("test Torznab indexer %q: %w", client.name, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+		return &HTTPStatusError{StatusCode: response.StatusCode, Status: response.Status, Body: strings.TrimSpace(string(body))}
+	}
+	body, err := readBounded(response.Body, client.maxResponseBytes)
+	if err != nil {
+		return err
+	}
+	trimmed := bytes.TrimSpace(body)
+	lower := bytes.ToLower(trimmed)
+	if len(trimmed) == 0 || bytes.Contains(lower, []byte("<!doctype")) || bytes.Contains(lower, []byte("<html")) {
+		return fmt.Errorf("%w: invalid capabilities document", ErrInvalidResponse)
+	}
+	var document struct{ XMLName xml.Name }
+	if err := xml.Unmarshal(trimmed, &document); err != nil {
+		return fmt.Errorf("%w: decode capabilities XML: %v", ErrInvalidResponse, err)
+	}
+	if document.XMLName.Local == "error" {
+		var providerError xmlError
+		if err := xml.Unmarshal(trimmed, &providerError); err == nil {
+			return &ProviderError{Code: providerError.Code, Description: providerError.Description}
+		}
+	}
+	if document.XMLName.Local != "caps" {
+		return fmt.Errorf("%w: expected caps root, got %q", ErrInvalidResponse, document.XMLName.Local)
+	}
+	return nil
 }
 
 func (client *Client) parse(body []byte) ([]indexers.Release, error) {
@@ -220,7 +298,9 @@ func (client *Client) release(item xmlItem) (indexers.Release, error) {
 		attributes[name] = append(attributes[name], strings.TrimSpace(attribute.Value))
 	}
 
-	link, err := client.resolveURL(item.Link, false)
+	// Although Torznab commonly uses an HTTP(S) details URL here, some
+	// indexers return the magnet URI directly in the link element.
+	link, err := client.resolveURL(item.Link, true)
 	if err != nil {
 		return indexers.Release{}, fmt.Errorf("link: %w", err)
 	}

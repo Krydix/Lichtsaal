@@ -1,0 +1,109 @@
+#!/usr/bin/with-contenv bash
+# shellcheck shell=bash
+set -euo pipefail
+
+config_file=/config/Jackett/ServerConfig.json
+flare_url=${JACKETT_FLARESOLVERR_URL:-}
+preconfigured_indexers=${JACKETT_PRECONFIGURE_INDEXERS:-}
+auto_update=${AUTO_UPDATE:-false}
+
+run_as_jackett() {
+    if [[ -z ${LSIO_NON_ROOT_USER:-} ]]; then
+        exec s6-setuidgid abc "$@"
+    else
+        exec "$@"
+    fi
+}
+
+bootstrap_config() {
+    [[ -f ${config_file} ]] && return
+
+    run_as_jackett /app/Jackett/jackett --NoUpdates &
+    local bootstrap_pid=$!
+    local ready=false
+    for _ in {1..120}; do
+        if [[ -f ${config_file} ]] && nc -z localhost 9117; then
+            ready=true
+            break
+        fi
+        if ! kill -0 "${bootstrap_pid}" 2>/dev/null; then
+            wait "${bootstrap_pid}"
+            return 1
+        fi
+        sleep 0.25
+    done
+    if [[ ${ready} != true ]]; then
+        kill -TERM "${bootstrap_pid}" 2>/dev/null || true
+        wait "${bootstrap_pid}" || true
+        echo "Jackett did not create ${config_file} during bootstrap" >&2
+        return 1
+    fi
+    kill -TERM "${bootstrap_pid}"
+    wait "${bootstrap_pid}" || true
+}
+
+configure_flaresolverr() {
+    [[ -n ${flare_url} ]] || return
+    bootstrap_config
+
+    local current
+    current=$(jq -r '.FlareSolverrUrl // ""' "${config_file}")
+    [[ ${current} == "${flare_url}" ]] && return
+
+    local temporary
+    temporary=$(mktemp "${config_file}.tmp.XXXXXX")
+    jq --arg url "${flare_url}" '.FlareSolverrUrl = $url' "${config_file}" >"${temporary}"
+    chmod 0600 "${temporary}"
+    if [[ -z ${LSIO_NON_ROOT_USER:-} ]]; then
+        chown abc:abc "${temporary}"
+    fi
+    mv -f "${temporary}" "${config_file}"
+    echo "Configured Jackett FlareSolverr URL: ${flare_url}"
+}
+
+seed_indexers() {
+    [[ -n ${preconfigured_indexers} ]] || return
+    mkdir -p /config/Jackett/Indexers
+
+    local requested indexer source target temporary
+    IFS=',' read -ra requested <<<"${preconfigured_indexers}"
+    for indexer in "${requested[@]}"; do
+        indexer=${indexer//[[:space:]]/}
+        case ${indexer} in
+            1337x | therarbg) ;;
+            "") continue ;;
+            *)
+                echo "Unsupported preconfigured Jackett indexer: ${indexer}" >&2
+                return 1
+                ;;
+        esac
+        source=/defaults/kodiyt-indexers/${indexer}.json
+        target=/config/Jackett/Indexers/${indexer}.json
+        [[ -e ${target} ]] && continue
+
+        jq empty "${source}"
+        temporary=$(mktemp "${target}.tmp.XXXXXX")
+        cp "${source}" "${temporary}"
+        chmod 0600 "${temporary}"
+        if [[ -z ${LSIO_NON_ROOT_USER:-} ]]; then
+            chown abc:abc "${temporary}"
+        fi
+        mv -f "${temporary}" "${target}"
+        echo "Preconfigured Jackett indexer: ${indexer}"
+    done
+}
+
+configure_flaresolverr
+seed_indexers
+
+if [[ ${auto_update,,} == "true" ]] && [[ -z ${LSIO_NON_ROOT_USER:-} ]]; then
+    command=(/app/Jackett/jackett_launcher.sh)
+else
+    command=(/app/Jackett/jackett --NoUpdates)
+fi
+
+if [[ -z ${LSIO_NON_ROOT_USER:-} ]]; then
+    exec s6-notifyoncheck -d -n 300 -w 1000 -c "nc -z localhost 9117" s6-setuidgid abc "${command[@]}" ${RUN_OPTS:-}
+else
+    exec s6-notifyoncheck -d -n 300 -w 1000 -c "nc -z localhost 9117" "${command[@]}" ${RUN_OPTS:-}
+fi

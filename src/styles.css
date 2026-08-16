@@ -999,8 +999,148 @@ button {
     font-size: 12px;
     line-height: 1.5;
 }
+
+.vpn-settings {
+    gap: 18px;
+}
+
+.vpn-deployment-notice {
+    display: grid;
+    gap: 5px;
+}
+
+.vpn-deployment-notice span,
+.vpn-runtime-reason {
+    color: #aab2bb;
+    font-size: 12px;
+}
+
+.vpn-status-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.vpn-status-grid > div {
+    display: grid;
+    min-width: 0;
+    gap: 5px;
+    padding: 12px;
+    border: 1px solid #ffffff0e;
+    border-radius: 10px;
+    background: #ffffff05;
+}
+
+.vpn-status-grid span {
+    color: #87919b;
+    font-size: 11px;
+    text-transform: uppercase;
+}
+
+.vpn-status-grid strong {
+    overflow-wrap: anywhere;
+}
+
+.vpn-runtime-reason {
+    margin: -5px 0 0;
+}
+
+.vpn-form {
+    display: grid;
+    gap: 14px;
+}
+
+.vpn-profile-import {
+    display: grid;
+    gap: 12px;
+    padding: 14px;
+    border: 1px dashed #79e6b85c;
+    border-radius: 8px;
+    background: #79e6b808;
+}
+
+.vpn-profile-import h3 {
+    margin: 0;
+    font-size: 14px;
+}
+
+.vpn-profile-import p {
+    margin: 4px 0 0;
+    color: #aab2bb;
+    font-size: 12px;
+}
+
+.vpn-profile-import .button {
+    justify-self: start;
+}
+
+.vpn-env-output {
+    min-height: 230px;
+    resize: vertical;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.vpn-enabled {
+    width: fit-content;
+}
+
+.vpn-required {
+    margin: 0;
+    color: #55dd94;
+    font-size: 13px;
+}
+
+@media (max-width: 680px) {
+    .vpn-status-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
 .danger-button {
     color: #ff8d9b;
+}
+.indexer-list {
+    display: grid;
+    gap: 10px;
+    margin-bottom: 22px;
+}
+.indexer-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 14px;
+    padding: 14px;
+    border: 1px solid #ffffff10;
+    border-radius: 12px;
+    background: #0f1317;
+}
+.indexer-item > div:first-child {
+    display: grid;
+    min-width: 0;
+    gap: 4px;
+}
+.indexer-item small {
+    overflow: hidden;
+    color: #8f98a3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.indexer-actions {
+    display: flex;
+    gap: 7px;
+}
+.indexer-form {
+    padding-top: 4px;
+}
+.indexer-enabled {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin-top: 16px;
+    color: #aeb5bd;
+    font-size: 13px;
 }
 .discovery-row {
     display: flex;
@@ -1182,6 +1322,13 @@ button {
     }
     .settings-title {
         display: grid;
+    }
+    .indexer-item {
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .indexer-actions {
+        grid-column: 1 / -1;
+        flex-wrap: wrap;
     }
     .bottom-nav {
         width: calc(100% - 20px);
@@ -1976,6 +2123,19 @@ button {
     gap: 10px;
 }
 
+.request-card.is-available {
+    opacity: 0.58;
+    filter: saturate(0.35);
+    transition:
+        opacity 0.2s ease,
+        filter 0.2s ease;
+}
+
+.request-card.is-available:hover,
+.request-card.is-available:focus-within {
+    opacity: 0.76;
+}
+
 .request-card-open {
     min-width: 0;
     padding: 0;
@@ -2387,7 +2547,7 @@ body.request-dialog-open {
 
 .request-activity-item {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
     align-items: center;
     gap: 14px;
     padding: 14px;
@@ -2396,9 +2556,304 @@ body.request-dialog-open {
     background: #14181d;
 }
 
+.request-release-panel {
+    display: grid;
+    grid-column: 1 / -1;
+    gap: 12px;
+    width: 100%;
+    padding: 16px;
+    border-top: 1px solid #ffffff10;
+}
+
+.request-release-summary {
+    display: flex !important;
+    align-items: start;
+    justify-content: space-between;
+    gap: 20px;
+}
+
+.request-release-summary > div {
+    display: grid;
+    gap: 4px;
+}
+
+.request-release-summary > span,
+.request-release-summary small {
+    color: #87919b;
+    font-size: 11px;
+}
+
+.request-release-summary-actions {
+    display: flex !important;
+    align-items: center;
+    justify-content: end;
+    gap: 12px;
+}
+
+.request-release-summary-actions .text-button {
+    white-space: nowrap;
+}
+
+.request-indexer-error {
+    margin: 0;
+    color: #ff9aa7;
+    font-size: 12px;
+}
+
+.request-release-list {
+    display: grid;
+    gap: 8px;
+}
+
+.request-release-candidate {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px 16px;
+    padding: 13px;
+    border: 1px solid #79e6b826;
+    border-radius: 10px;
+    background: #79e6b807;
+}
+
+.request-release-candidate.rejected {
+    border-color: #ff7b8c1f;
+    background: #ff7b8c06;
+}
+
+.request-release-candidate.selected {
+    border-color: #79e6b87a;
+    box-shadow: inset 0 0 0 1px #79e6b830;
+}
+
+.request-release-title {
+    display: grid;
+    min-width: 0;
+    gap: 5px;
+}
+
+.request-release-title strong {
+    overflow-wrap: anywhere;
+}
+
+.request-release-title small {
+    color: #8e98a2;
+}
+
+.request-release-score {
+    align-self: start;
+    color: #79e6b8;
+    font-size: 11px;
+    font-weight: 800;
+    text-transform: uppercase;
+}
+
+.request-release-score.rejected {
+    color: #ff8d9b;
+}
+
+.request-release-actions {
+    display: grid;
+    justify-items: end;
+    gap: 9px;
+}
+
+.request-select-release {
+    min-height: 32px;
+    padding: 6px 10px;
+    font-size: 11px;
+}
+
+.request-release-candidate details {
+    grid-column: 1 / -1;
+    color: #aab2bb;
+    font-size: 12px;
+}
+
+.request-release-candidate summary {
+    cursor: pointer;
+}
+
+.request-release-candidate ul {
+    display: grid;
+    gap: 5px;
+    margin: 10px 0 0;
+    padding-left: 20px;
+}
+
+.request-release-candidate .reason-rejection {
+    color: #ff9aa7;
+}
+
 .request-activity-item > div {
     display: grid;
     gap: 4px;
+}
+
+.request-job-panel {
+    display: flex;
+    grid-column: 1 / -1;
+    align-items: start;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 12px 14px;
+    border: 1px solid #f2c66d24;
+    border-radius: 10px;
+    background: #f2c66d08;
+}
+
+.request-download-panel {
+    display: grid;
+    grid-column: 1 / -1;
+    gap: 10px;
+    padding: 13px 14px;
+    border: 1px solid #66b8ff26;
+    border-radius: 10px;
+    background: #338fd70a;
+}
+
+.request-download-heading,
+.request-download-metrics {
+    display: flex !important;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+}
+
+.request-download-heading > div {
+    display: grid;
+    min-width: 0;
+    gap: 4px;
+}
+
+.request-download-heading strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.request-download-heading > span,
+.request-download-metrics,
+.request-download-panel p {
+    color: #91a8bb;
+    font-size: 12px;
+}
+
+.request-download-progress {
+    height: 7px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: #ffffff0d;
+}
+
+.request-download-progress > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #388fd4, #79e6b8);
+    transition: width 0.35s ease;
+}
+
+.request-download-metrics {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+}
+
+.request-download-panel p {
+    margin: 0;
+}
+
+.request-download-panel[data-state="completed"] {
+    border-color: #79e6b826;
+    background: #79e6b807;
+}
+
+.request-download-panel[data-state="paused_vpn"] {
+    border-color: #f2c66d24;
+    background: #f2c66d08;
+}
+
+.request-import-panel {
+    display: grid;
+    grid-column: 1 / -1;
+    gap: 10px;
+    padding: 13px 14px;
+    border: 1px solid #a678ff26;
+    border-radius: 10px;
+    background: #8655df0a;
+}
+
+.request-import-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+}
+
+.request-import-heading > div {
+    display: grid;
+    gap: 4px;
+}
+
+.request-import-heading small,
+.request-import-heading > span,
+.request-import-panel li small,
+.request-import-panel p {
+    color: #ab9bc7;
+    font-size: 12px;
+}
+
+.request-import-panel ul {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.request-import-panel li {
+    display: grid;
+    min-width: 0;
+    gap: 3px;
+}
+
+.request-import-panel li span {
+    overflow-wrap: anywhere;
+    font-size: 12px;
+}
+
+.request-import-panel p {
+    margin: 0;
+}
+
+.request-import-panel[data-state="completed"] {
+    border-color: #79e6b826;
+    background: #79e6b807;
+}
+
+.request-job-panel > div {
+    display: grid;
+    gap: 4px;
+}
+
+.request-job-panel small,
+.request-job-panel p,
+.request-job-reason {
+    color: #b7a883;
+    font-size: 12px;
+}
+
+.request-job-panel p,
+.request-job-reason {
+    margin: 0;
+}
+
+.request-job-reason {
+    grid-column: 2 / -1;
+}
+
+.request-job-panel[data-state="succeeded"] {
+    border-color: #79e6b826;
+    background: #79e6b807;
 }
 
 .request-activity-icon {
@@ -2431,6 +2886,12 @@ body.request-dialog-open {
     background: #ff6b6b14;
 }
 
+.request-state[data-state="release_selected"],
+.request-state[data-state="awaiting_vpn"] {
+    color: #f2c66d;
+    background: #f2c66d12;
+}
+
 @media (max-width: 680px) {
     .request-tools input {
         min-width: 0;
@@ -2456,6 +2917,40 @@ body.request-dialog-open {
 
     .request-cancel {
         grid-column: 2 / -1;
+    }
+
+    .request-release-button {
+        grid-column: 2 / -1;
+    }
+
+    .request-release-candidate {
+        grid-template-columns: 1fr;
+    }
+
+    .request-release-actions {
+        justify-items: start;
+    }
+
+    .request-job-panel {
+        align-items: stretch;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    .request-release-summary {
+        align-items: start;
+        flex-direction: column;
+        gap: 7px;
+    }
+
+    .request-release-summary-actions {
+        align-items: start;
+        justify-content: start;
+    }
+
+    .request-release-score,
+    .request-release-candidate details {
+        grid-column: 1;
     }
 
     .request-dialog-backdrop {

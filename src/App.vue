@@ -704,6 +704,8 @@
                         only for TMDB requests. TMDB is free for non-commercial use with attribution.
                     </p>
                 </div>
+                <VPNSettings />
+                <IndexerSettings />
                 <div class="settings-card">
                     <div class="settings-title">
                         <div>
@@ -903,6 +905,8 @@ import { computed, defineComponent, h, nextTick, onMounted, onUnmounted, ref, wa
 import { api } from "./api.js";
 import { createNowPlayingSession } from "./nowPlayingSession.js";
 import RequestBrowser from "./components/RequestBrowser.vue";
+import IndexerSettings from "./components/IndexerSettings.vue";
+import VPNSettings from "./components/VPNSettings.vue";
 
 const iconPaths = {
     tv: "M4 7.5h16v11H4z M9 4l3 3.5L15 4",
@@ -1746,11 +1750,15 @@ onMounted(async () => {
         getMedia: () => ({ ...state.value.nowPlaying, ...state.value.playback }),
         control,
     });
+    if (mode.value === "requests") openRequests(requestSection.value);
     try {
         await Promise.all([refreshStatus(), loadHome(), refreshBrowserAuth()]);
         connectEvents();
+    } catch (error) {
+        showToast(error.message, true);
+    }
+    try {
         if (mode.value === "kodi") await openLibrary(libraryType.value);
-        else if (mode.value === "requests") openRequests(requestSection.value);
     } catch (error) {
         showToast(error.message, true);
     }

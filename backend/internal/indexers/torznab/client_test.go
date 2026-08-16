@@ -123,6 +123,36 @@ func TestSearchTVUsesTVParametersAndMagnet(t *testing.T) {
 	}
 }
 
+func TestSearchAcceptsMagnetInLink(t *testing.T) {
+	const infoHash = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		_, _ = response.Write([]byte(`<rss><channel><item>
+			<title>Arrival.2016.1080p.BluRay.x264</title>
+			<guid isPermaLink="false">release-magnet-link</guid>
+			<link>magnet:?xt=urn:btih:` + infoHash + `</link>
+		</item></channel></rss>`))
+	}))
+	defer server.Close()
+
+	client := newTestClient(t, Config{Name: "fixture", BaseURL: server.URL, HTTPClient: server.Client()})
+	results, err := client.Search(context.Background(), indexers.Query{
+		MediaType: indexers.MediaTypeMovie,
+		Title:     "Arrival",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("results = %#v", results)
+	}
+	if results[0].DownloadURL != "magnet:?xt=urn:btih:"+infoHash {
+		t.Fatalf("download URL = %q", results[0].DownloadURL)
+	}
+	if results[0].InfoHash != infoHash {
+		t.Fatalf("info hash = %q", results[0].InfoHash)
+	}
+}
+
 func TestSearchPropagatesContextCancellation(t *testing.T) {
 	started := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
@@ -154,6 +184,72 @@ func TestSearchReportsNonSuccessStatus(t *testing.T) {
 	var statusError *HTTPStatusError
 	if !errors.As(err, &statusError) || statusError.StatusCode != http.StatusTooManyRequests || !strings.Contains(err.Error(), "rate limited") {
 		t.Fatalf("error = %#v", err)
+	}
+}
+
+func TestSearchRetriesWithoutUnsupportedExternalID(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		requests++
+		query := request.URL.Query()
+		if requests == 1 {
+			if query.Get("tmdbid") != "329865" {
+				t.Fatalf("first request tmdbid = %q", query.Get("tmdbid"))
+			}
+			response.WriteHeader(http.StatusBadRequest)
+			_, _ = response.Write([]byte(`<?xml version="1.0"?><error code="203" description="Function Not Available: tmdbid is not supported for movie search by this indexer" />`))
+			return
+		}
+		if query.Get("tmdbid") != "" {
+			t.Fatalf("fallback request tmdbid = %q", query.Get("tmdbid"))
+		}
+		if query.Get("q") != "Arrival" || query.Get("year") != "2016" {
+			t.Fatalf("fallback query = %q", request.URL.RawQuery)
+		}
+		_, _ = response.Write([]byte(movieFixture))
+	}))
+	defer server.Close()
+
+	client := newTestClient(t, Config{Name: "fixture", BaseURL: server.URL, HTTPClient: server.Client()})
+	results, err := client.Search(context.Background(), indexers.Query{
+		MediaType: indexers.MediaTypeMovie,
+		Title:     "Arrival",
+		Year:      2016,
+		ExternalIDs: map[string]string{
+			"tmdb": "329865",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want 2", requests)
+	}
+	if len(results) != 1 {
+		t.Fatalf("results = %#v", results)
+	}
+}
+
+func TestSearchDoesNotRetryUnrelatedBadRequest(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		requests++
+		response.WriteHeader(http.StatusBadRequest)
+		_, _ = response.Write([]byte(`<error code="100" description="Incorrect user credentials" />`))
+	}))
+	defer server.Close()
+
+	client := newTestClient(t, Config{Name: "fixture", BaseURL: server.URL, HTTPClient: server.Client()})
+	_, err := client.Search(context.Background(), indexers.Query{
+		MediaType:   indexers.MediaTypeMovie,
+		Title:       "Arrival",
+		ExternalIDs: map[string]string{"tmdb": "329865"},
+	})
+	if err == nil {
+		t.Fatal("expected search error")
+	}
+	if requests != 1 {
+		t.Fatalf("requests = %d, want 1", requests)
 	}
 }
 

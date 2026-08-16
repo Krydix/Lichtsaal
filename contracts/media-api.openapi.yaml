@@ -123,6 +123,125 @@ paths:
                         application/json:
                             schema: { $ref: "#/components/schemas/TmdbSettings" }
                 "503": { $ref: "#/components/responses/NotConfigured" }
+    /settings/vpn:
+        get:
+            operationId: getVpnSettings
+            responses:
+                "200":
+                    description: Redacted Gluetun configuration and runtime gate state
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/VpnConfigurationStatus" }
+        put:
+            operationId: configureVpn
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: "#/components/schemas/SaveVpnConfiguration" }
+            responses:
+                "200":
+                    description: Configuration stored and the controller started when enabled
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/VpnConfigurationStatus" }
+                "400": { $ref: "#/components/responses/InvalidRequest" }
+                "503": { $ref: "#/components/responses/NotConfigured" }
+        delete:
+            operationId: removeVpnConfiguration
+            responses:
+                "200":
+                    description: Stored control credential removed and the application gate closed
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/VpnConfigurationStatus" }
+                "503": { $ref: "#/components/responses/NotConfigured" }
+    /settings/vpn/test:
+        post:
+            operationId: testVpnConfiguration
+            responses:
+                "200":
+                    description: Current Gluetun control, health, and public-IP result
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/VpnConnectionTest" }
+                "400": { $ref: "#/components/responses/InvalidRequest" }
+                "503": { $ref: "#/components/responses/NotConfigured" }
+    /settings/indexers:
+        get:
+            operationId: listIndexerConfigurations
+            responses:
+                "200":
+                    description: Redacted indexer configurations; API keys are never returned
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [items]
+                                properties:
+                                    items:
+                                        type: array
+                                        items: { $ref: "#/components/schemas/IndexerConfiguration" }
+        post:
+            operationId: createIndexerConfiguration
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: "#/components/schemas/SaveIndexerConfiguration" }
+            responses:
+                "201":
+                    description: Indexer configuration created
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/IndexerConfiguration" }
+                "400": { $ref: "#/components/responses/InvalidRequest" }
+                "409": { $ref: "#/components/responses/Conflict" }
+    /settings/indexers/{id}:
+        put:
+            operationId: updateIndexerConfiguration
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: "#/components/schemas/SaveIndexerConfiguration" }
+            responses:
+                "200":
+                    description: Indexer configuration updated
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/IndexerConfiguration" }
+                "404": { $ref: "#/components/responses/NotFound" }
+                "409": { $ref: "#/components/responses/Conflict" }
+        delete:
+            operationId: deleteIndexerConfiguration
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+            responses:
+                "200":
+                    description: Indexer configuration removed; historic decisions are retained
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [deleted]
+                                properties:
+                                    deleted: { type: boolean, const: true }
+                "404": { $ref: "#/components/responses/NotFound" }
+    /settings/indexers/{id}/test:
+        post:
+            operationId: testIndexerConfiguration
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+            responses:
+                "200":
+                    description: Result of a Torznab capabilities check
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/IndexerHealth" }
+                "404": { $ref: "#/components/responses/NotFound" }
     /requests:
         get:
             operationId: listMediaRequests
@@ -183,6 +302,162 @@ paths:
                 "409":
                     description: Request can no longer be safely cancelled
                     content: { application/json: { schema: { $ref: "#/components/schemas/APIError" } } }
+    /requests/{id}/releases/search:
+        post:
+            operationId: searchRequestReleases
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+                - { name: X-Actor-ID, in: header, schema: { type: string } }
+            responses:
+                "200":
+                    description: Persisted, deterministically scored release candidates with per-indexer outcomes
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/ReleaseSearch" }
+                "400": { $ref: "#/components/responses/InvalidRequest" }
+                "404": { $ref: "#/components/responses/NotFound" }
+                "409": { $ref: "#/components/responses/Conflict" }
+                "503": { $ref: "#/components/responses/NotConfigured" }
+    /requests/{id}/releases:
+        get:
+            operationId: getLatestRequestReleaseSearch
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+            responses:
+                "200":
+                    description: Most recently persisted release search for this request
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/ReleaseSearch" }
+                "404": { $ref: "#/components/responses/NotFound" }
+    /requests/{id}/releases/{candidateId}/select:
+        post:
+            operationId: selectRequestRelease
+            description: Selects a server-persisted accepted candidate and atomically enqueues its acquisition job. Provider URLs are never accepted from or returned to the client.
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+                - { name: candidateId, in: path, required: true, schema: { type: string } }
+                - { name: X-Actor-ID, in: header, schema: { type: string } }
+            responses:
+                "202":
+                    description: Candidate selected and durable acquisition job queued
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/ReleaseSelection" }
+                "404": { $ref: "#/components/responses/NotFound" }
+                "409": { $ref: "#/components/responses/Conflict" }
+    /jobs:
+        get:
+            operationId: listJobs
+            parameters:
+                - { name: requestId, in: query, schema: { type: string } }
+                - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+            responses:
+                "200":
+                    description: Durable background jobs ordered newest first
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [items]
+                                properties:
+                                    items:
+                                        type: array
+                                        items: { $ref: "#/components/schemas/Job" }
+                "404": { $ref: "#/components/responses/NotFound" }
+    /jobs/{id}:
+        get:
+            operationId: getJob
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+            responses:
+                "200":
+                    description: Durable job state
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/Job" }
+                "404": { $ref: "#/components/responses/NotFound" }
+    /downloads:
+        get:
+            operationId: listDownloads
+            parameters:
+                - { name: requestId, in: query, schema: { type: string } }
+                - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+            responses:
+                "200":
+                    description: Persisted anacrolix torrent state and live transfer progress
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [items]
+                                properties:
+                                    items:
+                                        type: array
+                                        items: { $ref: "#/components/schemas/Download" }
+                "404": { $ref: "#/components/responses/NotFound" }
+    /downloads/{id}:
+        get:
+            operationId: getDownload
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+            responses:
+                "200":
+                    description: Persisted torrent state and selected-file progress
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/Download" }
+                "404": { $ref: "#/components/responses/NotFound" }
+    /imports:
+        get:
+            operationId: listMediaImports
+            parameters:
+                - { name: requestId, in: query, schema: { type: string } }
+                - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+            responses:
+                "200":
+                    description: Persisted payload verification and Kodi library hardlink state
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [items]
+                                properties:
+                                    items:
+                                        type: array
+                                        items: { $ref: "#/components/schemas/MediaImport" }
+                "404": { $ref: "#/components/responses/NotFound" }
+    /imports/{id}:
+        get:
+            operationId: getMediaImport
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+            responses:
+                "200":
+                    description: Persisted import and its Kodi-relative file targets
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/MediaImport" }
+                "404": { $ref: "#/components/responses/NotFound" }
+    /kodi-scans:
+        get:
+            operationId: listKodiScans
+            parameters:
+                - { name: requestId, in: query, schema: { type: string } }
+                - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+            responses:
+                "200":
+                    description: Durable Kodi library scan and availability reconciliation state
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [items]
+                                properties:
+                                    items:
+                                        type: array
+                                        items: { $ref: "#/components/schemas/KodiScan" }
+                "404": { $ref: "#/components/responses/NotFound" }
 components:
     schemas:
         MediaType:
@@ -199,7 +474,7 @@ components:
             type: object
             required: [kind]
             properties:
-                kind: { type: string, enum: [movie, show, season, episode] }
+                kind: { type: string, enum: [movie, season, episode] }
                 season: { type: integer, minimum: 0 }
                 episode: { type: integer, minimum: 1 }
         CreateMediaRequest:
@@ -220,8 +495,24 @@ components:
                       id: { type: string }
                       status:
                           type: string
-                          enum: [requested, searching, downloading, importing, available, failed, cancelled]
+                          enum:
+                              [
+                                  requested,
+                                  searching,
+                                  release_selected,
+                                  awaiting_vpn,
+                                  fetching_metadata,
+                                  downloading,
+                                  verifying,
+                                  importing,
+                                  kodi_scanning,
+                                  seeding,
+                                  available,
+                                  failed,
+                                  cancelled,
+                              ]
                       correlationId: { type: string }
+                      selectedReleaseId: { type: string }
                       error: { type: string }
                       createdAt: { type: string, format: date-time }
                       updatedAt: { type: string, format: date-time }
@@ -238,13 +529,14 @@ components:
                 requestId: { type: string }
         CatalogSeason:
             type: object
-            required: [number, name, episodeCount]
+            required: [number, name, episodeCount, inLibrary]
             properties:
                 number: { type: integer, minimum: 0 }
                 name: { type: string }
                 episodeCount: { type: integer, minimum: 0 }
                 airDate: { type: string, format: date }
                 posterUrl: { type: string, format: uri }
+                inLibrary: { type: boolean }
         CatalogDetails:
             type: object
             required: [media, title, inLibrary, genres, seasons]
@@ -266,13 +558,15 @@ components:
                     items: { $ref: "#/components/schemas/CatalogSeason" }
         CatalogEpisode:
             type: object
-            required: [number, name]
+            required: [number, name, inLibrary]
             properties:
                 number: { type: integer, minimum: 1 }
                 name: { type: string }
                 overview: { type: string }
                 airDate: { type: string, format: date }
                 stillUrl: { type: string, format: uri }
+                inLibrary: { type: boolean }
+                requestId: { type: string }
         CatalogSeasonDetails:
             type: object
             required: [media, number, name, episodes]
@@ -292,6 +586,311 @@ components:
                 configured: { type: boolean }
                 managed: { type: boolean }
                 source: { type: string, enum: [none, settings, environment] }
+        SaveVpnConfiguration:
+            type: object
+            required: [enabled, controlUrl, healthUrl, authMode]
+            properties:
+                enabled: { type: boolean }
+                controlUrl: { type: string, format: uri, examples: ["http://127.0.0.1:8000"] }
+                healthUrl: { type: string, format: uri, examples: ["http://127.0.0.1:9999"] }
+                authMode: { type: string, enum: [api_key, basic, none] }
+                username: { type: string }
+                credential: { type: string, writeOnly: true }
+                clearCredential: { type: boolean, default: false }
+        VpnConfigurationStatus:
+            type: object
+            required:
+                [
+                    configured,
+                    enabled,
+                    provider,
+                    authMode,
+                    hasCredential,
+                    isolationAvailable,
+                    state,
+                    gateOpen,
+                    killSwitchOn,
+                    updatedAt,
+                ]
+            properties:
+                configured: { type: boolean }
+                enabled: { type: boolean }
+                provider: { type: string, enum: [gluetun] }
+                controlUrl: { type: string, format: uri }
+                healthUrl: { type: string, format: uri }
+                authMode: { type: string, enum: [api_key, basic, none] }
+                username: { type: string }
+                hasCredential: { type: boolean }
+                isolationAvailable: { type: boolean }
+                state:
+                    type: string
+                    enum: [stopped, starting, connecting, healthy, reconnecting, stopping, failed]
+                gateOpen: { type: boolean }
+                killSwitchOn: { type: boolean }
+                reason: { type: string }
+                lastError: { type: string }
+                connectedAt: { type: string, format: date-time }
+                updatedAt: { type: string, format: date-time }
+        VpnConnectionTest:
+            type: object
+            required: [reachable, vpnStatus, healthy]
+            properties:
+                reachable: { type: boolean }
+                vpnStatus: { type: string, enum: [running, stopped] }
+                healthy: { type: boolean }
+                publicIp: { type: string }
+        SaveIndexerConfiguration:
+            type: object
+            required: [name, type, baseUrl, enabled]
+            properties:
+                name: { type: string, minLength: 1 }
+                type: { type: string, enum: [torznab] }
+                baseUrl: { type: string, format: uri }
+                apiKey: { type: string, writeOnly: true }
+                clearApiKey: { type: boolean, default: false }
+                enabled: { type: boolean }
+        IndexerConfiguration:
+            type: object
+            required: [id, name, type, baseUrl, hasApiKey, enabled, createdAt, updatedAt]
+            properties:
+                id: { type: string }
+                name: { type: string }
+                type: { type: string, enum: [torznab] }
+                baseUrl: { type: string, format: uri }
+                hasApiKey: { type: boolean }
+                enabled: { type: boolean }
+                createdAt: { type: string, format: date-time }
+                updatedAt: { type: string, format: date-time }
+        IndexerHealth:
+            type: object
+            required: [id, healthy, checkedAt]
+            properties:
+                id: { type: string }
+                healthy: { type: boolean }
+                error: { type: string }
+                checkedAt: { type: string, format: date-time }
+        IndexerSearchStatus:
+            type: object
+            required: [indexerId, indexerName, resultCount]
+            properties:
+                indexerId: { type: string }
+                indexerName: { type: string }
+                resultCount: { type: integer, minimum: 0 }
+                error: { type: string }
+        ReleaseDecisionReason:
+            type: object
+            required: [code, kind, field, points, message]
+            properties:
+                code: { type: string }
+                kind: { type: string, enum: [score, rejection, information] }
+                field: { type: string }
+                value: { type: string }
+                points: { type: integer }
+                message: { type: string }
+        ReleaseDecision:
+            type: object
+            required: [accepted, score, reasons]
+            properties:
+                accepted: { type: boolean }
+                score: { type: integer }
+                reasons:
+                    type: array
+                    items: { $ref: "#/components/schemas/ReleaseDecisionReason" }
+        ReleaseCandidate:
+            type: object
+            required:
+                [
+                    id,
+                    searchId,
+                    requestId,
+                    indexerId,
+                    indexerName,
+                    title,
+                    size,
+                    seeders,
+                    peers,
+                    parsed,
+                    decision,
+                    createdAt,
+                ]
+            properties:
+                id: { type: string }
+                searchId: { type: string }
+                requestId: { type: string }
+                indexerId: { type: string }
+                indexerName: { type: string }
+                providerId: { type: string }
+                guid: { type: string }
+                title: { type: string }
+                infoHash: { type: string }
+                size: { type: integer, format: int64, minimum: 0 }
+                seeders: { type: integer, minimum: 0 }
+                peers: { type: integer, minimum: 0 }
+                publishedAt: { type: string, format: date-time }
+                parsed: { type: object, additionalProperties: true }
+                decision: { $ref: "#/components/schemas/ReleaseDecision" }
+                createdAt: { type: string, format: date-time }
+        ReleaseSearch:
+            type: object
+            required: [id, requestId, items, indexers, createdAt]
+            properties:
+                id: { type: string }
+                requestId: { type: string }
+                items:
+                    type: array
+                    items: { $ref: "#/components/schemas/ReleaseCandidate" }
+                indexers:
+                    type: array
+                    items: { $ref: "#/components/schemas/IndexerSearchStatus" }
+                createdAt: { type: string, format: date-time }
+        Job:
+            type: object
+            required:
+                [
+                    id,
+                    type,
+                    aggregateId,
+                    dedupKey,
+                    status,
+                    priority,
+                    attempts,
+                    maxAttempts,
+                    availableAt,
+                    createdAt,
+                    updatedAt,
+                ]
+            properties:
+                id: { type: string }
+                type: { type: string, examples: [acquire_release] }
+                aggregateId: { type: string, description: Owning media request ID }
+                dedupKey: { type: string }
+                payload:
+                    type: object
+                    additionalProperties: true
+                    description: Identifier-only job payload; provider URLs are excluded
+                status: { type: string, enum: [pending, running, waiting, succeeded, failed, cancelled] }
+                priority: { type: integer }
+                attempts: { type: integer, minimum: 0 }
+                maxAttempts: { type: integer, minimum: 1 }
+                availableAt: { type: string, format: date-time }
+                leaseOwner: { type: string }
+                leaseExpiresAt: { type: string, format: date-time }
+                lastError: { type: string }
+                createdAt: { type: string, format: date-time }
+                startedAt: { type: string, format: date-time }
+                finishedAt: { type: string, format: date-time }
+                updatedAt: { type: string, format: date-time }
+        DownloadFile:
+            type: object
+            required: [id, downloadId, path, length, completedBytes, selected]
+            properties:
+                id: { type: string }
+                downloadId: { type: string }
+                path: { type: string }
+                length: { type: integer, format: int64, minimum: 0 }
+                completedBytes: { type: integer, format: int64, minimum: 0 }
+                selected: { type: boolean }
+        Download:
+            type: object
+            description: Public torrent state. Provider URLs, metainfo, and host filesystem paths are excluded.
+            required:
+                [
+                    id,
+                    requestId,
+                    candidateId,
+                    engine,
+                    state,
+                    totalBytes,
+                    completedBytes,
+                    progress,
+                    downloadRate,
+                    uploadRate,
+                    peers,
+                    seeders,
+                    files,
+                    addedAt,
+                    updatedAt,
+                ]
+            properties:
+                id: { type: string }
+                requestId: { type: string }
+                candidateId: { type: string }
+                engine: { type: string, enum: [anacrolix] }
+                state:
+                    type: string
+                    enum: [fetching_metadata, downloading, paused_vpn, completed, seed_stopped, failed, cancelled]
+                infoHash: { type: string }
+                name: { type: string }
+                totalBytes: { type: integer, format: int64, minimum: 0 }
+                completedBytes: { type: integer, format: int64, minimum: 0 }
+                progress: { type: number, format: double, minimum: 0, maximum: 1 }
+                downloadRate: { type: integer, format: int64, minimum: 0 }
+                uploadRate: { type: integer, format: int64, minimum: 0 }
+                peers: { type: integer, minimum: 0 }
+                seeders: { type: integer, minimum: 0 }
+                error: { type: string }
+                files:
+                    type: array
+                    items: { $ref: "#/components/schemas/DownloadFile" }
+                addedAt: { type: string, format: date-time }
+                startedAt: { type: string, format: date-time }
+                completedAt: { type: string, format: date-time }
+                updatedAt: { type: string, format: date-time }
+        ImportFile:
+            type: object
+            description: Verified payload and its Kodi-relative target. Absolute host paths are excluded.
+            required: [id, importId, downloadFileId, relativePath, length, sha256, verified, linked, transferMode]
+            properties:
+                id: { type: string }
+                importId: { type: string }
+                downloadFileId: { type: string }
+                relativePath: { type: string }
+                length: { type: integer, format: int64, minimum: 0 }
+                sha256: { type: string, pattern: "^[a-f0-9]{64}$" }
+                verified: { type: boolean }
+                linked: { type: boolean }
+                transferMode: { type: string, enum: [hardlink] }
+        MediaImport:
+            type: object
+            description: Durable verification and Kodi-library import state. Library and source host paths are excluded.
+            required: [id, requestId, downloadId, state, mode, files, createdAt, updatedAt]
+            properties:
+                id: { type: string }
+                requestId: { type: string }
+                downloadId: { type: string }
+                state: { type: string, enum: [verifying, importing, completed, failed, cancelled] }
+                mode: { type: string, enum: [hardlink] }
+                error: { type: string }
+                files:
+                    type: array
+                    items: { $ref: "#/components/schemas/ImportFile" }
+                createdAt: { type: string, format: date-time }
+                completedAt: { type: string, format: date-time }
+                updatedAt: { type: string, format: date-time }
+        KodiScan:
+            type: object
+            required: [id, requestId, importId, state, attempts, availableAt, createdAt, updatedAt]
+            properties:
+                id: { type: string }
+                requestId: { type: string }
+                importId: { type: string }
+                state: { type: string, enum: [pending, running, reconciling, completed, failed, cancelled] }
+                attempts: { type: integer, minimum: 0 }
+                availableAt: { type: string, format: date-time }
+                lastError: { type: string }
+                kodiItemType: { type: string, enum: [movie, episode] }
+                kodiItemId: { type: integer, format: int64, minimum: 0 }
+                createdAt: { type: string, format: date-time }
+                scanStartedAt: { type: string, format: date-time }
+                completedAt: { type: string, format: date-time }
+                updatedAt: { type: string, format: date-time }
+        ReleaseSelection:
+            type: object
+            required: [request, candidate, job]
+            properties:
+                request: { $ref: "#/components/schemas/MediaRequest" }
+                candidate: { $ref: "#/components/schemas/ReleaseCandidate" }
+                job: { $ref: "#/components/schemas/Job" }
         APIError:
             type: object
             required: [error]
@@ -311,4 +910,7 @@ components:
             content: { application/json: { schema: { $ref: "#/components/schemas/APIError" } } }
         NotConfigured:
             description: Provider not configured
+            content: { application/json: { schema: { $ref: "#/components/schemas/APIError" } } }
+        Conflict:
+            description: Requested mutation conflicts with current state
             content: { application/json: { schema: { $ref: "#/components/schemas/APIError" } } }

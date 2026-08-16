@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/christiantrieb/kodiyt-remote/backend/internal/app"
@@ -14,7 +15,24 @@ import (
 	"github.com/christiantrieb/kodiyt-remote/backend/internal/events"
 	"github.com/christiantrieb/kodiyt-remote/backend/internal/httpapi"
 	sqlitestore "github.com/christiantrieb/kodiyt-remote/backend/internal/platform/sqlite"
+	"github.com/christiantrieb/kodiyt-remote/backend/internal/scoring"
+	"github.com/christiantrieb/kodiyt-remote/backend/internal/vpn"
 )
+
+type fakeReleaseSearcher struct{}
+
+func (fakeReleaseSearcher) ValidateIndexer(app.IndexerConfiguration) error              { return nil }
+func (fakeReleaseSearcher) TestIndexer(context.Context, app.IndexerConfiguration) error { return nil }
+func (fakeReleaseSearcher) Search(_ context.Context, configurations []app.IndexerConfiguration, query app.ReleaseSearchQuery) (app.ReleaseSearchResult, error) {
+	return app.ReleaseSearchResult{
+		Indexers: []app.IndexerSearchStatus{{IndexerID: configurations[0].ID, IndexerName: configurations[0].Name, ResultCount: 1}},
+		Items: []app.ReleaseCandidate{{
+			IndexerID: configurations[0].ID, IndexerName: configurations[0].Name,
+			Title: query.Request.Title + ".2024.1080p.WEB-DL", DownloadURL: "https://indexer.test/download?apikey=hidden",
+			Decision: scoring.Decision{Accepted: true, Score: 400},
+		}},
+	}, nil
+}
 
 func TestCreateAndReadRequest(t *testing.T) {
 	store, err := sqlitestore.Open(context.Background(), filepath.Join(t.TempDir(), "media.db"))
@@ -57,6 +75,15 @@ func TestCreateAndReadRequest(t *testing.T) {
 	}
 
 	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet,
+		"/api/media/v1/imports?requestId="+created.ID, nil))
+	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" ||
+		!strings.Contains(response.Body.String(), `"items":[]`) {
+		t.Fatalf("imports status = %d, cache = %q, body = %s", response.Code,
+			response.Header().Get("Cache-Control"), response.Body.String())
+	}
+
+	response = httptest.NewRecorder()
 	cancelRequest := httptest.NewRequest(http.MethodDelete, "/api/media/v1/requests/"+created.ID, nil)
 	cancelRequest.Header.Set("X-Actor-ID", "agent:test")
 	handler.ServeHTTP(response, cancelRequest)
@@ -69,6 +96,129 @@ func TestCreateAndReadRequest(t *testing.T) {
 	}
 	if cancelled.Status != app.RequestStatusCancelled {
 		t.Fatalf("cancelled status = %q", cancelled.Status)
+	}
+}
+
+func TestIndexerConfigurationAndReleaseSearchRoutesRedactSecrets(t *testing.T) {
+	store, err := sqlitestore.Open(context.Background(), filepath.Join(t.TempDir(), "media.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	service := app.NewService(store, nil, events.NewBus(), app.WithReleaseSearcher(fakeReleaseSearcher{}))
+	handler := httpapi.New(service).Handler()
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/media/v1/settings/indexers", strings.NewReader(`{
+		"name":"Fixture","type":"torznab","baseUrl":"https://indexer.test/api","apiKey":"top-secret","enabled":true
+	}`)))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create indexer status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "top-secret") {
+		t.Fatalf("create response exposed API key: %s", response.Body.String())
+	}
+	var configuration app.IndexerConfiguration
+	if err := json.NewDecoder(response.Body).Decode(&configuration); err != nil {
+		t.Fatal(err)
+	}
+	if !configuration.HasAPIKey || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("configuration = %#v, cache = %q", configuration, response.Header().Get("Cache-Control"))
+	}
+
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/media/v1/settings/indexers/"+configuration.ID+"/test", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"healthy":true`) {
+		t.Fatalf("test indexer status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	mediaRequest, err := service.CreateRequest(context.Background(), app.CreateRequestCommand{
+		Media: app.MediaRef{Source: "tmdb", Type: app.MediaTypeMovie, ID: "1"}, Title: "Fixture Movie",
+		Scope: app.RequestScope{Kind: app.ScopeMovie}, QualityProfile: "1080p", RequestedBy: "user:test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/media/v1/requests/"+mediaRequest.ID+"/releases/search", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("search status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "apikey") || strings.Contains(response.Body.String(), "hidden") {
+		t.Fatalf("search response exposed download URL: %s", response.Body.String())
+	}
+	var releaseSearch app.ReleaseSearchResult
+	if err := json.NewDecoder(response.Body).Decode(&releaseSearch); err != nil {
+		t.Fatal(err)
+	}
+	if len(releaseSearch.Items) != 1 {
+		t.Fatalf("release search = %#v", releaseSearch)
+	}
+	updated, err := service.GetRequest(context.Background(), mediaRequest.ID)
+	if err != nil || updated.Status != app.RequestStatusSearching {
+		t.Fatalf("request = %#v, error = %v", updated, err)
+	}
+
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/media/v1/requests/"+mediaRequest.ID+"/releases", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Fixture Movie") {
+		t.Fatalf("latest releases status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	response = httptest.NewRecorder()
+	selectionRequest := httptest.NewRequest(http.MethodPost, "/api/media/v1/requests/"+mediaRequest.ID+
+		"/releases/"+releaseSearch.Items[0].ID+"/select", nil)
+	handler.ServeHTTP(response, selectionRequest)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("select release status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "apikey") || strings.Contains(response.Body.String(), "hidden") {
+		t.Fatalf("selection response exposed download URL: %s", response.Body.String())
+	}
+	var selection app.ReleaseSelection
+	if err := json.NewDecoder(response.Body).Decode(&selection); err != nil {
+		t.Fatal(err)
+	}
+	if selection.Request.Status != app.RequestStatusReleaseSelected ||
+		selection.Request.SelectedReleaseID != releaseSearch.Items[0].ID || selection.Job.Status != app.JobStatusPending {
+		t.Fatalf("selection = %#v", selection)
+	}
+
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet,
+		"/api/media/v1/jobs?requestId="+mediaRequest.ID, nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), selection.Job.ID) {
+		t.Fatalf("list jobs status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	download, _, err := service.PrepareTorrentAcquisition(context.Background(), mediaRequest.ID, releaseSearch.Items[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	download.Metainfo = []byte("private-metainfo")
+	download.DownloadPath = "/data/torrents/private"
+	download.TotalBytes = 1_000
+	download.CompletedBytes = 250
+	if err := service.SaveDownloadProgress(context.Background(), download, []app.DownloadFile{{
+		ID: "file", DownloadID: download.ID, Path: "Fixture.Movie.2024.mkv",
+		Length: 1_000, CompletedBytes: 250, Selected: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet,
+		"/api/media/v1/downloads?requestId="+mediaRequest.ID, nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), download.ID) ||
+		!strings.Contains(response.Body.String(), "\"progress\":0.25") {
+		t.Fatalf("list downloads status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("download cache control = %q", response.Header().Get("Cache-Control"))
+	}
+	if strings.Contains(response.Body.String(), "private-metainfo") ||
+		strings.Contains(response.Body.String(), "/data/torrents") ||
+		strings.Contains(response.Body.String(), "apikey") {
+		t.Fatalf("download response exposed private state: %s", response.Body.String())
 	}
 }
 
@@ -117,6 +267,58 @@ func TestTMDBSettingsNeverReturnToken(t *testing.T) {
 	}
 }
 
+func TestVPNSettingsRoutesRedactCredentialsAndRejectUnsafeEnablement(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlitestore.Open(ctx, filepath.Join(t.TempDir(), "media.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	manager, err := vpn.NewManager(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(manager.Close)
+	handler := httpapi.New(app.NewService(store, nil, events.NewBus())).WithVPNSettings(manager).Handler()
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPut, "/api/media/v1/settings/vpn", strings.NewReader(`{
+		"enabled":false,
+		"controlUrl":"http://127.0.0.1:8000",
+		"healthUrl":"http://127.0.0.1:9999",
+		"authMode":"api_key",
+		"username":"",
+		"credential":"vpn-secret",
+		"clearCredential":false
+	}`)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("save VPN status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "vpn-secret") || !strings.Contains(response.Body.String(), `"hasCredential":true`) {
+		t.Fatalf("VPN response did not redact credential: %s", response.Body.String())
+	}
+
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPut, "/api/media/v1/settings/vpn", strings.NewReader(`{
+		"enabled":true,
+		"controlUrl":"http://127.0.0.1:8000",
+		"healthUrl":"http://127.0.0.1:9999",
+		"authMode":"api_key",
+		"username":"",
+		"credential":"",
+		"clearCredential":false
+	}`)))
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "shared network namespace") {
+		t.Fatalf("unsafe VPN enable status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodDelete, "/api/media/v1/settings/vpn", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"configured":false`) {
+		t.Fatalf("remove VPN status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
 type fakeCatalog struct {
 	discovered []app.CatalogResult
 }
@@ -157,7 +359,7 @@ func TestCatalogBrowseRoutesAndRequestEnrichment(t *testing.T) {
 	}}}
 	handler := httpapi.New(app.NewService(store, catalog, events.NewBus())).Handler()
 
-	createBody := bytes.NewBufferString(`{"media":{"source":"tmdb","type":"tv","id":"95396"},"title":"Severance","scope":{"kind":"show"},"qualityProfile":"1080p","requestedBy":"user:1"}`)
+	createBody := bytes.NewBufferString(`{"media":{"source":"tmdb","type":"tv","id":"95396"},"title":"Severance","scope":{"kind":"season","season":1},"qualityProfile":"1080p","requestedBy":"user:1"}`)
 	createResponse := httptest.NewRecorder()
 	handler.ServeHTTP(createResponse, httptest.NewRequest(http.MethodPost, "/api/media/v1/requests", createBody))
 	if createResponse.Code != http.StatusCreated {
@@ -168,7 +370,7 @@ func TestCatalogBrowseRoutesAndRequestEnrichment(t *testing.T) {
 		t.Fatal(err)
 	}
 	retryResponse := httptest.NewRecorder()
-	retryBody := bytes.NewBufferString(`{"media":{"source":"tmdb","type":"tv","id":"95396"},"title":"Severance","scope":{"kind":"show"},"qualityProfile":"1080p","requestedBy":"user:1"}`)
+	retryBody := bytes.NewBufferString(`{"media":{"source":"tmdb","type":"tv","id":"95396"},"title":"Severance","scope":{"kind":"season","season":1},"qualityProfile":"1080p","requestedBy":"user:1"}`)
 	handler.ServeHTTP(retryResponse, httptest.NewRequest(http.MethodPost, "/api/media/v1/requests", retryBody))
 	var retried app.MediaRequest
 	if err := json.NewDecoder(retryResponse.Body).Decode(&retried); err != nil {

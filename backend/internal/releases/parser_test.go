@@ -15,6 +15,7 @@ func TestParseRepresentativeNames(t *testing.T) {
 		{"season pack", "Dark.S02.GERMAN.DUAL.1080p.BluRay.x265.REPACK-GROUP", Release{Title: "Dark", Kind: KindSeasonPack, Season: 2, Resolution: "1080p", Source: "blu-ray", VideoCodec: "h265", Languages: []string{"de", "dual"}, ReleaseGroup: "GROUP", Repack: true}},
 		{"anime absolute", "[SubsPlease] Frieren - 28 (1080p) [ABC123].mkv", Release{Title: "Frieren", Kind: KindEpisode, AbsoluteEpisode: 28, Resolution: "1080p"}},
 		{"alternate episode", "Doctor.Who.2005.1x02.720p.HDTV.x264-LOL", Release{Title: "Doctor Who", Kind: KindEpisode, Year: 2005, Season: 1, Episodes: []int{2}, Resolution: "720p", Source: "hdtv", VideoCodec: "h264", ReleaseGroup: "LOL"}},
+		{"title containing a year", "Blade.Runner.2049.2017.1080p.BluRay.x265-GROUP", Release{Title: "Blade Runner 2049", Kind: KindMovie, Year: 2017, Resolution: "1080p", Source: "blu-ray", VideoCodec: "h265", ReleaseGroup: "GROUP"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

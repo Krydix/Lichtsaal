@@ -116,12 +116,16 @@ These streams are intentionally separated into additive packages or frontend-onl
 
 The vertical acceptance test is: search a fixture title, request it, select a deterministic fixture release, observe download progress, and cancel safely. No public swarm is required in automated tests.
 
+Implemented slice: the tagged `anacrolix/torrent` v1.61 adapter, encrypted restart intent, safe wanted-file selection, complete-client VPN teardown/restoration, read-only download progress API, Activity polling, and fake-runtime fail-closed tests are now in place. The remaining Wave 2 acceptance work is a local peer-to-peer torrent fixture that exercises real payload bytes without a public swarm.
+
 ### Wave 3: import and Kodi availability
 
 - Completed payload verification and video-file selection.
 - Kodi naming planner, collision policy, hardlink/reflink/copy importer.
 - Kodi library scan trigger and availability reconciliation.
 - Seeding retention and disk-space policy.
+
+Implemented slice: completed selected files are containment-checked and SHA-256 verified, a durable Kodi naming plan is stored, and payloads are staged and published through collision-safe hardlinks. Movie, episode, and season-pack naming, restart reconciliation, cancellation, host-path redaction, cross-filesystem failure, and inode-sharing fixtures are covered. A leased Kodi worker now triggers `VideoLibrary.Scan`, reconciles imported paths through the existing credential-owning Node gateway, and advances confirmed items to `available`. Reflink/copy fallback, seeding retention, and disk-space policy remain.
 
 The acceptance test uses a local torrent fixture and temporary filesystem, verifies seed-path stability and inode sharing where supported, then confirms the request becomes `available` only after import succeeds.
 

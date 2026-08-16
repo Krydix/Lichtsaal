@@ -1,0 +1,59 @@
+services:
+    gluetun:
+        image: ${GLUETUN_IMAGE:-qmcgaw/gluetun:latest}
+        restart: unless-stopped
+        cap_add:
+            - NET_ADMIN
+        devices:
+            - /dev/net/tun:/dev/net/tun
+        environment:
+            VPN_SERVICE_PROVIDER: ${VPN_SERVICE_PROVIDER:-nordvpn}
+            VPN_TYPE: ${VPN_TYPE:-openvpn}
+            OPENVPN_PROTOCOL: ${OPENVPN_PROTOCOL:-udp}
+            OPENVPN_USER: ${OPENVPN_USER:?set the VPN service username}
+            OPENVPN_PASSWORD: ${OPENVPN_PASSWORD:?set the VPN service password}
+            FIREWALL: "on"
+            SERVER_COUNTRIES: ${SERVER_COUNTRIES:-}
+            FIREWALL_OUTBOUND_SUBNETS: ${FIREWALL_OUTBOUND_SUBNETS:-}
+            TZ: ${TZ:-UTC}
+            HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE: '{"auth":"apikey","apikey":"${GLUETUN_CONTROL_API_KEY:?set a Gluetun control API key}"}'
+        volumes:
+            - gluetun-data:/gluetun
+        ports:
+            - "127.0.0.1:${JACKETT_PORT:-9117}:9117"
+
+    app:
+        environment:
+            KODIYT_MEDIA_BASE_URL: http://gluetun:8096
+
+    media-backend:
+        network_mode: service:gluetun
+        environment:
+            KODIYT_VPN_SHARED_NAMESPACE: "1"
+            JACKETT_TORZNAB_URL: http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/
+            JACKETT_BASE_URL: http://127.0.0.1:9117
+        depends_on:
+            gluetun:
+                condition: service_healthy
+                restart: true
+
+    jackett:
+        network_mode: service:gluetun
+        ports: !reset []
+        environment:
+            JACKETT_FLARESOLVERR_URL: http://127.0.0.1:8191
+            JACKETT_PRECONFIGURE_INDEXERS: 1337x,therarbg
+        depends_on:
+            gluetun:
+                condition: service_healthy
+                restart: true
+
+    flaresolverr:
+        network_mode: service:gluetun
+        depends_on:
+            gluetun:
+                condition: service_healthy
+                restart: true
+
+volumes:
+    gluetun-data:

@@ -13,11 +13,13 @@ import (
 
 	"github.com/christiantrieb/kodiyt-remote/backend/internal/app"
 	"github.com/christiantrieb/kodiyt-remote/backend/internal/catalog/tmdb"
+	"github.com/christiantrieb/kodiyt-remote/backend/internal/vpn"
 )
 
 type Server struct {
 	service         *app.Service
 	catalogSettings CatalogSettings
+	vpnSettings     VPNSettings
 	mux             *http.ServeMux
 }
 
@@ -28,6 +30,13 @@ type CatalogSettings interface {
 	Remove(context.Context) (tmdb.ConfigurationStatus, error)
 }
 
+type VPNSettings interface {
+	Status(context.Context) (vpn.ConfigurationStatus, error)
+	Configure(context.Context, vpn.SaveSettingsCommand) (vpn.ConfigurationStatus, error)
+	Test(context.Context) (vpn.ConnectionTest, error)
+	Remove(context.Context) (vpn.ConfigurationStatus, error)
+}
+
 func New(service *app.Service, settings ...CatalogSettings) *Server {
 	server := &Server{service: service, mux: http.NewServeMux()}
 	if len(settings) > 0 {
@@ -35,6 +44,11 @@ func New(service *app.Service, settings ...CatalogSettings) *Server {
 	}
 	server.routes()
 	return server
+}
+
+func (s *Server) WithVPNSettings(settings VPNSettings) *Server {
+	s.vpnSettings = settings
+	return s
 }
 
 func (s *Server) Handler() http.Handler {
@@ -51,11 +65,151 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/media/v1/settings/tmdb", s.configureTMDB)
 	s.mux.HandleFunc("POST /api/media/v1/settings/tmdb/test", s.testTMDB)
 	s.mux.HandleFunc("DELETE /api/media/v1/settings/tmdb", s.removeTMDB)
+	s.mux.HandleFunc("GET /api/media/v1/settings/vpn", s.vpnStatus)
+	s.mux.HandleFunc("PUT /api/media/v1/settings/vpn", s.configureVPN)
+	s.mux.HandleFunc("POST /api/media/v1/settings/vpn/test", s.testVPN)
+	s.mux.HandleFunc("DELETE /api/media/v1/settings/vpn", s.removeVPN)
+	s.mux.HandleFunc("GET /api/media/v1/settings/indexers", s.listIndexers)
+	s.mux.HandleFunc("POST /api/media/v1/settings/indexers", s.createIndexer)
+	s.mux.HandleFunc("PUT /api/media/v1/settings/indexers/{id}", s.updateIndexer)
+	s.mux.HandleFunc("DELETE /api/media/v1/settings/indexers/{id}", s.deleteIndexer)
+	s.mux.HandleFunc("POST /api/media/v1/settings/indexers/{id}/test", s.testIndexer)
 	s.mux.HandleFunc("POST /api/media/v1/requests", s.createRequest)
 	s.mux.HandleFunc("GET /api/media/v1/requests", s.listRequests)
+	s.mux.HandleFunc("POST /api/media/v1/requests/{id}/releases/search", s.searchRequestReleases)
+	s.mux.HandleFunc("GET /api/media/v1/requests/{id}/releases", s.latestRequestReleases)
+	s.mux.HandleFunc("POST /api/media/v1/requests/{id}/releases/{candidateId}/select", s.selectRequestRelease)
 	s.mux.HandleFunc("GET /api/media/v1/requests/{id}", s.getRequest)
 	s.mux.HandleFunc("DELETE /api/media/v1/requests/{id}", s.cancelRequest)
+	s.mux.HandleFunc("GET /api/media/v1/jobs", s.listJobs)
+	s.mux.HandleFunc("GET /api/media/v1/jobs/{id}", s.getJob)
+	s.mux.HandleFunc("GET /api/media/v1/downloads", s.listDownloads)
+	s.mux.HandleFunc("GET /api/media/v1/downloads/{id}", s.getDownload)
+	s.mux.HandleFunc("GET /api/media/v1/imports", s.listMediaImports)
+	s.mux.HandleFunc("GET /api/media/v1/imports/{id}", s.getMediaImport)
+	s.mux.HandleFunc("GET /api/media/v1/kodi-scans", s.listKodiScans)
 	s.mux.HandleFunc("GET /api/media/v1/events", s.events)
+}
+
+func (s *Server) vpnStatus(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	if s.vpnSettings == nil {
+		writeJSON(response, http.StatusOK, vpn.ConfigurationStatus{Provider: "gluetun", State: vpn.StateStopped})
+		return
+	}
+	status, err := s.vpnSettings.Status(request.Context())
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, status)
+}
+
+func (s *Server) configureVPN(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	if s.vpnSettings == nil {
+		writeError(response, app.ErrNotConfigured)
+		return
+	}
+	var command vpn.SaveSettingsCommand
+	if err := decodeJSON(request, &command); err != nil {
+		writeError(response, err)
+		return
+	}
+	status, err := s.vpnSettings.Configure(request.Context(), command)
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, status)
+}
+
+func (s *Server) testVPN(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	if s.vpnSettings == nil {
+		writeError(response, app.ErrNotConfigured)
+		return
+	}
+	result, err := s.vpnSettings.Test(request.Context())
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, result)
+}
+
+func (s *Server) removeVPN(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	if s.vpnSettings == nil {
+		writeError(response, app.ErrNotConfigured)
+		return
+	}
+	status, err := s.vpnSettings.Remove(request.Context())
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, status)
+}
+
+func (s *Server) listIndexers(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	items, err := s.service.ListIndexers(request.Context())
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) createIndexer(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	var command app.SaveIndexerCommand
+	if err := decodeJSON(request, &command); err != nil {
+		writeError(response, err)
+		return
+	}
+	created, err := s.service.CreateIndexer(request.Context(), command)
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	response.Header().Set("Location", "/api/media/v1/settings/indexers/"+created.ID)
+	writeJSON(response, http.StatusCreated, created)
+}
+
+func (s *Server) updateIndexer(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	var command app.SaveIndexerCommand
+	if err := decodeJSON(request, &command); err != nil {
+		writeError(response, err)
+		return
+	}
+	updated, err := s.service.UpdateIndexer(request.Context(), request.PathValue("id"), command)
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, updated)
+}
+
+func (s *Server) deleteIndexer(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	if err := s.service.DeleteIndexer(request.Context(), request.PathValue("id")); err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) testIndexer(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	health, err := s.service.TestIndexer(request.Context(), request.PathValue("id"))
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, health)
 }
 
 func (s *Server) tmdbStatus(response http.ResponseWriter, request *http.Request) {
@@ -246,6 +400,117 @@ func (s *Server) cancelRequest(response http.ResponseWriter, request *http.Reque
 		return
 	}
 	writeJSON(response, http.StatusOK, cancelled)
+}
+
+func (s *Server) searchRequestReleases(response http.ResponseWriter, request *http.Request) {
+	actorID := strings.TrimSpace(request.Header.Get("X-Actor-ID"))
+	if actorID == "" {
+		actorID = "user:local"
+	}
+	result, err := s.service.SearchRequestReleases(
+		request.Context(), request.PathValue("id"), actorID, correlationID(request.Context()),
+	)
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, result)
+}
+
+func (s *Server) latestRequestReleases(response http.ResponseWriter, request *http.Request) {
+	result, err := s.service.LatestRequestReleaseSearch(request.Context(), request.PathValue("id"))
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, result)
+}
+
+func (s *Server) selectRequestRelease(response http.ResponseWriter, request *http.Request) {
+	actorID := strings.TrimSpace(request.Header.Get("X-Actor-ID"))
+	if actorID == "" {
+		actorID = "user:local"
+	}
+	selection, err := s.service.SelectReleaseCandidate(
+		request.Context(), request.PathValue("id"), request.PathValue("candidateId"), actorID,
+		correlationID(request.Context()),
+	)
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	response.Header().Set("Location", "/api/media/v1/jobs/"+selection.Job.ID)
+	writeJSON(response, http.StatusAccepted, selection)
+}
+
+func (s *Server) listJobs(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	items, err := s.service.ListJobs(request.Context(), request.URL.Query().Get("requestId"), parseLimit(request, 100))
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) getJob(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	job, err := s.service.GetJob(request.Context(), request.PathValue("id"))
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, job)
+}
+
+func (s *Server) listDownloads(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	items, err := s.service.ListDownloads(request.Context(), request.URL.Query().Get("requestId"), parseLimit(request, 100))
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) getDownload(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	download, err := s.service.GetDownload(request.Context(), request.PathValue("id"))
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, download)
+}
+
+func (s *Server) listMediaImports(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	items, err := s.service.ListMediaImports(request.Context(), request.URL.Query().Get("requestId"), parseLimit(request, 100))
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) getMediaImport(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	mediaImport, err := s.service.GetMediaImport(request.Context(), request.PathValue("id"))
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, mediaImport)
+}
+
+func (s *Server) listKodiScans(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	items, err := s.service.ListKodiScans(request.Context(), request.URL.Query().Get("requestId"), parseLimit(request, 100))
+	if err != nil {
+		writeError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"items": items})
 }
 
 func (s *Server) events(response http.ResponseWriter, request *http.Request) {

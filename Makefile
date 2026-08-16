@@ -1,7 +1,9 @@
 PNPM ?= pnpm
 IMAGE ?= kodiyt-remote:local
+VPN_ENV ?= .env.vpn
+APP_ENV ?= .env
 
-.PHONY: install dev build start connector lint format-check go-format go-test check docker-up docker-down
+.PHONY: install dev build start connector lint format-check go-format go-test check docker-up docker-down docker-vpn-up docker-vpn-down
 
 install:
 	$(PNPM) install
@@ -40,3 +42,13 @@ docker-up:
 
 docker-down:
 	docker compose down
+
+docker-vpn-up:
+	test -f "$(APP_ENV)" || (echo "Application environment file not found: $(APP_ENV)" >&2; exit 1)
+	test -f "$(VPN_ENV)" || (echo "VPN environment file not found: $(VPN_ENV)" >&2; exit 1)
+	docker compose --env-file "$(APP_ENV)" --env-file "$(VPN_ENV)" -f compose.yml -f compose.vpn.yml up --build -d
+
+docker-vpn-down:
+	test -f "$(APP_ENV)" || (echo "Application environment file not found: $(APP_ENV)" >&2; exit 1)
+	test -f "$(VPN_ENV)" || (echo "VPN environment file not found: $(VPN_ENV)" >&2; exit 1)
+	docker compose --env-file "$(APP_ENV)" --env-file "$(VPN_ENV)" -f compose.yml -f compose.vpn.yml down

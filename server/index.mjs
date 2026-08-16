@@ -561,7 +561,7 @@ function sanitizeKodiConfig(input) {
     };
 }
 
-async function kodiRpc(method, params, config = state.kodi) {
+async function kodiRpc(method, params, config = state.kodi, timeout = kodiTimeout) {
     const headers = { "Content-Type": "application/json" };
     if (config.username || config.password)
         headers.Authorization = `Basic ${Buffer.from(`${config.username}:${config.password}`).toString("base64")}`;
@@ -569,7 +569,7 @@ async function kodiRpc(method, params, config = state.kodi) {
         method: "POST",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method, ...(params ? { params } : {}) }),
-        signal: AbortSignal.timeout(kodiTimeout),
+        signal: AbortSignal.timeout(timeout),
     });
     if (!response.ok) throw new Error(`Kodi returned HTTP ${response.status}.`);
     const payload = await response.json();
@@ -679,6 +679,164 @@ async function kodiDetails(type, id) {
         };
     }
     throw new Error("Unknown Kodi library type.");
+}
+
+function normalizedKodiPath(value) {
+    let normalized = String(value ?? "").replaceAll("\\", "/");
+    try {
+        normalized = decodeURIComponent(normalized);
+    } catch {
+        // Kodi can return paths containing literal percent characters.
+    }
+    return normalized.replace(/\/+$/, "").toLowerCase();
+}
+
+function kodiPathMatches(file, relativePaths) {
+    const actual = normalizedKodiPath(file);
+    return (relativePaths ?? []).some(relativePath => {
+        const expected = normalizedKodiPath(relativePath);
+        const withoutSource = expected.split("/").slice(1).join("/");
+        return actual.endsWith(`/${expected}`) || actual.endsWith(`/${withoutSource}`);
+    });
+}
+
+function kodiUniqueIdMatches(item, providerId) {
+    const uniqueId = item?.uniqueid ?? {};
+    return [uniqueId.tmdb, uniqueId.themoviedb, uniqueId["themoviedb.org"]]
+        .filter(value => value !== undefined && value !== null)
+        .some(value => String(value) === String(providerId));
+}
+
+function normalizedCatalogTitle(value) {
+    return String(value ?? "")
+        .normalize("NFKD")
+        .replace(/\p{Diacritic}/gu, "")
+        .toLocaleLowerCase("en")
+        .replace(/[^\p{Letter}\p{Number}]+/gu, " ")
+        .trim();
+}
+
+function kodiCatalogItemMatches(kodiItem, catalogItem) {
+    if (catalogItem?.media?.source === "tmdb" && kodiUniqueIdMatches(kodiItem, catalogItem.media.id)) return true;
+    const title = normalizedCatalogTitle(catalogItem?.title);
+    const year = Number(catalogItem?.year);
+    if (!title || !Number.isInteger(year) || year <= 0 || Number(kodiItem?.year) !== year) return false;
+    return [kodiItem?.title, kodiItem?.originaltitle].some(value => normalizedCatalogTitle(value) === title);
+}
+
+async function kodiAvailability(task) {
+    const media = task?.media ?? {};
+    const scope = task?.scope ?? {};
+    const relativePaths = Array.isArray(task?.relativePaths) ? task.relativePaths : [];
+    if (media.source !== "tmdb" || !["movie", "tv"].includes(media.type) || !media.id || !scope.kind)
+        throw new Error("Invalid Kodi availability task.");
+
+    if (media.type === "movie") {
+        const result = await kodiRpc("VideoLibrary.GetMovies", { properties: ["title", "file", "uniqueid"] });
+        const movie = (result.movies ?? []).find(
+            item => kodiUniqueIdMatches(item, media.id) || kodiPathMatches(item.file, relativePaths),
+        );
+        return { available: Boolean(movie), itemType: movie ? "movie" : "", itemId: movie?.movieid ?? 0 };
+    }
+
+    const shows = await kodiRpc("VideoLibrary.GetTVShows", { properties: ["title", "file", "uniqueid"] });
+    const show = (shows.tvshows ?? []).find(item => kodiUniqueIdMatches(item, media.id));
+    const episodeResult = await kodiRpc("VideoLibrary.GetEpisodes", {
+        ...(show ? { tvshowid: show.tvshowid } : {}),
+        properties: ["file", "season", "episode", "uniqueid"],
+    });
+    const episodes = episodeResult.episodes ?? [];
+    let matching = [];
+    if (scope.kind === "episode") {
+        matching = episodes.filter(
+            item => Number(item.season) === Number(scope.season) && Number(item.episode) === Number(scope.episode),
+        );
+    } else if (scope.kind === "season") {
+        matching = episodes.filter(item => Number(item.season) === Number(scope.season));
+    }
+    const pathsVisible = relativePaths.every(relativePath =>
+        matching.some(item => kodiPathMatches(item.file, [relativePath])),
+    );
+    const available = matching.length > 0 && pathsVisible;
+    return {
+        available,
+        itemType: available ? "episode" : "",
+        itemId: available ? Number(matching[0].episodeid ?? 0) : 0,
+    };
+}
+
+async function enrichCatalogAvailability(payload) {
+    if (payload?.media?.type === "tv" && Array.isArray(payload.seasons)) {
+        const shows = await kodiRpc(
+            "VideoLibrary.GetTVShows",
+            { properties: ["uniqueid", "title", "originaltitle", "year"] },
+            state.kodi,
+            1_000,
+        );
+        const show = (shows.tvshows ?? []).find(item => kodiCatalogItemMatches(item, payload));
+        payload.inLibrary = Boolean(show);
+        if (!show) return payload;
+        const result = await kodiRpc(
+            "VideoLibrary.GetEpisodes",
+            { tvshowid: show.tvshowid, properties: ["season", "episode"] },
+            state.kodi,
+            1_000,
+        );
+        const counts = new Map();
+        for (const episode of result.episodes ?? []) {
+            const season = Number(episode.season);
+            counts.set(season, (counts.get(season) ?? 0) + 1);
+        }
+        for (const season of payload.seasons)
+            season.inLibrary =
+                Number(season.episodeCount) > 0 &&
+                (counts.get(Number(season.number)) ?? 0) >= Number(season.episodeCount);
+        return payload;
+    }
+    if (payload?.media?.type === "tv" && Array.isArray(payload.episodes)) {
+        const shows = await kodiRpc("VideoLibrary.GetTVShows", { properties: ["uniqueid"] }, state.kodi, 1_000);
+        const show = (shows.tvshows ?? []).find(item => kodiUniqueIdMatches(item, payload.media.id));
+        if (!show) return payload;
+        const result = await kodiRpc(
+            "VideoLibrary.GetEpisodes",
+            { tvshowid: show.tvshowid, properties: ["season", "episode"] },
+            state.kodi,
+            1_000,
+        );
+        const available = new Set(
+            (result.episodes ?? []).map(item => `${Number(item.season)}:${Number(item.episode)}`),
+        );
+        for (const episode of payload.episodes)
+            episode.inLibrary = available.has(`${Number(payload.number)}:${Number(episode.number)}`);
+        return payload;
+    }
+    const items = Array.isArray(payload?.items) ? payload.items : payload?.media ? [payload] : [];
+    if (!items.length) return payload;
+    const types = new Set(items.map(item => item?.media?.type).filter(Boolean));
+    const available = { movie: [], tv: [] };
+    if (types.has("movie")) {
+        const result = await kodiRpc(
+            "VideoLibrary.GetMovies",
+            { properties: ["uniqueid", "title", "originaltitle", "year"] },
+            state.kodi,
+            1_000,
+        );
+        available.movie = result.movies ?? [];
+    }
+    if (types.has("tv")) {
+        const result = await kodiRpc(
+            "VideoLibrary.GetTVShows",
+            { properties: ["uniqueid", "title", "originaltitle", "year"] },
+            state.kodi,
+            1_000,
+        );
+        available.tv = result.tvshows ?? [];
+    }
+    for (const item of items) {
+        if (item?.media?.source === "tmdb" && available[item.media.type])
+            item.inLibrary = available[item.media.type].some(kodiItem => kodiCatalogItemMatches(kodiItem, item));
+    }
+    return payload;
 }
 
 async function serveKodiImage(response, source) {
@@ -1192,6 +1350,29 @@ async function proxyMediaRequest(request, response, url) {
         body,
         signal: controller.signal,
     });
+    if (
+        upstream.ok &&
+        upstream.headers.get("content-type")?.includes("application/json") &&
+        /^\/api\/media\/v1\/catalog\/(?:search|discover|(?:movie|tv)\/[^/]+|tv\/[^/]+\/seasons\/[^/]+)$/.test(
+            url.pathname,
+        )
+    ) {
+        let payload = await upstream.json();
+        try {
+            payload = await enrichCatalogAvailability(payload);
+        } catch {
+            // Kodi availability is optional while Kodi is offline; TMDB results remain usable.
+        }
+        response.writeHead(upstream.status, {
+            "cache-control": upstream.headers.get("cache-control") ?? "no-store",
+            "content-type": "application/json; charset=utf-8",
+            ...(upstream.headers.get("x-correlation-id")
+                ? { "x-correlation-id": upstream.headers.get("x-correlation-id") }
+                : {}),
+        });
+        response.end(JSON.stringify(payload));
+        return;
+    }
     const responseHeaders = {};
     for (const name of ["cache-control", "content-type", "location", "x-content-type-options", "x-correlation-id"]) {
         const value = upstream.headers.get(name);
@@ -1373,6 +1554,12 @@ const server = http.createServer(async (request, response) => {
         }
         if (url.pathname === "/api/kodi/image" && request.method === "GET")
             return serveKodiImage(response, url.searchParams.get("url"));
+        if (url.pathname === "/api/kodi/scan" && request.method === "POST") {
+            await kodiRpc("VideoLibrary.Scan");
+            return sendJson(response, 202, { ok: true });
+        }
+        if (url.pathname === "/api/kodi/availability" && request.method === "POST")
+            return sendJson(response, 200, await kodiAvailability(await readJson(request)));
         const libraryMatch = url.pathname.match(/^\/api\/kodi\/library\/(movies|tvshows)(?:\/(\d+))?$/);
         if (libraryMatch && request.method === "GET")
             return sendJson(

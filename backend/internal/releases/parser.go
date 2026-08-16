@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	yearRE       = regexp.MustCompile(`(?i)(?:^|[ ._()\[\]-])((?:19|20)\d{2})(?:$|[ ._()\[\]-])`)
+	yearRE       = regexp.MustCompile(`(?i)((?:19|20)\d{2})`)
 	episodeRE    = regexp.MustCompile(`(?i)(?:^|[^A-Z0-9])S(\d{1,2})[ ._-]*E(\d{1,3})(?:[ ._-]*(?:-?[ ._-]*E?)(\d{1,3}))?`)
 	xEpisodeRE   = regexp.MustCompile(`(?i)(?:^|[^A-Z0-9])(\d{1,2})X(\d{1,3})(?:[ ._-]*-[ ._-]*(\d{1,3}))?`)
 	seasonRE     = regexp.MustCompile(`(?i)(?:^|[^A-Z0-9])S(?:EASON[ ._-]*)?(\d{1,2})(?:$|[^A-Z0-9]|E\d)`)
@@ -49,7 +49,7 @@ func Parse(raw string) Release {
 	r.Proper = hasWord(words, "PROPER")
 	r.Repack = hasWord(words, "REPACK") || hasWord(words, "RERIP")
 	cut := len(name)
-	if m := yearRE.FindStringSubmatchIndex(name); m != nil {
+	if m := lastYearMatch(name); m != nil {
 		r.Year, _ = strconv.Atoi(name[m[2]:m[3]])
 		cut = min(cut, m[2])
 	}
@@ -89,6 +89,23 @@ func Parse(raw string) Release {
 	r.Title = cleanTitle(name[:cut])
 	return r
 }
+
+func lastYearMatch(name string) []int {
+	matches := yearRE.FindAllStringSubmatchIndex(name, -1)
+	for index := len(matches) - 1; index >= 0; index-- {
+		match := matches[index]
+		if match[2] > 0 && asciiDigit(name[match[2]-1]) {
+			continue
+		}
+		if match[3] < len(name) && asciiDigit(name[match[3]]) {
+			continue
+		}
+		return match
+	}
+	return nil
+}
+
+func asciiDigit(value byte) bool { return value >= '0' && value <= '9' }
 func parseGroup(name string) (string, string) {
 	m := groupRE.FindStringSubmatchIndex(name)
 	if m == nil {

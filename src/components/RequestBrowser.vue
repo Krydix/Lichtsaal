@@ -27,7 +27,15 @@
                     Clear
                 </button>
             </form>
-            <button v-else class="button secondary" :disabled="loading" @click="loadActivity">Refresh</button>
+            <div v-else class="heading-actions">
+                <button v-if="clearablePastCount" class="button secondary" type="button" @click="clearPastRequests">
+                    Clear past ({{ clearablePastCount }})
+                </button>
+                <button v-if="clearedPastCount" class="text-button" type="button" @click="restoreClearedRequests">
+                    Show cleared ({{ clearedPastCount }})
+                </button>
+                <button class="button secondary" :disabled="loading" @click="loadActivity">Refresh</button>
+            </div>
         </div>
 
         <div v-if="error" class="notice error-text request-error" role="alert">
@@ -36,8 +44,8 @@
         </div>
         <p v-if="message" class="notice request-success" role="status">{{ message }}</p>
 
-        <div v-if="section === 'activity' && requests.length" class="request-activity">
-            <article v-for="item in requests" :key="item.id" class="request-activity-item">
+        <div v-if="section === 'activity' && visibleRequests.length" class="request-activity">
+            <article v-for="item in visibleRequests" :key="item.id" class="request-activity-item">
                 <span class="request-activity-icon" aria-hidden="true">{{
                     item.media.type === "movie" ? "▰" : "▣"
                 }}</span>
@@ -45,7 +53,21 @@
                     <strong>{{ item.title }}</strong>
                     <small>{{ scopeLabel(item) }} · {{ item.qualityProfile }}</small>
                 </div>
-                <span class="request-state" :data-state="item.status">{{ item.status }}</span>
+                <span class="request-state" :data-state="item.status">{{ statusLabel(item.status) }}</span>
+                <button
+                    v-if="canSearchReleases(item)"
+                    class="button secondary request-release-button"
+                    :disabled="releaseSearching === item.id"
+                    @click="findReleases(item)"
+                >
+                    {{
+                        releaseSearching === item.id
+                            ? "Searching…"
+                            : releaseSearches[item.id]
+                              ? "Search again"
+                              : "Find releases"
+                    }}
+                </button>
                 <button
                     v-if="canCancel(item)"
                     class="button secondary request-cancel"
@@ -54,11 +76,202 @@
                 >
                     {{ cancelling === item.id ? "Cancelling…" : "Cancel" }}
                 </button>
+                <section
+                    v-if="requestDownload(item)"
+                    class="request-download-panel"
+                    :data-state="requestDownload(item).state"
+                >
+                    <div class="request-download-heading">
+                        <div>
+                            <strong>{{ requestDownload(item).name || "Torrent metadata" }}</strong>
+                            <small>
+                                {{ statusLabel(requestDownload(item).state) }} ·
+                                {{ formatPercent(requestDownload(item).progress) }}
+                            </small>
+                        </div>
+                        <span v-if="requestDownload(item).totalBytes">
+                            {{ formatBytes(requestDownload(item).completedBytes) }} /
+                            {{ formatBytes(requestDownload(item).totalBytes) }}
+                        </span>
+                        <span v-else>Waiting for metadata</span>
+                    </div>
+                    <div
+                        class="request-download-progress"
+                        role="progressbar"
+                        aria-label="Torrent download progress"
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                        :aria-valuenow="Math.round((requestDownload(item).progress || 0) * 100)"
+                    >
+                        <span
+                            :style="{ width: `${Math.min(100, (requestDownload(item).progress || 0) * 100)}%` }"
+                        ></span>
+                    </div>
+                    <div class="request-download-metrics">
+                        <span>↓ {{ formatRate(requestDownload(item).downloadRate) }}</span>
+                        <span>↑ {{ formatRate(requestDownload(item).uploadRate) }}</span>
+                        <span>{{ requestDownload(item).peers }} connected peers</span>
+                        <span>{{ requestDownload(item).seeders }} connected seeders</span>
+                    </div>
+                    <p v-if="requestDownload(item).error">{{ requestDownload(item).error }}</p>
+                </section>
+                <section
+                    v-if="requestImport(item)"
+                    class="request-import-panel"
+                    :data-state="requestImport(item).state"
+                >
+                    <div class="request-import-heading">
+                        <div>
+                            <strong>Library import</strong>
+                            <small>{{ statusLabel(requestImport(item).state) }} · {{ requestImport(item).mode }}</small>
+                        </div>
+                        <span
+                            >{{ linkedImportFiles(requestImport(item)) }} /
+                            {{ requestImport(item).files.length }} linked</span
+                        >
+                    </div>
+                    <ul v-if="requestImport(item).files.length">
+                        <li v-for="file in requestImport(item).files" :key="file.id">
+                            <span>{{ file.relativePath }}</span>
+                            <small>{{ formatBytes(file.length) }} · SHA-256 {{ file.sha256.slice(0, 12) }}…</small>
+                        </li>
+                    </ul>
+                    <p v-if="requestImport(item).error">{{ requestImport(item).error }}</p>
+                </section>
+                <section
+                    v-if="requestKodiScan(item)"
+                    class="request-job-panel"
+                    :data-state="requestKodiScan(item).state"
+                >
+                    <div>
+                        <strong>Kodi library scan</strong>
+                        <small>
+                            Attempt {{ requestKodiScan(item).attempts }} ·
+                            {{ statusLabel(requestKodiScan(item).state) }}
+                        </small>
+                    </div>
+                    <p v-if="requestKodiScan(item).lastError">{{ requestKodiScan(item).lastError }}</p>
+                </section>
+                <section v-if="requestJob(item)" class="request-job-panel" :data-state="requestJob(item).status">
+                    <div>
+                        <strong>{{ jobLabel(requestJob(item)) }}</strong>
+                        <small>
+                            Attempt {{ requestJob(item).attempts }} of {{ requestJob(item).maxAttempts }} ·
+                            {{ jobStatusLabel(requestJob(item)) }}
+                        </small>
+                    </div>
+                    <p v-if="requestJob(item).lastError">{{ requestJob(item).lastError }}</p>
+                </section>
+                <p v-else-if="item.error" class="request-job-reason">{{ item.error }}</p>
+                <section v-if="releaseErrors[item.id]" class="request-release-panel notice error-text">
+                    {{ releaseErrors[item.id] }}
+                </section>
+                <section v-else-if="releaseSearches[item.id]" class="request-release-panel">
+                    <div class="request-release-summary">
+                        <div>
+                            <strong>{{ item.selectedReleaseId ? "Release selected" : "Release decisions" }}</strong>
+                            <small>
+                                {{
+                                    item.selectedReleaseId
+                                        ? selectedReleaseTitle(item)
+                                        : releaseSummary(releaseSearches[item.id])
+                                }}
+                            </small>
+                        </div>
+                        <div class="request-release-summary-actions">
+                            <span>{{ formatDateTime(releaseSearches[item.id].createdAt) }}</span>
+                            <button
+                                v-if="item.selectedReleaseId"
+                                class="text-button"
+                                type="button"
+                                @click="toggleReleaseDetails(item.id)"
+                            >
+                                {{ isReleaseExpanded(item) ? "Collapse" : "Show decisions" }}
+                            </button>
+                        </div>
+                    </div>
+                    <template v-if="isReleaseExpanded(item)">
+                        <p
+                            v-for="indexer in failedIndexers(releaseSearches[item.id])"
+                            :key="indexer.indexerId"
+                            class="request-indexer-error"
+                        >
+                            {{ indexer.indexerName }}: {{ indexer.error }}
+                        </p>
+                        <div v-if="releaseSearches[item.id].items?.length" class="request-release-list">
+                            <article
+                                v-for="candidate in releaseSearches[item.id].items"
+                                :key="candidate.id"
+                                class="request-release-candidate"
+                                :class="{
+                                    rejected: !candidate.decision.accepted,
+                                    selected: item.selectedReleaseId === candidate.id,
+                                }"
+                            >
+                                <div class="request-release-title">
+                                    <strong>{{ candidate.title }}</strong>
+                                    <small>
+                                        {{ candidate.indexerName }} · {{ formatBytes(candidate.size) }} ·
+                                        {{ candidate.seeders }} seeders
+                                    </small>
+                                </div>
+                                <div class="request-release-actions">
+                                    <span
+                                        class="request-release-score"
+                                        :class="candidate.decision.accepted ? 'accepted' : 'rejected'"
+                                    >
+                                        {{ candidate.decision.accepted ? "Accepted" : "Rejected" }} ·
+                                        {{ candidate.decision.score }}
+                                    </span>
+                                    <button
+                                        v-if="candidate.decision.accepted"
+                                        class="button primary request-select-release"
+                                        :disabled="
+                                            selectingRelease === candidate.id ||
+                                            Boolean(item.selectedReleaseId) ||
+                                            item.status !== 'searching'
+                                        "
+                                        @click="selectRelease(item, candidate)"
+                                    >
+                                        {{
+                                            item.selectedReleaseId === candidate.id
+                                                ? "Selected"
+                                                : selectingRelease === candidate.id
+                                                  ? "Selecting…"
+                                                  : "Select release"
+                                        }}
+                                    </button>
+                                </div>
+                                <details>
+                                    <summary>Why this decision?</summary>
+                                    <ul>
+                                        <li
+                                            v-for="reason in candidate.decision.reasons"
+                                            :key="`${reason.code}:${reason.field}:${reason.value}`"
+                                            :class="`reason-${reason.kind}`"
+                                        >
+                                            {{ reason.message
+                                            }}<template v-if="reason.points"> ({{ signed(reason.points) }})</template>
+                                        </li>
+                                    </ul>
+                                </details>
+                            </article>
+                        </div>
+                        <p v-else class="muted">
+                            No candidates were returned. Check the indexer messages above and try again.
+                        </p>
+                    </template>
+                </section>
             </article>
         </div>
 
         <div v-else-if="section !== 'activity' && results.length" class="poster-grid request-grid" aria-live="polite">
-            <article v-for="item in results" :key="`${item.media.source}:${item.media.id}`" class="request-card">
+            <article
+                v-for="item in results"
+                :key="`${item.media.source}:${item.media.id}`"
+                class="request-card"
+                :class="{ 'is-available': item.inLibrary && item.media.type === 'movie' }"
+            >
                 <button
                     class="request-card-open"
                     :aria-label="`View details for ${item.title}`"
@@ -67,7 +280,7 @@
                     <span class="poster-art">
                         <img v-if="item.posterUrl" :src="item.posterUrl" :alt="`${item.title} poster`" loading="lazy" />
                         <span v-else aria-hidden="true">{{ item.media.type === "movie" ? "▰" : "▣" }}</span>
-                        <span v-if="item.inLibrary" class="request-availability">In library</span>
+                        <span v-if="item.inLibrary" class="request-availability">Available</span>
                         <span v-else-if="item.requestId" class="request-availability requested">{{
                             item.media.type === "movie" ? "Already requested" : "Has requests"
                         }}</span>
@@ -79,13 +292,19 @@
                     </span>
                 </button>
                 <button
-                    v-if="item.requestId && item.media.type === 'movie'"
+                    v-if="item.inLibrary && item.media.type === 'movie'"
+                    class="button secondary request-button"
+                    disabled
+                >
+                    Available
+                </button>
+                <button
+                    v-else-if="item.requestId && item.media.type === 'movie'"
                     class="button secondary request-button"
                     @click="openActivity"
                 >
                     View activity
                 </button>
-                <button v-else-if="item.inLibrary" class="button secondary request-button" disabled>Available</button>
                 <button
                     v-else-if="item.media.type === 'movie'"
                     class="button primary request-button"
@@ -169,29 +388,28 @@
                                 </select>
                             </label>
                             <button
-                                v-if="selected.requestId && selected.media.type === 'movie'"
+                                v-if="selected.inLibrary && selected.media.type === 'movie'"
+                                class="button secondary"
+                                disabled
+                            >
+                                Available
+                            </button>
+                            <button
+                                v-else-if="selected.requestId && selected.media.type === 'movie'"
                                 class="button secondary"
                                 @click="openActivity"
                             >
                                 Already requested · View activity
                             </button>
-                            <button v-else-if="selected.inLibrary" class="button secondary" disabled>In library</button>
                             <button
-                                v-else
+                                v-else-if="selected.media.type === 'movie'"
                                 class="button primary"
                                 :disabled="Boolean(requesting)"
-                                @click="
-                                    requestMedia(selected, { kind: selected.media.type === 'movie' ? 'movie' : 'show' })
-                                "
+                                @click="requestMedia(selected, { kind: 'movie' })"
                             >
-                                {{
-                                    isRequesting(selected, { kind: selected.media.type === "movie" ? "movie" : "show" })
-                                        ? "Requesting…"
-                                        : selected.media.type === "movie"
-                                          ? "Request movie"
-                                          : "Request full show"
-                                }}
+                                {{ isRequesting(selected, { kind: "movie" }) ? "Requesting…" : "Request movie" }}
                             </button>
+                            <span v-else class="muted">Choose a season or episode below.</span>
                             <button
                                 v-if="selected.requestId && selected.media.type === 'tv'"
                                 class="text-button request-detail-activity"
@@ -238,13 +456,15 @@
                                     </button>
                                     <button
                                         class="button secondary request-season-button"
-                                        :disabled="selected.inLibrary || Boolean(requesting)"
+                                        :disabled="season.inLibrary || Boolean(requesting)"
                                         @click="requestMedia(selected, { kind: 'season', season: season.number })"
                                     >
                                         {{
                                             isRequesting(selected, { kind: "season", season: season.number })
                                                 ? "Requesting…"
-                                                : "Request season"
+                                                : season.inLibrary
+                                                  ? "In library"
+                                                  : "Request season"
                                         }}
                                     </button>
                                 </div>
@@ -284,7 +504,9 @@
                                         <button
                                             class="button secondary"
                                             :aria-label="`Request ${episode.name || `episode ${episode.number}`}`"
-                                            :disabled="selected.inLibrary || Boolean(requesting)"
+                                            :disabled="
+                                                episode.inLibrary || Boolean(episode.requestId) || Boolean(requesting)
+                                            "
                                             @click="
                                                 requestMedia(selected, {
                                                     kind: 'episode',
@@ -300,7 +522,11 @@
                                                     episode: episode.number,
                                                 })
                                                     ? "Requesting…"
-                                                    : "Request"
+                                                    : episode.inLibrary
+                                                      ? "In library"
+                                                      : episode.requestId
+                                                        ? "Requested"
+                                                        : "Request"
                                             }}
                                         </button>
                                     </article>
@@ -340,6 +566,16 @@ const requests = ref([]);
 const loading = ref(false);
 const requesting = ref("");
 const cancelling = ref("");
+const releaseSearching = ref("");
+const selectingRelease = ref("");
+const releaseSearches = ref({});
+const releaseErrors = ref({});
+const jobs = ref([]);
+const downloads = ref([]);
+const imports = ref([]);
+const kodiScans = ref([]);
+const clearedRequestIds = ref(readClearedRequestIds());
+const expandedReleaseIds = ref(new Set());
 const error = ref("");
 const message = ref("");
 const selected = ref(null);
@@ -351,6 +587,8 @@ const seasonData = ref({});
 const seasonErrors = ref({});
 const seasonLoading = ref(null);
 let detailOpener = null;
+let activityTimer = null;
+let activityRefreshInFlight = false;
 
 const title = computed(() => {
     if (props.section === "tvshows") return "TV Shows";
@@ -358,12 +596,25 @@ const title = computed(() => {
     return "Movies";
 });
 const mediaType = computed(() => (props.section === "movies" ? "movie" : "tv"));
+const visibleRequests = computed(() =>
+    requests.value.filter(item => !clearedRequestIds.value.has(item.id) || !isPastRequest(item)),
+);
+const clearablePastCount = computed(
+    () => requests.value.filter(item => isPastRequest(item) && !clearedRequestIds.value.has(item.id)).length,
+);
+const clearedPastCount = computed(
+    () => requests.value.filter(item => isPastRequest(item) && clearedRequestIds.value.has(item.id)).length,
+);
 const emptyTitle = computed(() => {
-    if (props.section === "activity") return "No requests yet";
+    if (props.section === "activity") return clearedPastCount.value ? "Past requests cleared" : "No requests yet";
     return query.value ? "No matching titles" : `No ${title.value.toLowerCase()} to show`;
 });
 const emptyMessage = computed(() => {
-    if (props.section === "activity") return "Requested, downloading, and recently available media will appear here.";
+    if (props.section === "activity") {
+        return clearedPastCount.value
+            ? "Use Show cleared above to restore them to this view."
+            : "Requested, downloading, and recently available media will appear here.";
+    }
     if (query.value) return "Try another title or clear the search to return to Discover.";
     return "The catalog did not return any titles. Try refreshing in a moment.";
 });
@@ -419,6 +670,47 @@ async function search() {
 async function clearSearch() {
     query.value = "";
     await loadDiscover();
+}
+
+function readClearedRequestIds() {
+    try {
+        const value = JSON.parse(globalThis.localStorage?.getItem("kodiyt:cleared-media-requests") ?? "[]");
+        return new Set(Array.isArray(value) ? value.filter(id => typeof id === "string") : []);
+    } catch {
+        return new Set();
+    }
+}
+
+function persistClearedRequestIds() {
+    try {
+        globalThis.localStorage?.setItem("kodiyt:cleared-media-requests", JSON.stringify([...clearedRequestIds.value]));
+    } catch {
+        // The Activity view still clears for this session if storage is unavailable.
+    }
+}
+
+function clearPastRequests() {
+    const cleared = new Set(clearedRequestIds.value);
+    let count = 0;
+    for (const item of requests.value) {
+        if (!isPastRequest(item) || cleared.has(item.id)) continue;
+        cleared.add(item.id);
+        count += 1;
+    }
+    clearedRequestIds.value = cleared;
+    persistClearedRequestIds();
+    message.value = `${count} past request${count === 1 ? "" : "s"} cleared from this view.`;
+}
+
+function restoreClearedRequests() {
+    const count = clearedPastCount.value;
+    clearedRequestIds.value = new Set();
+    persistClearedRequestIds();
+    message.value = `${count} cleared request${count === 1 ? "" : "s"} restored.`;
+}
+
+function isPastRequest(item) {
+    return ["available", "failed", "cancelled"].includes(item.status);
 }
 
 async function openDetails(item, event) {
@@ -507,7 +799,7 @@ async function loadSeason(number, force = false) {
 }
 
 async function requestMedia(item, scope) {
-    if (requesting.value || item.inLibrary || (item.media.type === "movie" && item.requestId)) return;
+    if (requesting.value || (item.media.type === "movie" && (item.inLibrary || item.requestId))) return;
     requesting.value = scopeKey(item, scope);
     error.value = "";
     message.value = "";
@@ -540,18 +832,101 @@ function openActivity() {
     emit("open-activity");
 }
 
-async function loadActivity() {
-    loading.value = true;
-    error.value = "";
-    message.value = "";
+async function loadActivity(silent = false) {
+    if (activityRefreshInFlight) return;
+    activityRefreshInFlight = true;
+    if (!silent) {
+        loading.value = true;
+        error.value = "";
+        message.value = "";
+    }
     try {
-        const payload = await api.mediaRequests();
+        const [payload, jobPayload, downloadPayload, importPayload, kodiScanPayload] = await Promise.all([
+            api.mediaRequests(),
+            api.mediaJobs(),
+            api.mediaDownloads(),
+            api.mediaImports(),
+            api.kodiScans(),
+        ]);
         requests.value = payload.items ?? [];
+        jobs.value = jobPayload.items ?? [];
+        downloads.value = downloadPayload.items ?? [];
+        imports.value = importPayload.items ?? [];
+        kodiScans.value = kodiScanPayload.items ?? [];
+        const searchable = requests.value.filter(
+            item =>
+                !releaseSearches.value[item.id] &&
+                item.scope.kind !== "show" &&
+                (Boolean(item.selectedReleaseId) ||
+                    ["searching", "release_selected", "awaiting_vpn"].includes(item.status)),
+        );
+        const searches = await Promise.allSettled(searchable.map(item => api.latestMediaReleases(item.id)));
+        const restored = { ...releaseSearches.value };
+        searches.forEach((result, index) => {
+            if (result.status === "fulfilled") restored[searchable[index].id] = result.value;
+        });
+        releaseSearches.value = restored;
     } catch (caught) {
-        error.value = `Couldn’t load request activity. ${caught.message}`;
-        requests.value = [];
+        if (!silent) {
+            error.value = `Couldn’t load request activity. ${caught.message}`;
+            requests.value = [];
+        }
     } finally {
-        loading.value = false;
+        if (!silent) loading.value = false;
+        activityRefreshInFlight = false;
+        scheduleActivityRefresh();
+    }
+}
+
+function scheduleActivityRefresh() {
+    globalThis.clearTimeout(activityTimer);
+    activityTimer = null;
+    if (props.section !== "activity" || !requests.value.some(isActive)) return;
+    activityTimer = globalThis.setTimeout(() => void loadActivity(true), 2000);
+}
+
+async function selectRelease(item, candidate) {
+    if (selectingRelease.value || !candidate.decision.accepted || item.status !== "searching") return;
+    selectingRelease.value = candidate.id;
+    releaseErrors.value = { ...releaseErrors.value, [item.id]: "" };
+    try {
+        const selection = await api.selectMediaRelease(item.id, candidate.id);
+        requests.value = requests.value.map(request => (request.id === item.id ? selection.request : request));
+        jobs.value = [selection.job, ...jobs.value.filter(job => job.id !== selection.job.id)];
+        message.value = `${item.title} is queued for acquisition. The VPN safety gate must open before any download begins.`;
+        globalThis.setTimeout(() => void refreshActivityItem(item.id), 1200);
+    } catch (caught) {
+        releaseErrors.value = { ...releaseErrors.value, [item.id]: `Couldn’t select this release. ${caught.message}` };
+    } finally {
+        selectingRelease.value = "";
+    }
+}
+
+async function refreshActivityItem(requestId) {
+    try {
+        const [mediaRequest, jobPayload, downloadPayload, importPayload, kodiScanPayload] = await Promise.all([
+            api.mediaRequest(requestId),
+            api.mediaJobs(requestId),
+            api.mediaDownloads(requestId),
+            api.mediaImports(requestId),
+            api.kodiScans(requestId),
+        ]);
+        requests.value = requests.value.map(item => (item.id === requestId ? mediaRequest : item));
+        jobs.value = [...(jobPayload.items ?? []), ...jobs.value.filter(job => job.aggregateId !== requestId)];
+        downloads.value = [
+            ...(downloadPayload.items ?? []),
+            ...downloads.value.filter(download => download.requestId !== requestId),
+        ];
+        imports.value = [
+            ...(importPayload.items ?? []),
+            ...imports.value.filter(mediaImport => mediaImport.requestId !== requestId),
+        ];
+        kodiScans.value = [
+            ...(kodiScanPayload.items ?? []),
+            ...kodiScans.value.filter(scan => scan.requestId !== requestId),
+        ];
+    } catch {
+        // The next Activity refresh reconciles transient polling failures.
     }
 }
 
@@ -568,13 +943,124 @@ async function cancel(item) {
     }
 }
 
+async function findReleases(item) {
+    releaseSearching.value = item.id;
+    releaseErrors.value = { ...releaseErrors.value, [item.id]: "" };
+    try {
+        const result = await api.searchMediaReleases(item.id);
+        releaseSearches.value = { ...releaseSearches.value, [item.id]: result };
+        requests.value = requests.value.map(candidate =>
+            candidate.id === item.id ? { ...candidate, status: "searching" } : candidate,
+        );
+    } catch (caught) {
+        releaseErrors.value = { ...releaseErrors.value, [item.id]: `Couldn’t search releases. ${caught.message}` };
+    } finally {
+        releaseSearching.value = "";
+    }
+}
+
 function retry() {
     if (props.section === "activity") return loadActivity();
     return query.value ? search() : loadDiscover();
 }
 
 function canCancel(item) {
-    return ["requested", "searching", "downloading"].includes(item.status);
+    return !["kodi_scanning", "seeding", "available", "failed", "cancelled"].includes(item.status);
+}
+
+function isActive(item) {
+    return !["available", "failed", "cancelled"].includes(item.status);
+}
+
+function requestJob(item) {
+    return jobs.value.find(job => job.aggregateId === item.id);
+}
+
+function requestDownload(item) {
+    return downloads.value.find(download => download.requestId === item.id);
+}
+
+function requestImport(item) {
+    return imports.value.find(mediaImport => mediaImport.requestId === item.id);
+}
+
+function requestKodiScan(item) {
+    return kodiScans.value.find(scan => scan.requestId === item.id);
+}
+
+function linkedImportFiles(mediaImport) {
+    return mediaImport.files.filter(file => file.linked).length;
+}
+
+function jobLabel(job) {
+    return job.type === "acquire_release" ? "Acquisition job" : statusLabel(job.type);
+}
+
+function jobStatusLabel(job) {
+    if (job.type === "acquire_release" && job.status === "succeeded") return "torrent client accepted it";
+    return statusLabel(job.status);
+}
+
+function selectedReleaseTitle(item) {
+    const candidate = releaseSearches.value[item.id]?.items?.find(value => value.id === item.selectedReleaseId);
+    return candidate?.title ?? "The selected release has been handed to the acquisition queue.";
+}
+
+function isReleaseExpanded(item) {
+    return !item.selectedReleaseId || expandedReleaseIds.value.has(item.id);
+}
+
+function toggleReleaseDetails(requestId) {
+    const expanded = new Set(expandedReleaseIds.value);
+    if (expanded.has(requestId)) expanded.delete(requestId);
+    else expanded.add(requestId);
+    expandedReleaseIds.value = expanded;
+}
+
+function statusLabel(value) {
+    return String(value ?? "").replaceAll("_", " ");
+}
+
+function canSearchReleases(item) {
+    return ["requested", "searching"].includes(item.status) && item.scope.kind !== "show";
+}
+
+function failedIndexers(searchResult) {
+    return (searchResult.indexers ?? []).filter(indexer => indexer.error);
+}
+
+function releaseSummary(searchResult) {
+    const accepted = (searchResult.items ?? []).filter(candidate => candidate.decision.accepted).length;
+    const providers = (searchResult.indexers ?? []).length;
+    return `${searchResult.items?.length ?? 0} candidates · ${accepted} accepted · ${providers} indexers checked`;
+}
+
+function formatBytes(value) {
+    if (!Number.isFinite(value) || value <= 0) return "Size unknown";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    const exponent = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
+    const amount = value / 1024 ** exponent;
+    return `${amount >= 10 || exponent < 2 ? amount.toFixed(0) : amount.toFixed(1)} ${units[exponent]}`;
+}
+
+function formatRate(value) {
+    return Number.isFinite(value) && value > 0 ? `${formatBytes(value)}/s` : "0 B/s";
+}
+
+function formatPercent(value) {
+    if (!Number.isFinite(value) || value <= 0) return "0%";
+    return `${Math.min(100, value * 100).toFixed(value < 0.1 ? 1 : 0)}%`;
+}
+
+function formatDateTime(value) {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime())
+        ? ""
+        : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+}
+
+function signed(value) {
+    return value > 0 ? `+${value}` : String(value);
 }
 
 function scopeLabel(item) {
@@ -629,6 +1115,8 @@ function requestKey() {
 watch(
     () => props.section,
     section => {
+        globalThis.clearTimeout(activityTimer);
+        activityTimer = null;
         closeDetails();
         query.value = "";
         results.value = [];
@@ -641,6 +1129,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+    globalThis.clearTimeout(activityTimer);
     document.body.classList.remove("request-dialog-open");
     document.removeEventListener("keydown", handleDialogKeydown);
 });

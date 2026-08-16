@@ -56,11 +56,46 @@ export const api = {
             body: JSON.stringify(payload),
         }),
     cancelMediaRequest: id => request(`/api/media/v1/requests/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    searchMediaReleases: id =>
+        request(`/api/media/v1/requests/${encodeURIComponent(id)}/releases/search`, { method: "POST" }),
+    latestMediaReleases: id => request(`/api/media/v1/requests/${encodeURIComponent(id)}/releases`),
+    selectMediaRelease: (requestId, candidateId) =>
+        request(
+            `/api/media/v1/requests/${encodeURIComponent(requestId)}/releases/${encodeURIComponent(candidateId)}/select`,
+            { method: "POST" },
+        ),
+    mediaJobs: (requestId = "") =>
+        request(`/api/media/v1/jobs${requestId ? `?requestId=${encodeURIComponent(requestId)}` : ""}`),
+    mediaJob: id => request(`/api/media/v1/jobs/${encodeURIComponent(id)}`),
+    mediaDownloads: (requestId = "") =>
+        request(`/api/media/v1/downloads${requestId ? `?requestId=${encodeURIComponent(requestId)}` : ""}`),
+    mediaDownload: id => request(`/api/media/v1/downloads/${encodeURIComponent(id)}`),
+    mediaImports: (requestId = "") =>
+        request(`/api/media/v1/imports${requestId ? `?requestId=${encodeURIComponent(requestId)}` : ""}`),
+    mediaImport: id => request(`/api/media/v1/imports/${encodeURIComponent(id)}`),
+    kodiScans: (requestId = "") =>
+        request(`/api/media/v1/kodi-scans${requestId ? `?requestId=${encodeURIComponent(requestId)}` : ""}`),
     tmdbSettings: () => request("/api/media/v1/settings/tmdb"),
     saveTmdbSettings: token =>
         request("/api/media/v1/settings/tmdb", { method: "PUT", body: JSON.stringify({ token }) }),
     testTmdbSettings: () => request("/api/media/v1/settings/tmdb/test", { method: "POST" }),
     removeTmdbSettings: () => request("/api/media/v1/settings/tmdb", { method: "DELETE" }),
+    vpnSettings: () => request("/api/media/v1/settings/vpn"),
+    saveVpnSettings: payload => request("/api/media/v1/settings/vpn", { method: "PUT", body: JSON.stringify(payload) }),
+    testVpnSettings: () => request("/api/media/v1/settings/vpn/test", { method: "POST" }),
+    removeVpnSettings: () => request("/api/media/v1/settings/vpn", { method: "DELETE" }),
+    mediaIndexers: () => request("/api/media/v1/settings/indexers"),
+    createMediaIndexer: payload =>
+        request("/api/media/v1/settings/indexers", { method: "POST", body: JSON.stringify(payload) }),
+    updateMediaIndexer: (id, payload) =>
+        request(`/api/media/v1/settings/indexers/${encodeURIComponent(id)}`, {
+            method: "PUT",
+            body: JSON.stringify(payload),
+        }),
+    testMediaIndexer: id =>
+        request(`/api/media/v1/settings/indexers/${encodeURIComponent(id)}/test`, { method: "POST" }),
+    deleteMediaIndexer: id =>
+        request(`/api/media/v1/settings/indexers/${encodeURIComponent(id)}`, { method: "DELETE" }),
     youtubeSession: () => request("/api/account/session"),
     browserAuth: () => request("/api/account/browser"),
     startBrowserAuth: () => request("/api/account/browser/start", { method: "POST" }),

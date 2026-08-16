@@ -10,6 +10,15 @@ func TestCreateRequestCommandValidation(t *testing.T) {
 		wantErr bool
 	}{
 		{
+			name: "full show is not implemented",
+			command: CreateRequestCommand{
+				Media: MediaRef{Source: "tmdb", Type: MediaTypeTV, ID: "95396"},
+				Title: "Severance", Scope: RequestScope{Kind: ScopeShow},
+				QualityProfile: "1080p", RequestedBy: "user:1",
+			},
+			wantErr: true,
+		},
+		{
 			name: "movie",
 			command: CreateRequestCommand{
 				Media: MediaRef{Source: "tmdb", Type: MediaTypeMovie, ID: "335984"},
@@ -58,10 +67,20 @@ func TestCreateRequestCommandValidation(t *testing.T) {
 func TestRequestStatusTransitions(t *testing.T) {
 	valid := [][2]RequestStatus{
 		{RequestStatusRequested, RequestStatusSearching},
-		{RequestStatusSearching, RequestStatusDownloading},
-		{RequestStatusDownloading, RequestStatusImporting},
-		{RequestStatusImporting, RequestStatusAvailable},
+		{RequestStatusSearching, RequestStatusReleaseSelected},
+		{RequestStatusReleaseSelected, RequestStatusAwaitingVPN},
+		{RequestStatusAwaitingVPN, RequestStatusFetchingMetadata},
+		{RequestStatusAwaitingVPN, RequestStatusDownloading},
+		{RequestStatusFetchingMetadata, RequestStatusDownloading},
+		{RequestStatusFetchingMetadata, RequestStatusAwaitingVPN},
+		{RequestStatusDownloading, RequestStatusAwaitingVPN},
+		{RequestStatusDownloading, RequestStatusVerifying},
+		{RequestStatusVerifying, RequestStatusImporting},
+		{RequestStatusImporting, RequestStatusKodiScanning},
+		{RequestStatusKodiScanning, RequestStatusSeeding},
+		{RequestStatusSeeding, RequestStatusAvailable},
 		{RequestStatusDownloading, RequestStatusCancelled},
+		{RequestStatusImporting, RequestStatusCancelled},
 		{RequestStatusSearching, RequestStatusFailed},
 	}
 	for _, transition := range valid {
@@ -74,7 +93,10 @@ func TestRequestStatusTransitions(t *testing.T) {
 		{RequestStatusRequested, RequestStatusAvailable},
 		{RequestStatusAvailable, RequestStatusCancelled},
 		{RequestStatusFailed, RequestStatusSearching},
-		{RequestStatusImporting, RequestStatusCancelled},
+		{RequestStatusSearching, RequestStatusDownloading},
+		{RequestStatusImporting, RequestStatusAvailable},
+		{RequestStatusKodiScanning, RequestStatusCancelled},
+		{RequestStatusSeeding, RequestStatusCancelled},
 	}
 	for _, transition := range invalid {
 		if transition[0].CanTransitionTo(transition[1]) {
@@ -87,10 +109,17 @@ func TestRequestStatusTransitions(t *testing.T) {
 	if RequestStatusDownloading.IsTerminal() {
 		t.Fatal("downloading must not be terminal")
 	}
+	if RequestStatus("unknown").IsActive() {
+		t.Fatal("unknown request states must not be treated as active")
+	}
 }
 
 func TestOnlyWorkflowStatesAreActiveRequests(t *testing.T) {
-	active := []RequestStatus{RequestStatusRequested, RequestStatusSearching, RequestStatusDownloading, RequestStatusImporting}
+	active := []RequestStatus{
+		RequestStatusRequested, RequestStatusSearching, RequestStatusReleaseSelected, RequestStatusAwaitingVPN,
+		RequestStatusFetchingMetadata, RequestStatusDownloading, RequestStatusVerifying, RequestStatusImporting,
+		RequestStatusKodiScanning, RequestStatusSeeding,
+	}
 	for _, status := range active {
 		if !status.IsActive() {
 			t.Errorf("expected %q to be active", status)
