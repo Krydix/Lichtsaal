@@ -1,0 +1,26 @@
+[package]
+name = "vpnnet"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "The only network surface acquisition code may use: sockets that exist solely inside the VPN tunnel."
+
+[features]
+# Loopback-only implementation for tests. Never enabled by the server binary.
+loopback-test = []
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+parking_lot.workspace = true
+rand.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+url.workspace = true
+webpki-roots = "1"
+flate2 = "1"

@@ -1,0 +1,23 @@
+[package]
+name = "tunnel"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "In-process WireGuard tunnel with a userspace TCP/IP stack. No root, no system VPN, no OS routes."
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+base64 = "0.22"
+boringtun = "0.7"
+futures.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tokio-smoltcp = { version = "0.7", default-features = false, features = ["proto-ipv4", "proto-ipv6"] }
+tracing.workspace = true
+vpnnet = { path = "../vpnnet" }
+
+[dev-dependencies]
+vpnnet = { path = "../vpnnet", features = ["loopback-test"] }
