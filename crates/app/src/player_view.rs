@@ -34,7 +34,7 @@ fn qr_image(text: &str) -> Option<Arc<RenderImage>> {
     let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
     let modules = code.width();
     let side = (modules + BORDER * 2) * SCALE;
-    let mut pixels: Vec<u8> = [0x1c, 0x17, 0x15, 0xFF].repeat(side * side);
+    let mut pixels: Vec<u8> = [0x00, 0x00, 0x00, 0xFF].repeat(side * side);
     for (index, colour) in code.to_colors().into_iter().enumerate() {
         if colour != qrcode::Color::Dark {
             continue;

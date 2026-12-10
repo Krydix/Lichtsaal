@@ -269,6 +269,11 @@ impl Player {
         }
     }
 
+    /// Diagnostic text properties (audio device, codec and so on).
+    pub fn property(&self, name: &str) -> Option<String> {
+        self.text(name)
+    }
+
     pub fn on_event(&self, listener: impl Fn(PlayerEvent) + Send + Sync + 'static) {
         self.inner.listeners.lock().push(Box::new(listener));
     }
