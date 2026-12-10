@@ -2,77 +2,81 @@
     <div class="settings-card indexer-settings">
         <div class="settings-title">
             <div>
-                <h2>Release indexers</h2>
-                <p>Connect one or more Torznab-compatible indexers for manual release searches.</p>
+                <h2>Release sources</h2>
+                <p>Where releases are searched. The built-in sources need no setup and are only reached through the VPN.</p>
             </div>
-            <span class="badge" :class="enabledCount ? 'good' : ''">
-                {{ enabledCount ? `${enabledCount} enabled` : "Setup required" }}
+            <span class="badge" :class="enabledCount ? 'good' : 'warn'">
+                {{ enabledCount ? `${enabledCount} enabled` : "None enabled" }}
             </span>
         </div>
 
-        <div v-if="indexers.length" class="indexer-list">
+        <div class="indexer-list">
             <article v-for="indexer in indexers" :key="indexer.id" class="indexer-item">
+                <label v-if="isBuiltin(indexer)" class="switch" :title="indexer.enabled ? 'Turn off' : 'Turn on'">
+                    <input
+                        type="checkbox"
+                        :checked="indexer.enabled"
+                        :disabled="busy"
+                        :aria-label="`Use ${indexer.name}`"
+                        @change="toggle(indexer, $event.target.checked)"
+                    />
+                    <span />
+                </label>
                 <div>
                     <strong>{{ indexer.name }}</strong>
-                    <small>{{ indexer.baseUrl }} · {{ indexer.enabled ? "Enabled" : "Disabled" }}</small>
+                    <small>{{ subtitle(indexer) }}</small>
                 </div>
-                <span class="badge" :class="health[indexer.id]?.healthy ? 'good' : ''">
-                    {{ healthLabel(indexer) }}
+                <span v-if="health[indexer.id]" class="badge" :class="health[indexer.id].healthy ? 'good' : 'bad'">
+                    {{ health[indexer.id].healthy ? "Reachable" : "Failed" }}
                 </span>
                 <div class="indexer-actions">
-                    <button class="button secondary" :disabled="busy" @click="test(indexer)">Test</button>
-                    <button class="button secondary" :disabled="busy" @click="edit(indexer)">Edit</button>
-                    <button class="button secondary danger-button" :disabled="busy" @click="remove(indexer)">
-                        Remove
-                    </button>
+                    <button class="button secondary small" :disabled="busy" @click="test(indexer)">Test</button>
+                    <template v-if="!isBuiltin(indexer)">
+                        <button class="button secondary small" :disabled="busy" @click="edit(indexer)">Edit</button>
+                        <button class="button secondary small danger-button" :disabled="busy" @click="remove(indexer)">
+                            Remove
+                        </button>
+                    </template>
                 </div>
             </article>
         </div>
+        <p v-if="message" :class="messageError ? 'error-text' : 'success-text'">{{ message }}</p>
 
-        <form class="indexer-form" @submit.prevent="save">
-            <div class="field-row">
+        <details ref="formDetails" class="indexer-custom">
+            <summary>{{ editing ? `Edit ${editing.name}` : "Add your own Torznab indexer" }}</summary>
+            <form class="indexer-form" @submit.prevent="save">
                 <label class="field">
                     <span>Name</span>
                     <input v-model.trim="form.name" placeholder="My indexer" required />
                 </label>
                 <label class="field">
-                    <span>Protocol</span>
-                    <select v-model="form.type" disabled>
-                        <option value="torznab">Torznab</option>
-                    </select>
+                    <span>Torznab API URL</span>
+                    <input v-model.trim="form.baseUrl" type="url" placeholder="https://indexer.example/api" required />
                 </label>
-            </div>
-            <label class="field">
-                <span>Torznab API URL</span>
-                <input v-model.trim="form.baseUrl" type="url" placeholder="https://indexer.example/api" required />
-            </label>
-            <label class="field">
-                <span>API key</span>
-                <input
-                    v-model.trim="form.apiKey"
-                    type="password"
-                    autocomplete="new-password"
-                    :placeholder="editing?.hasApiKey ? 'Saved — leave blank to keep' : 'Optional when not required'"
-                />
-            </label>
-            <label class="indexer-enabled">
-                <input v-model="form.enabled" type="checkbox" />
-                <span>Use this indexer for searches</span>
-            </label>
-            <div class="button-row">
-                <button v-if="editing" class="button secondary" type="button" :disabled="busy" @click="resetForm">
-                    Cancel editing
-                </button>
-                <button class="button primary" :disabled="busy || !form.name || !form.baseUrl">
-                    {{ busy ? "Saving…" : editing ? "Save changes" : "Add indexer" }}
-                </button>
-            </div>
-        </form>
-        <p v-if="message" :class="messageError ? 'error-text' : 'success-text'">{{ message }}</p>
-        <p class="settings-footnote">
-            Credentials are sent only to the local Go backend and are never returned to this browser. Test verifies the
-            Torznab capabilities endpoint without running a media search.
-        </p>
+                <label class="field">
+                    <span>API key <em>optional</em></span>
+                    <input
+                        v-model.trim="form.apiKey"
+                        type="password"
+                        autocomplete="new-password"
+                        :placeholder="editing?.hasApiKey ? 'Saved — leave blank to keep' : ''"
+                    />
+                    <small class="field-hint">Stays on this computer and is never shown again.</small>
+                </label>
+                <label class="indexer-enabled">
+                    <input v-model="form.enabled" type="checkbox" />
+                    <span>Use this indexer for searches</span>
+                </label>
+                <div class="button-row">
+                    <button v-if="editing" class="button secondary" type="button" :disabled="busy" @click="resetForm">
+                        Cancel
+                    </button>
+                    <button class="button primary" :disabled="busy || !form.name || !form.baseUrl">
+                        {{ busy ? "Saving…" : editing ? "Save changes" : "Add indexer" }}
+                    </button>
+                </div>
+            </form>
+        </details>
     </div>
 </template>
 
@@ -83,6 +87,7 @@ import { api } from "../api.js";
 const indexers = ref([]);
 const health = ref({});
 const editing = ref(null);
+const formDetails = ref(null);
 const busy = ref(false);
 const message = ref("");
 const messageError = ref(false);
@@ -98,7 +103,29 @@ async function load() {
     }
 }
 
+const isBuiltin = indexer => indexer.type === "builtin";
+
+function subtitle(indexer) {
+    const state = indexer.enabled ? "On" : "Off";
+    return isBuiltin(indexer) ? `Built in · ${state}` : `${indexer.baseUrl} · ${state}`;
+}
+
+async function toggle(indexer, enabled) {
+    busy.value = true;
+    message.value = "";
+    try {
+        await api.setBuiltinIndexer(indexer.id, enabled);
+        await load();
+    } catch (error) {
+        await load();
+        show(`Couldn’t change ${indexer.name}. ${error.message}`, true);
+    } finally {
+        busy.value = false;
+    }
+}
+
 function edit(indexer) {
+    if (formDetails.value) formDetails.value.open = true;
     editing.value = indexer;
     Object.assign(form, {
         name: indexer.name,
@@ -125,7 +152,7 @@ async function save() {
         const label = editing.value ? "updated" : "added";
         resetForm();
         await load();
-        show(`Indexer ${label}. Test it before searching for releases.`);
+        show(`Indexer ${label}.`);
     } catch (error) {
         show(`Couldn’t save the indexer. ${error.message}`, true);
     } finally {
@@ -163,12 +190,6 @@ async function remove(indexer) {
     } finally {
         busy.value = false;
     }
-}
-
-function healthLabel(indexer) {
-    const result = health.value[indexer.id];
-    if (!result) return indexer.hasApiKey ? "Key saved" : "Not tested";
-    return result.healthy ? "Healthy" : "Failed";
 }
 
 function show(value, error = false) {

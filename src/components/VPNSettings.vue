@@ -8,7 +8,7 @@
                     keeps its normal connection.
                 </p>
             </div>
-            <span class="badge" :class="status.gateOpen ? 'good' : ''">{{ statusLabel }}</span>
+            <span class="badge" :class="status.gateOpen ? 'good' : status.configured ? 'warn' : ''">{{ statusLabel }}</span>
         </div>
 
         <div v-if="status.configured" class="vpn-status-grid">
@@ -35,29 +35,48 @@
                 <strong>{{ ago(status.verifiedSecsAgo) }}</strong>
             </div>
         </div>
-        <p v-if="!status.gateOpen && status.reason" class="vpn-runtime-reason">{{ status.reason }}</p>
+        <p v-if="!status.gateOpen && status.reason" class="notice" role="status">{{ status.reason }}</p>
 
         <template v-if="!status.configured || editing">
-            <div class="button-row">
+            <div class="segmented" role="tablist" aria-label="VPN provider">
                 <button
-                    class="button"
-                    :class="provider === 'nordvpn' ? 'primary' : 'secondary'"
                     type="button"
+                    role="tab"
+                    :aria-selected="provider === 'nordvpn'"
+                    :class="{ active: provider === 'nordvpn' }"
                     @click="provider = 'nordvpn'"
                 >
                     NordVPN
                 </button>
                 <button
-                    class="button"
-                    :class="provider === 'wireguard' ? 'primary' : 'secondary'"
                     type="button"
+                    role="tab"
+                    :aria-selected="provider === 'wireguard'"
+                    :class="{ active: provider === 'wireguard' }"
                     @click="provider = 'wireguard'"
                 >
-                    Other provider (WireGuard file)
+                    Other provider
                 </button>
             </div>
 
             <form v-if="provider === 'nordvpn'" @submit.prevent="save">
+                <ol class="setup-steps">
+                    <li>
+                        <div>
+                            <strong>Get an access token</strong>
+                            <span>Sign in at NordVPN, open “Set up NordVPN manually” and choose “Generate new token”.</span>
+                        </div>
+                        <a class="button secondary" :href="nordTokenUrl" target="_blank" rel="noreferrer noopener">
+                            Open NordVPN ↗
+                        </a>
+                    </li>
+                    <li>
+                        <div>
+                            <strong>Paste it here</strong>
+                            <span>It is used once to fetch your connection key and is not stored.</span>
+                        </div>
+                    </li>
+                </ol>
                 <label class="field">
                     <span>NordVPN access token</span>
                     <input
@@ -68,20 +87,17 @@
                         placeholder="Paste the token"
                     />
                 </label>
-                <p class="vpn-runtime-reason">
-                    Create it in your Nord Account under NordVPN, Manual setup, Generate new token. It is used once to
-                    fetch your connection key and is not stored.
-                </p>
                 <label class="field">
-                    <span>Country (optional)</span>
+                    <span>Country <em>optional</em></span>
                     <input v-model.trim="country" type="text" placeholder="Fastest available" />
+                    <small class="field-hint">A country name or two-letter code, for example Switzerland or CH.</small>
                 </label>
                 <div class="button-row">
-                    <button class="button primary" type="submit" :disabled="busy || !token">
-                        {{ busy ? "Connecting…" : "Connect" }}
-                    </button>
                     <button v-if="status.configured" class="button secondary" type="button" @click="editing = false">
                         Cancel
+                    </button>
+                    <button class="button primary" type="submit" :disabled="busy || !token">
+                        {{ busy ? "Connecting…" : "Connect" }}
                     </button>
                 </div>
             </form>
@@ -96,22 +112,25 @@
                         spellcheck="false"
                         placeholder="Paste or drop the .conf file from your VPN provider"
                     />
+                    <small class="field-hint">Most providers offer this file under “WireGuard” or “manual setup”.</small>
                 </label>
                 <div class="button-row">
-                    <button class="button primary" type="submit" :disabled="busy || !config.trim()">
-                        {{ busy ? "Connecting…" : "Connect" }}
-                    </button>
                     <button v-if="status.configured" class="button secondary" type="button" @click="editing = false">
                         Cancel
+                    </button>
+                    <button class="button primary" type="submit" :disabled="busy || !config.trim()">
+                        {{ busy ? "Connecting…" : "Connect" }}
                     </button>
                 </div>
             </form>
         </template>
 
         <div v-else class="button-row">
-            <button class="button secondary" type="button" :disabled="busy" @click="reconnect">Reconnect</button>
+            <button class="button secondary danger-button" type="button" :disabled="busy" @click="remove">
+                Remove VPN
+            </button>
             <button class="button secondary" type="button" @click="editing = true">Change VPN</button>
-            <button class="button secondary" type="button" :disabled="busy" @click="remove">Remove VPN</button>
+            <button class="button secondary" type="button" :disabled="busy" @click="reconnect">Reconnect</button>
         </div>
 
         <p v-if="error" class="error-text">{{ error }}</p>
@@ -130,6 +149,7 @@ const config = ref("");
 const editing = ref(false);
 const busy = ref(false);
 const error = ref("");
+const nordTokenUrl = "https://my.nordaccount.com/dashboard/nordvpn/manual-configuration/";
 let timer = 0;
 
 const labels = {
@@ -183,7 +203,10 @@ async function save() {
 }
 
 const reconnect = () => run(() => api.reconnectVpn());
-const remove = () => run(() => api.removeVpnConfig());
+const remove = () => {
+    if (!window.confirm("Remove the VPN? Downloads stay blocked until you set one up again.")) return;
+    return run(() => api.removeVpnConfig());
+};
 
 async function dropConfig(event) {
     const file = event.dataTransfer?.files?.[0];

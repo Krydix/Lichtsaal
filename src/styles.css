@@ -1107,8 +1107,7 @@ button {
     margin-bottom: 22px;
 }
 .indexer-item {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    display: flex;
     align-items: center;
     gap: 14px;
     padding: 14px;
@@ -1116,8 +1115,9 @@ button {
     border-radius: 12px;
     background: #0f1317;
 }
-.indexer-item > div:first-child {
+.indexer-item > div:not(.indexer-actions) {
     display: grid;
+    flex: 1;
     min-width: 0;
     gap: 4px;
 }
@@ -3043,5 +3043,270 @@ body.request-dialog-open {
     }
     .rich-grid .media-copy h3 {
         font-size: 16px;
+    }
+}
+
+/* Settings refinements */
+.settings-card h2 {
+    font-size: 19px;
+}
+.settings-title p {
+    max-width: 56ch;
+    font-size: 14px;
+    line-height: 1.45;
+}
+.field em {
+    margin-left: 4px;
+    color: #747e88;
+    font-style: normal;
+    font-weight: 500;
+}
+.field textarea,
+.field select {
+    width: 100%;
+    padding: 12px 15px;
+    border: 1px solid #ffffff18;
+    border-radius: 12px;
+    outline: 0;
+    background: #14181d;
+    color: white;
+}
+.field textarea:focus {
+    border-color: #ff6074;
+    box-shadow: 0 0 0 3px #ff334f18;
+}
+.field-hint {
+    color: #747e88;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.45;
+}
+.badge.warn {
+    background: #ffb02016;
+    color: #ffc35a;
+}
+.badge.bad {
+    background: #ff334f16;
+    color: #ff7b8c;
+}
+.settings-card .notice {
+    margin: 0 0 18px;
+    padding: 11px 14px;
+    border: 1px solid #ffb02030;
+    border-radius: 12px;
+    background: #ffb0200d;
+    color: #e9c98f;
+    font-size: 13px;
+    line-height: 1.45;
+}
+.segmented {
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    border: 1px solid #ffffff12;
+    border-radius: 12px;
+    background: #0f1317;
+}
+.segmented button {
+    min-height: 36px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: 9px;
+    background: none;
+    color: #aeb5bd;
+    font-weight: 700;
+    cursor: pointer;
+}
+.segmented button.active {
+    background: #ffffff14;
+    color: white;
+}
+.setup-steps {
+    display: grid;
+    gap: 10px;
+    padding: 0;
+    margin: 18px 0 4px;
+    list-style: none;
+    counter-reset: step;
+}
+.setup-steps li {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    counter-increment: step;
+}
+.setup-steps li::before {
+    content: counter(step);
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: #ffffff10;
+    color: #c3c9d0;
+    font-size: 12px;
+    font-weight: 700;
+}
+.setup-steps li > div {
+    display: grid;
+    flex: 1;
+    gap: 2px;
+}
+.setup-steps span {
+    color: #8f98a3;
+    font-size: 13px;
+    line-height: 1.45;
+}
+a.button {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    text-decoration: none;
+}
+.button.small {
+    min-height: 34px;
+    padding: 0 12px;
+    font-size: 13px;
+}
+.vpn-status-grid {
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    margin-bottom: 18px;
+}
+.vpn-settings .vpn-env-output {
+    min-height: 180px;
+}
+.switch {
+    position: relative;
+    flex: none;
+    width: 40px;
+    height: 24px;
+    cursor: pointer;
+}
+.switch input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    cursor: pointer;
+}
+.switch span {
+    position: absolute;
+    inset: 0;
+    border-radius: 12px;
+    background: #ffffff1c;
+    transition: background 0.15s;
+}
+.switch span::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: white;
+    transition: transform 0.15s;
+}
+.switch input:checked + span {
+    background: #35d07f;
+}
+.switch input:checked + span::after {
+    transform: translateX(16px);
+}
+.switch input:focus-visible + span {
+    box-shadow: 0 0 0 3px #35d07f40;
+}
+.indexer-list {
+    margin-bottom: 8px;
+}
+.indexer-custom summary {
+    font-weight: 650;
+}
+details.setup-guide {
+    margin-top: 0;
+}
+details.setup-guide summary {
+    color: #c5ccd3;
+    font-weight: 700;
+}
+@media (max-width: 560px) {
+    .setup-steps li {
+        flex-wrap: wrap;
+    }
+    .indexer-item {
+        flex-wrap: wrap;
+    }
+}
+
+a.button.secondary {
+    color: white;
+}
+.bottom-nav button > span {
+    display: grid;
+    place-items: center;
+    height: 22px;
+}
+.bottom-nav .ui-icon {
+    width: 20px;
+    height: 20px;
+}
+.narrow-page {
+    padding-bottom: 110px;
+}
+
+.vpn-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 18px;
+}
+.vpn-banner > div {
+    display: grid;
+    gap: 2px;
+}
+.vpn-banner span {
+    font-size: 13px;
+}
+.request-empty {
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 6px;
+}
+.request-empty-icon {
+    margin-bottom: 10px;
+}
+.request-empty-icon .ui-icon {
+    width: 26px;
+    height: 26px;
+}
+@media (max-width: 900px) {
+    .library-heading {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .request-tools input {
+        min-width: 0;
+        flex: 1;
+    }
+}
+.empty-state .button {
+    margin-top: 16px;
+}
+.setup-steps li > div {
+    min-width: 190px;
+}
+.settings-title .badge {
+    flex: none;
+    width: fit-content;
+    height: fit-content;
+}
+@media (max-width: 560px) {
+    .setup-steps li {
+        align-items: start;
+    }
+    .setup-steps li > a.button {
+        margin-left: 40px;
     }
 }

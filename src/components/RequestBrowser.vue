@@ -38,11 +38,15 @@
             </div>
         </div>
 
-        <p v-if="vpn && !vpn.gateOpen" class="notice request-error" role="status">
-            <strong>Downloads are blocked.</strong>
-            {{ vpn.reason || "The VPN is not protecting downloads right now." }}
-            {{ vpn.configured ? "" : "Set it up in Settings, Download protection." }}
-        </p>
+        <div v-if="vpn && !vpn.gateOpen" class="notice vpn-banner" role="status">
+            <div>
+                <strong>Downloads are blocked.</strong>
+                <span>{{ vpn.reason || "The VPN is not protecting downloads right now." }}</span>
+            </div>
+            <button class="button secondary small" type="button" @click="emit('open-settings')">
+                {{ vpn.configured ? "VPN settings" : "Set up VPN" }}
+            </button>
+        </div>
         <div v-if="error" class="notice error-text request-error" role="alert">
             <span>{{ error }}</span>
             <button class="text-button" @click="retry">Try again</button>
@@ -336,7 +340,17 @@
         </div>
 
         <div v-else-if="!loading" class="empty-state request-empty">
-            <span class="request-empty-icon" aria-hidden="true">{{ section === "activity" ? "↧" : "⌕" }}</span>
+            <span class="request-empty-icon" aria-hidden="true">
+                <svg class="ui-icon" viewBox="0 0 24 24">
+                    <path
+                        :d="
+                            section === 'activity'
+                                ? 'M12 4v11 M7 11l5 5 5-5 M5 20h14'
+                                : 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M16.5 16.5 20 20'
+                        "
+                    />
+                </svg>
+            </span>
             <h2>{{ emptyTitle }}</h2>
             <p>{{ emptyMessage }}</p>
         </div>
@@ -562,7 +576,7 @@ const props = defineProps({
         validator: value => ["movies", "tvshows", "activity"].includes(value),
     },
 });
-const emit = defineEmits(["open-activity"]);
+const emit = defineEmits(["open-activity", "open-settings"]);
 
 const query = ref("");
 const qualityProfile = ref("1080p");

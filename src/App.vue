@@ -492,6 +492,7 @@
                 v-else-if="view === 'request-browser'"
                 :section="requestSection"
                 @open-activity="openRequests('activity')"
+                @open-settings="navigate('settings')"
             />
 
             <section v-else-if="view === 'remote'" class="page remote-page">
@@ -619,93 +620,7 @@
                         <h1>Settings</h1>
                     </div>
                 </div>
-                <div class="settings-card">
-                    <div class="settings-title">
-                        <div>
-                            <h2>Movie and TV discovery</h2>
-                            <p>TMDB supplies searchable titles, posters, descriptions, seasons, and release dates.</p>
-                        </div>
-                        <span class="badge" :class="tmdbSettings.configured ? 'good' : ''">{{
-                            tmdbSettings.configured
-                                ? tmdbSettings.managed
-                                    ? "Managed"
-                                    : "Connected"
-                                : "Setup required"
-                        }}</span>
-                    </div>
-                    <div class="setup-guide">
-                        <strong>Get a free API Read Access Token</strong>
-                        <ol>
-                            <li>
-                                Open
-                                <a
-                                    href="https://www.themoviedb.org/settings/api"
-                                    target="_blank"
-                                    rel="noreferrer noopener"
-                                    >TMDB API settings ↗</a
-                                >
-                                and sign in or create an account.
-                            </li>
-                            <li>
-                                Choose a developer API key. For a personal installation, use
-                                <code>http://localhost:8095</code> as the application URL (or use the KodiYT-Remote
-                                repository URL) and describe it as a personal self-hosted media request interface.
-                            </li>
-                            <li>Copy the long <strong>API Read Access Token</strong>, not the shorter v3 API key.</li>
-                        </ol>
-                    </div>
-                    <template v-if="tmdbSettings.managed">
-                        <p class="muted">
-                            TMDB is configured by <code>TMDB_API_TOKEN</code>. Change that deployment secret and restart
-                            the media backend to replace it.
-                        </p>
-                    </template>
-                    <template v-else>
-                        <label class="field"
-                            ><span>API Read Access Token</span
-                            ><input
-                                v-model.trim="tmdbToken"
-                                type="password"
-                                autocomplete="new-password"
-                                :placeholder="
-                                    tmdbSettings.configured ? 'Saved — paste a new token to replace' : 'eyJ…'
-                                "
-                        /></label>
-                    </template>
-                    <div class="button-row">
-                        <button
-                            v-if="tmdbSettings.configured"
-                            class="button secondary"
-                            :disabled="tmdbBusy"
-                            @click="testTmdb"
-                        >
-                            Test connection
-                        </button>
-                        <button
-                            v-if="tmdbSettings.configured && !tmdbSettings.managed"
-                            class="button secondary danger-button"
-                            :disabled="tmdbBusy"
-                            @click="removeTmdb"
-                        >
-                            Remove
-                        </button>
-                        <button
-                            v-if="!tmdbSettings.managed"
-                            class="button primary"
-                            :disabled="tmdbBusy || !tmdbToken"
-                            @click="saveTmdb"
-                        >
-                            {{ tmdbBusy ? "Checking…" : "Save and verify" }}
-                        </button>
-                    </div>
-                    <p v-if="tmdbMessage" :class="tmdbError ? 'error-text' : 'success-text'">{{ tmdbMessage }}</p>
-                    <p class="settings-footnote">
-                        The token is sent only to the local Go backend, is never returned to this browser, and is used
-                        only for TMDB requests. TMDB is free for non-commercial use with attribution.
-                    </p>
-                </div>
                 <VPNSettings />
-                <IndexerSettings />
                 <div class="settings-card">
                     <div class="settings-title">
                         <div>
@@ -840,6 +755,94 @@
                         {{ accountMessage }}
                     </p>
                 </div>
+                <IndexerSettings />
+                <div class="settings-card">
+                    <div class="settings-title">
+                        <div>
+                            <h2>TMDB catalog</h2>
+                            <p>
+                                Movie and TV search already works without setup. Adding a free TMDB token gives richer
+                                descriptions and artwork.
+                            </p>
+                        </div>
+                        <span class="badge" :class="tmdbSettings.configured ? 'good' : ''">{{
+                            tmdbSettings.configured
+                                ? tmdbSettings.managed
+                                    ? "Managed"
+                                    : "Connected"
+                                : "Optional"
+                        }}</span>
+                    </div>
+                    <details class="setup-guide">
+                        <summary>How to get a free API Read Access Token</summary>
+                        <ol>
+                            <li>
+                                Open
+                                <a
+                                    href="https://www.themoviedb.org/settings/api"
+                                    target="_blank"
+                                    rel="noreferrer noopener"
+                                    >TMDB API settings ↗</a
+                                >
+                                and sign in or create an account.
+                            </li>
+                            <li>
+                                Choose a developer API key. For a personal installation, use
+                                <code>http://localhost:8095</code> as the application URL (or use the KodiYT-Remote
+                                repository URL) and describe it as a personal self-hosted media request interface.
+                            </li>
+                            <li>Copy the long <strong>API Read Access Token</strong>, not the shorter v3 API key.</li>
+                        </ol>
+                    </details>
+                    <template v-if="tmdbSettings.managed">
+                        <p class="muted">
+                            TMDB is configured by <code>TMDB_API_TOKEN</code>. Change that variable and restart
+                            KodiYT to replace it.
+                        </p>
+                    </template>
+                    <template v-else>
+                        <label class="field"
+                            ><span>API Read Access Token</span
+                            ><input
+                                v-model.trim="tmdbToken"
+                                type="password"
+                                autocomplete="new-password"
+                                :placeholder="
+                                    tmdbSettings.configured ? 'Saved — paste a new token to replace' : 'eyJ…'
+                                "
+                        /></label>
+                    </template>
+                    <div class="button-row">
+                        <button
+                            v-if="tmdbSettings.configured"
+                            class="button secondary"
+                            :disabled="tmdbBusy"
+                            @click="testTmdb"
+                        >
+                            Test connection
+                        </button>
+                        <button
+                            v-if="tmdbSettings.configured && !tmdbSettings.managed"
+                            class="button secondary danger-button"
+                            :disabled="tmdbBusy"
+                            @click="removeTmdb"
+                        >
+                            Remove
+                        </button>
+                        <button
+                            v-if="!tmdbSettings.managed"
+                            class="button primary"
+                            :disabled="tmdbBusy || !tmdbToken"
+                            @click="saveTmdb"
+                        >
+                            {{ tmdbBusy ? "Checking…" : "Save and verify" }}
+                        </button>
+                    </div>
+                    <p v-if="tmdbMessage" :class="tmdbError ? 'error-text' : 'success-text'">{{ tmdbMessage }}</p>
+                    <p class="settings-footnote">
+                        The token stays on this computer, is never shown again, and is used only for TMDB requests. TMDB is free for non-commercial use with attribution.
+                    </p>
+                </div>
             </section>
         </main>
 
@@ -847,55 +850,56 @@
 
         <nav v-if="mode === 'youtube'" class="bottom-nav" aria-label="YouTube navigation">
             <button :class="{ active: view === 'home' || view === 'channel' }" @click="navigate('home')">
-                <span>⌂</span>Home
+                <span><UiIcon name="home" /></span>Home
             </button>
-            <button :class="{ active: view === 'search' }" @click="navigate('search')"><span>⌕</span>Search</button>
+            <button :class="{ active: view === 'search' }" @click="navigate('search')"><span><UiIcon name="search" /></span>Search</button>
             <button :class="{ active: view === 'queue' }" @click="navigate('queue')">
-                <span>▷</span>Queue<i v-if="state.queue.length">{{ state.queue.length }}</i>
+                <span><UiIcon name="queue" /></span>Queue<i v-if="state.queue.length">{{ state.queue.length }}</i>
             </button>
-            <button @click="setMode('kodi')"><span>▰</span>Kodi</button>
-            <button @click="setMode('requests')"><span>＋</span>Requests</button>
+            <button @click="setMode('kodi')"><span><UiIcon name="library" /></span>Kodi</button>
+            <button @click="setMode('requests')"><span><UiIcon name="add" /></span>Requests</button>
         </nav>
         <nav v-else-if="mode === 'kodi'" class="bottom-nav" aria-label="Kodi navigation">
             <button
                 :class="{ active: view === 'kodi-library' && libraryType === 'movies' }"
                 @click="openLibrary('movies')"
             >
-                <span>▰</span>Movies
+                <span><UiIcon name="film" /></span>Movies
             </button>
             <button
                 :class="{ active: view === 'kodi-library' && libraryType === 'tvshows' }"
                 @click="openLibrary('tvshows')"
             >
-                <span>▣</span>TV Shows
+                <span><UiIcon name="tv" /></span>TV Shows
             </button>
-            <button :class="{ active: view === 'remote' }" @click="navigate('remote')"><span>⌾</span>Remote</button>
-            <button @click="setMode('requests')"><span>＋</span>Requests</button>
+            <button :class="{ active: view === 'remote' }" @click="navigate('remote')"><span><UiIcon name="remote" /></span>Remote</button>
+            <button @click="setMode('requests')"><span><UiIcon name="add" /></span>Requests</button>
             <button v-if="canNavigateBackInKodi" aria-label="Back in Kodi" @click="navigateBackInKodi">
-                <span>←</span>Back
+                <span><UiIcon name="chevron-left" /></span>Back
             </button>
-            <button v-else @click="setMode('youtube')"><span>▶</span>YouTube</button>
+            <button v-else @click="setMode('youtube')"><span><UiIcon name="play" /></span>YouTube</button>
         </nav>
         <nav v-else-if="mode === 'requests'" class="bottom-nav" aria-label="Request navigation">
             <button
                 :class="{ active: view === 'request-browser' && requestSection === 'movies' }"
                 @click="openRequests('movies')"
             >
-                <span>▰</span>Movies
+                <span><UiIcon name="film" /></span>Movies
             </button>
             <button
                 :class="{ active: view === 'request-browser' && requestSection === 'tvshows' }"
                 @click="openRequests('tvshows')"
             >
-                <span>▣</span>TV Shows
+                <span><UiIcon name="tv" /></span>TV Shows
             </button>
             <button
                 :class="{ active: view === 'request-browser' && requestSection === 'activity' }"
                 @click="openRequests('activity')"
             >
-                <span>↧</span>Activity
+                <span><UiIcon name="download" /></span>Activity
             </button>
-            <button @click="setMode('kodi')"><span>▰</span>Kodi</button>
+            <button @click="setMode('kodi')"><span><UiIcon name="library" /></span>Kodi</button>
+            <button @click="setMode('youtube')"><span><UiIcon name="play" /></span>YouTube</button>
         </nav>
     </div>
 </template>
@@ -928,6 +932,13 @@ const iconPaths = {
     info: "M12 11v6 M12 7.5v.1 M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
     osd: "M4 5h16v14H4z M7 9h10 M7 13h6 M7 16h4",
     keyboard: "M3 7h18v11H3z M6 10h.1 M9 10h.1 M12 10h.1 M15 10h.1 M18 10h.1 M7 14h10",
+    search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M16.5 16.5 20 20",
+    queue: "M4 7h11 M4 12h11 M4 17h7 M16 14l5 3-5 3z",
+    add: "M12 5v14 M5 12h14",
+    remote: "M8 3h8v18H8z M12 7.5v.1 M12 12v.1 M12 16v.1",
+    download: "M12 4v11 M7 11l5 5 5-5 M5 20h14",
+    film: "M4 5h16v14H4z M8 5v14 M16 5v14 M4 9.5h4 M4 14.5h4 M16 9.5h4 M16 14.5h4",
+    library: "M5 4v16 M9.5 4v16 M13.5 5.5l5 13.5",
     volume: "M4 10v4h4l5 4V6L8 10z M16 9a4 4 0 0 1 0 6 M18 6a8 8 0 0 1 0 12",
 };
 const UiIcon = defineComponent({

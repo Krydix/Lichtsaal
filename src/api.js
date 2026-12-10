@@ -85,6 +85,11 @@ export const api = {
     removeVpnConfig: () => request("/api/vpn/config", { method: "DELETE" }),
     reconnectVpn: () => request("/api/vpn/reconnect", { method: "POST" }),
     mediaIndexers: () => request("/api/media/v1/settings/indexers"),
+    setBuiltinIndexer: (id, enabled) =>
+        request(`/api/media/v1/settings/indexers/builtin/${encodeURIComponent(id)}`, {
+            method: "PUT",
+            body: JSON.stringify({ enabled }),
+        }),
     createMediaIndexer: payload =>
         request("/api/media/v1/settings/indexers", { method: "POST", body: JSON.stringify(payload) }),
     updateMediaIndexer: (id, payload) =>
