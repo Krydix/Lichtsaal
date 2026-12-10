@@ -1,0 +1,18 @@
+[package]
+name = "app"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Native KodiYT app: GPUI interface around the built-in player."
+
+[[bin]]
+name = "kodiyt-app"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+image = { version = "0.25", default-features = false }
+player = { path = "../player" }
+smallvec = "1"
