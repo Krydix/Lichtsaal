@@ -5,6 +5,10 @@ license.workspace = true
 version.workspace = true
 description = "KodiYT-Remote: one binary for the remote, the media requests and the VPN-only downloader."
 
+[lib]
+name = "kodiyt_server"
+path = "src/lib.rs"
+
 [[bin]]
 name = "kodiyt"
 path = "src/main.rs"
@@ -20,8 +24,13 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-tracing-subscriber = "0.3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+gateway = { path = "../gateway" }
+media = { path = "../media" }
+torrent = { path = "../torrent" }
+tower-http = { version = "0.6", features = ["fs"] }
 tunnel = { path = "../tunnel" }
+ytsession = { path = "../ytsession" }
 vpnnet = { path = "../vpnnet" }
 
 [dev-dependencies]
