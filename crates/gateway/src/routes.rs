@@ -20,6 +20,7 @@ use crate::jsutil::{encode_uri_component, is_video_id, js_number, js_string, js_
 use crate::kodi::{kodi_rpc, sanitize_kodi_config};
 use crate::player::{InputAction, LibraryKind, SkipDirection};
 use crate::playback::Core;
+use crate::state::PlayerChoice;
 use crate::youtube::{download_filenames, normalize_connector_items, normalize_video};
 
 type Shared = State<Arc<Core>>;
@@ -82,6 +83,7 @@ pub(crate) fn router(core: Arc<Core>) -> Router {
         .route("/api/kodi/play", api(post(kodi_play)))
         .route("/api/kodi/watched", api(post(kodi_watched)))
         .route("/api/kodi/input", api(post(kodi_input)))
+        .route("/api/player", api(get(player_get).put(player_put)))
         .route("/api/settings/kodi", api(put(settings_kodi)))
         .route("/api/settings/kodi/test", api(post(settings_kodi_test)))
         .route("/api/devices/discover", api(get(devices_discover)))
@@ -106,7 +108,9 @@ async fn status(State(core): Shared) -> Response {
         tokio::join!(core.connector.get("/api/ytsync/session"), core.player.ping(), media_backend_health(&core));
     let mut payload = core.snapshot();
     payload["account"] = account.unwrap_or_else(|_| json!({ "connected": false }));
+    // "The active player answers": the UI reads this as "player ready".
     payload["kodiConnected"] = json!(kodi.is_ok());
+    payload["player"] = json!(core.player_choice().as_str());
     payload["mediaBackendConnected"] = json!(media);
     ok_json(&payload)
 }
@@ -374,6 +378,22 @@ async fn kodi_input(State(core): Shared, body: Body) -> ApiResult {
         }
     }
     Ok(ok())
+}
+
+// --- player choice ------------------------------------------------------------
+
+async fn player_get(State(core): Shared) -> Response {
+    ok_json(&core.player_info())
+}
+
+async fn player_put(State(core): Shared, body: Body) -> ApiResult {
+    let body = read_json(body).await?;
+    let choice = body["player"]
+        .as_str()
+        .and_then(PlayerChoice::parse)
+        .ok_or_else(|| ApiError::new("Choose the \"builtin\" or the \"kodi\" player."))?;
+    core.choose_player(choice).await?;
+    Ok(ok_json(&core.player_info()))
 }
 
 // --- Kodi settings / discovery (Kodi-specific by nature) ----------------------

@@ -153,6 +153,7 @@ async fn harness_with(connector_up: bool) -> Harness {
         data_dir: dir.clone(),
         yt_sync_base_url: if connector_up { services.clone() } else { "http://127.0.0.1:1".into() },
         public_base_url: "http://127.0.0.1:0".into(),
+        local: None,
     };
     let settings = Settings {
         yt_dlp_bin: stub_yt_dlp(&dir),

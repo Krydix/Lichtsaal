@@ -19,9 +19,10 @@ use crate::connector::Connector;
 use crate::events::Events;
 use crate::jsutil::{js_number, js_number_or_zero};
 use crate::kodi::KodiPlayer;
+use crate::local::SwitchPlayer;
 use crate::player::{InputAction, LibraryNowPlaying, Player, image_url};
 use crate::sponsorblock::{SponsorBlock, next_skip};
-use crate::state::{self, AppState};
+use crate::state::{self, AppState, PlayerChoice};
 use crate::tracking::{Tracking, WatchEvent, watch_payload};
 use crate::youtube::{YtDlp, normalize_video};
 
@@ -41,6 +42,9 @@ pub(crate) struct Core {
     pub player: Arc<dyn Player>,
     /// The concrete Kodi player, for the Kodi-specific settings routes.
     pub kodi: Arc<KodiPlayer>,
+    /// Present when the host provides the built-in player; `player` is
+    /// then this switch.
+    pub switch: Option<Arc<SwitchPlayer>>,
     pub connector: Connector,
     pub ytdlp: YtDlp,
     pub sponsorblock: SponsorBlock,
@@ -82,6 +86,7 @@ impl Core {
         http: reqwest::Client,
         kodi: Arc<KodiPlayer>,
         player: Arc<dyn Player>,
+        switch: Option<Arc<SwitchPlayer>>,
     ) -> Arc<Self> {
         let connector = Connector::new(http.clone(), &config.yt_sync_base_url);
         let (watch_events, mut watch_receiver) = mpsc::unbounded_channel::<Value>();
@@ -120,6 +125,7 @@ impl Core {
             settings,
             http,
             kodi,
+            switch,
             player,
         })
     }
@@ -148,6 +154,52 @@ impl Core {
 
     pub fn snapshot(&self) -> Value {
         self.runtime.lock().app.snapshot()
+    }
+
+    /// The player commands currently go to. Without a built-in player
+    /// that is always Kodi, whatever the state file says.
+    pub fn player_choice(&self) -> PlayerChoice {
+        self.switch.as_ref().map_or(PlayerChoice::Kodi, |switch| switch.choice())
+    }
+
+    /// `GET /api/player`
+    pub fn player_info(&self) -> Value {
+        json!({
+            "player": self.player_choice().as_str(),
+            "builtinAvailable": self.switch.is_some(),
+            "screenAttached": self.switch.as_ref().is_some_and(|switch| switch.local().screen_attached()),
+        })
+    }
+
+    /// `PUT /api/player`
+    pub async fn choose_player(&self, choice: PlayerChoice) -> Result<()> {
+        if choice == PlayerChoice::Builtin && self.switch.is_none() {
+            bail!("The built-in player is not available on this server.");
+        }
+        let changed = self.player_choice() != choice;
+        if changed && let Some(switch) = &self.switch {
+            if choice == PlayerChoice::Kodi {
+                // Nothing could control the built-in video once commands go to Kodi.
+                let _ = switch.local().stop().await;
+            }
+            switch.set_choice(choice);
+        }
+        {
+            let mut runtime = self.runtime.lock();
+            runtime.app.player = Some(choice);
+            let library_item =
+                runtime.app.now_playing.as_ref().is_some_and(|now_playing| now_playing["source"] == self.player.name());
+            if changed && library_item {
+                runtime.app.now_playing = None;
+                runtime.app.sponsor_segments.clear();
+            }
+        }
+        self.persist().await?;
+        if changed {
+            self.broadcast_state();
+            self.poll_now.notify_one();
+        }
+        Ok(())
     }
 
     pub fn broadcast_state(&self) {

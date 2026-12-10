@@ -180,11 +180,15 @@ name = "app"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "gateway",
  "gpui",
  "gpui_platform",
  "image",
+ "kodiyt",
  "player",
+ "qrcode",
  "smallvec",
+ "tokio",
 ]
 
 [[package]]
@@ -1278,7 +1282,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4351,6 +4355,12 @@ checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-error"

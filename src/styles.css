@@ -3310,3 +3310,12 @@ a.button.secondary {
         margin-left: 40px;
     }
 }
+
+.player-hint {
+    margin: 14px 0 0;
+    font-size: 13px;
+}
+.segmented button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}

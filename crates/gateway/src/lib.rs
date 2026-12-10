@@ -1,6 +1,6 @@
 //! The KodiYT-Remote gateway: the `/api/*` surface the web UI talks to.
 //!
-//! It controls a [`Player`] (Kodi over JSON-RPC), browses YouTube through
+//! It controls a [`Player`] (the built-in [`LocalPlayer`] or Kodi over JSON-RPC), browses YouTube through
 //! `yt-dlp` and the YouTube session connector, keeps the shared playback
 //! queue, and pushes live state over the `/api/events` WebSocket.
 
@@ -12,6 +12,7 @@ mod error;
 mod events;
 mod jsutil;
 mod kodi;
+mod local;
 mod playback;
 mod player;
 mod queue;
@@ -30,13 +31,18 @@ use std::sync::Arc;
 use serde_json::Value;
 
 pub use kodi::KodiPlayer;
+pub use local::{
+    EpisodeMetadata, LocalConfig, LocalPlayer, MetadataSource, OutputState, TitleMetadata, VideoOutput,
+};
 pub use player::{
     ActivePlayback, Availability, IMAGE_ROUTE, InputAction, LibraryKind, LibraryNowPlaying, PlaybackState, Player,
     PlayerImage, SkipDirection,
 };
 pub use state::KodiConfig;
+use state::PlayerChoice;
 
 use config::Settings;
+use local::SwitchPlayer;
 use playback::Core;
 
 #[derive(Debug, Clone)]
@@ -47,6 +53,10 @@ pub struct GatewayConfig {
     pub yt_sync_base_url: String,
     /// This server's own base URL, e.g. "http://127.0.0.1:8095".
     pub public_base_url: String,
+    /// The built-in player (library folder + the host's video output).
+    /// When set it is the default player and Kodi is opt-in; when None the
+    /// gateway only drives Kodi.
+    pub local: Option<LocalConfig>,
 }
 
 impl GatewayConfig {
@@ -63,6 +73,7 @@ impl GatewayConfig {
             data_dir,
             yt_sync_base_url: config::trim_base(&connector),
             public_base_url: format!("http://127.0.0.1:{port}"),
+            local: None,
         }
     }
 }
@@ -86,8 +97,15 @@ impl Gateway {
             .build()?;
         let app = state::load(&config.data_dir).await;
         let kodi = Arc::new(KodiPlayer::new(http.clone(), app.kodi.clone(), settings.kodi_timeout));
-        let player: Arc<dyn Player> = kodi.clone();
-        let core = Core::new(config, settings, app, http, kodi, player);
+        let switch = config.local.clone().map(|local| {
+            let local = Arc::new(LocalPlayer::new(http.clone(), config.data_dir.clone(), local));
+            Arc::new(SwitchPlayer::new(local, kodi.clone(), app.player.unwrap_or(PlayerChoice::Builtin)))
+        });
+        let player: Arc<dyn Player> = match &switch {
+            Some(switch) => switch.clone(),
+            None => kodi.clone(),
+        };
+        let core = Core::new(config, settings, app, http, kodi, player, switch);
         core.persist().await?;
         core.start_polling();
         Ok(Self { core })
@@ -103,6 +121,14 @@ impl Gateway {
     /// The active player, for other crates (e.g. library scan after import).
     pub fn player(&self) -> Arc<dyn Player> {
         self.core.player.clone()
+    }
+
+    /// Give the built-in player its source of posters, plots and episode
+    /// titles. A no-op when there is no built-in player.
+    pub fn set_metadata_source(&self, source: Arc<dyn MetadataSource>) {
+        if let Some(switch) = &self.core.switch {
+            switch.local().set_metadata_source(source);
+        }
     }
 
     /// Per-installation secret from the state file. The Node server handed

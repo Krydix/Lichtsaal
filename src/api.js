@@ -37,6 +37,8 @@ export const api = {
         request("/api/kodi/watched", { method: "POST", body: JSON.stringify({ type, id, watched }) }),
     kodiInput: (action, value) =>
         request("/api/kodi/input", { method: "POST", body: JSON.stringify({ action, value }) }),
+    playerInfo: () => request("/api/player"),
+    setPlayer: player => request("/api/player", { method: "PUT", body: JSON.stringify({ player }) }),
     saveKodi: config => request("/api/settings/kodi", { method: "PUT", body: JSON.stringify(config) }),
     testKodi: config => request("/api/settings/kodi/test", { method: "POST", body: JSON.stringify(config) }),
     discoverKodi: () => request("/api/devices/discover"),

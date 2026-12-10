@@ -174,11 +174,11 @@ fn list(result: &mut Value, key: &str) -> Vec<Value> {
     }
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-fn first_text<'a>(candidates: &[&'a str]) -> &'a str {
+pub(crate) fn first_text<'a>(candidates: &[&'a str]) -> &'a str {
     candidates.iter().copied().find(|candidate| !candidate.is_empty()).unwrap_or("")
 }
 
@@ -304,6 +304,24 @@ pub fn kodi_unique_id_matches(item: &Value, provider_id: &Value) -> bool {
         .any(|value| js_string(value) == wanted)
 }
 
+/// Does the item's `uniqueid` carry `provider_id` for the catalog `source`
+/// ("tmdb" or "imdb")?
+pub fn unique_id_matches_source(item: &Value, source: &str, provider_id: &Value) -> bool {
+    match source {
+        "tmdb" => kodi_unique_id_matches(item, provider_id),
+        "imdb" => {
+            let wanted = js_string(provider_id);
+            wanted.starts_with("tt")
+                && item
+                    .get("uniqueid")
+                    .and_then(|unique| unique.get("imdb"))
+                    .filter(|value| !value.is_null())
+                    .is_some_and(|value| js_string(value).eq_ignore_ascii_case(&wanted))
+        }
+        _ => false,
+    }
+}
+
 pub fn normalized_catalog_title(value: Option<&Value>) -> String {
     let raw = value.filter(|value| !value.is_null()).map(js_string).unwrap_or_default();
     let folded: String = raw
@@ -317,7 +335,9 @@ pub fn normalized_catalog_title(value: Option<&Value>) -> String {
 
 pub fn kodi_catalog_item_matches(kodi_item: &Value, catalog_item: &Value) -> bool {
     let media = &catalog_item["media"];
-    if media["source"] == "tmdb" && kodi_unique_id_matches(kodi_item, &media["id"]) {
+    if let Some(source) = media["source"].as_str()
+        && unique_id_matches_source(kodi_item, source, &media["id"])
+    {
         return true;
     }
     let title = normalized_catalog_title(catalog_item.get("title"));
@@ -331,7 +351,7 @@ pub fn kodi_catalog_item_matches(kodi_item: &Value, catalog_item: &Value) -> boo
     ["title", "originaltitle"].iter().any(|key| normalized_catalog_title(kodi_item.get(*key)) == title)
 }
 
-fn same_number(left: Option<&Value>, right: Option<&Value>) -> bool {
+pub(crate) fn same_number(left: Option<&Value>, right: Option<&Value>) -> bool {
     match (left, right) {
         (Some(left), Some(right)) => {
             let (left, right) = (js_number(left), js_number(right));
@@ -341,7 +361,7 @@ fn same_number(left: Option<&Value>, right: Option<&Value>) -> bool {
     }
 }
 
-fn season_episode_key(season: Option<&Value>, episode: Option<&Value>) -> String {
+pub(crate) fn season_episode_key(season: Option<&Value>, episode: Option<&Value>) -> String {
     let part = |value: Option<&Value>| value.map(js_number).map(num).map(|v| v.to_string()).unwrap_or_default();
     format!("{}:{}", part(season), part(episode))
 }

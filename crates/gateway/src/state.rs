@@ -94,6 +94,31 @@ mod js_f64 {
     }
 }
 
+/// Which player the gateway drives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerChoice {
+    /// The built-in player (`crate::local::LocalPlayer`).
+    Builtin,
+    Kodi,
+}
+
+impl PlayerChoice {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::Kodi => "kodi",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "builtin" => Some(Self::Builtin),
+            "kodi" => Some(Self::Kodi),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub installation_secret: String,
@@ -102,6 +127,9 @@ pub struct AppState {
     pub now_playing: Option<Value>,
     pub sponsor_segments: Vec<Value>,
     pub playback: Playback,
+    /// The `"player"` key: `"builtin"` or `"kodi"`. None until a choice is
+    /// saved, which means the built-in player when the host provides one.
+    pub player: Option<PlayerChoice>,
     /// Unknown top-level keys are preserved across load/save.
     pub extra: Map<String, Value>,
 }
@@ -115,12 +143,14 @@ impl Default for AppState {
             now_playing: None,
             sponsor_segments: Vec::new(),
             playback: Playback::default(),
+            player: None,
             extra: Map::new(),
         }
     }
 }
 
-const KNOWN_KEYS: [&str; 6] = ["installationSecret", "kodi", "queue", "nowPlaying", "sponsorSegments", "playback"];
+const KNOWN_KEYS: [&str; 7] =
+    ["installationSecret", "kodi", "queue", "nowPlaying", "sponsorSegments", "playback", "player"];
 
 impl AppState {
     /// Shallow-merge a parsed state file over the defaults, like the Node
@@ -152,6 +182,9 @@ impl AppState {
         {
             self.playback = playback;
         }
+        if let Some(value) = object.remove("player") {
+            self.player = value.as_str().and_then(PlayerChoice::parse);
+        }
         self.extra = object;
         self
     }
@@ -164,6 +197,9 @@ impl AppState {
         object.insert("nowPlaying".into(), json!(self.now_playing));
         object.insert("sponsorSegments".into(), json!(self.sponsor_segments));
         object.insert("playback".into(), json!(self.playback));
+        if let Some(player) = self.player {
+            object.insert("player".into(), json!(player.as_str()));
+        }
         for (key, value) in &self.extra {
             if !KNOWN_KEYS.contains(&key.as_str()) {
                 object.insert(key.clone(), value.clone());

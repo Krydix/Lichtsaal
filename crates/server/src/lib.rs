@@ -22,15 +22,15 @@ use axum::{
     middleware::{self, Next},
     response::Response,
 };
-use gateway::{Gateway, GatewayConfig, Player};
-use media::{AvailabilityQuery, LibraryPlayer, Media, MediaConfig, VpnGate};
+use gateway::{EpisodeMetadata, Gateway, GatewayConfig, LocalConfig, MetadataSource, Player, TitleMetadata, VideoOutput};
+use media::{AvailabilityQuery, LibraryPlayer, Media, MediaConfig, VpnGate, app::MediaType};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::watch};
 use tower_http::services::{ServeDir, ServeFile};
 use vpn::VpnManager;
 use ytsession::{YtSession, YtSessionConfig};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     /// Settings, databases and the VPN credentials.
     pub data_dir: PathBuf,
@@ -40,6 +40,8 @@ pub struct Config {
     pub port: u16,
     /// Built web UI (`dist/`); `None` serves the API only.
     pub ui_dir: Option<PathBuf>,
+    /// The screen of the built-in player. `None` when running without the app window.
+    pub output: Option<Arc<dyn VideoOutput>>,
 }
 
 impl Config {
@@ -57,6 +59,7 @@ impl Config {
             bind: std::env::var("HOST").ok().and_then(|host| host.parse().ok()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
             port: std::env::var("PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(8095),
             ui_dir,
+            output: None,
         })
     }
 }
@@ -94,16 +97,65 @@ impl LibraryPlayer for Library {
     async fn availability(&self, items: &[AvailabilityQuery]) -> Result<Vec<bool>> {
         let mut found = Vec::with_capacity(items.len());
         for item in items {
-            // Without a TMDB id the player can still match by file path.
-            let id = item.tmdb_id.clone().or_else(|| item.imdb_id.clone()).unwrap_or_else(|| "unknown".into());
+            // Without any id the player can still match by file path.
+            let (source, id) = match (&item.tmdb_id, &item.imdb_id) {
+                (Some(id), _) => ("tmdb", id.clone()),
+                (None, Some(id)) => ("imdb", id.clone()),
+                (None, None) => ("tmdb", "unknown".into()),
+            };
             let task = json!({
-                "media": { "source": "tmdb", "type": item.media_type.as_str(), "id": id },
+                "media": { "source": source, "type": item.media_type.as_str(), "id": id },
                 "scope": item.scope,
                 "relativePaths": item.relative_paths,
             });
             found.push(self.0.availability(&task).await?.available);
         }
         Ok(found)
+    }
+}
+
+/// Titles, artwork and episode names for the built-in library, from the catalog.
+struct CatalogMetadata(media::app::Service);
+
+#[async_trait]
+impl MetadataSource for CatalogMetadata {
+    async fn lookup(&self, kind: &str, tmdb_id: Option<&str>, imdb_id: Option<&str>) -> Option<TitleMetadata> {
+        let media_type = if kind == "tv" { MediaType::Tv } else { MediaType::Movie };
+        // The catalog routes by id shape, so either kind of id works.
+        for id in [tmdb_id, imdb_id].into_iter().flatten() {
+            if let Ok(details) = self.0.catalog_details(media_type, id).await {
+                let known = |namespace: &str| details.external_ids.get(namespace).filter(|value| !value.is_empty()).cloned();
+                return Some(TitleMetadata {
+                    title: details.title,
+                    year: (details.year > 0).then_some(i64::from(details.year)),
+                    overview: details.overview,
+                    poster_url: details.poster_url,
+                    backdrop_url: details.backdrop_url,
+                    tmdb_id: known("tmdb").or_else(|| tmdb_id.map(str::to_string)),
+                    imdb_id: known("imdb").or_else(|| imdb_id.map(str::to_string)),
+                });
+            }
+        }
+        None
+    }
+
+    async fn season(&self, tmdb_id: Option<&str>, imdb_id: Option<&str>, season: i64) -> Vec<EpisodeMetadata> {
+        let Ok(season) = i32::try_from(season) else { return Vec::new() };
+        for id in [tmdb_id, imdb_id].into_iter().flatten() {
+            if let Ok(details) = self.0.catalog_season(id, season).await {
+                return details
+                    .episodes
+                    .into_iter()
+                    .map(|episode| EpisodeMetadata {
+                        episode: i64::from(episode.number),
+                        title: episode.name,
+                        overview: episode.overview,
+                        still_url: episode.still_url,
+                    })
+                    .collect();
+            }
+        }
+        Vec::new()
     }
 }
 
@@ -151,10 +203,18 @@ impl Server {
         let yt_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let yt_addr = yt_listener.local_addr()?;
 
+        let media_config = MediaConfig::defaults(config.data_dir.clone(), config.media_root.clone());
         let gateway = Gateway::new(GatewayConfig {
             data_dir: config.data_dir.clone(),
             yt_sync_base_url: format!("http://{yt_addr}"),
             public_base_url: format!("http://127.0.0.1:{}", config.port),
+            local: Some(LocalConfig {
+                library_dir: media_config.library_dir.clone(),
+                movies_folder: media_config.movies_folder.clone(),
+                series_folder: media_config.series_folder.clone(),
+                output: config.output.clone(),
+                metadata: None,
+            }),
         })
         .await?;
         // Created after the gateway so the session store finds the installation secret.
@@ -162,12 +222,13 @@ impl Server {
 
         let vpn = VpnManager::start(config.data_dir.clone())?;
         let media = Media::start(
-            MediaConfig::defaults(config.data_dir.clone(), config.media_root.clone()),
+            media_config,
             Arc::new(Gate(vpn.clone())),
             Arc::new(engine::EngineFactory),
             Arc::new(Library(gateway.player())),
         )
         .await?;
+        gateway.set_metadata_source(Arc::new(CatalogMetadata(media.service().clone())));
 
         let media_routes = media.router().layer(middleware::from_fn_with_state(gateway.clone(), mark_library_items));
         let mut app = Router::new().merge(media_routes).merge(vpn.router()).merge(gateway.router());

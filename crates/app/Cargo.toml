@@ -16,3 +16,7 @@ gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 image = { version = "0.25", default-features = false }
 player = { path = "../player" }
 smallvec = "1"
+gateway = { path = "../gateway" }
+kodiyt = { path = "../server" }
+tokio = { workspace = true }
+qrcode = { version = "0.14", default-features = false }

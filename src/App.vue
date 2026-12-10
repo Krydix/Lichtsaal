@@ -8,7 +8,7 @@
             </button>
             <div class="status-cluster">
                 <span class="status-dot" :class="status?.kodiConnected ? 'online' : ''" />
-                <span>{{ status?.kodiConnected ? "Kodi connected" : "Kodi offline" }}</span>
+                <span>{{ playerLabel }}</span>
             </div>
             <button
                 class="header-settings"
@@ -113,8 +113,8 @@
                 </div>
                 <div v-if="activeSource === 'kodi'" class="mode-handoff">
                     <UiIcon name="tv" /><span
-                        ><strong>Kodi library playback</strong
-                        ><small>Open the Kodi remote for navigation and library controls.</small></span
+                        ><strong>Library playback</strong
+                        ><small>Open the remote for playback and library controls.</small></span
                     ><button
                         class="button secondary"
                         @click="
@@ -122,7 +122,7 @@
                             navigate('remote');
                         "
                     >
-                        Open Kodi remote
+                        Open remote
                     </button>
                 </div>
                 <div v-if="state.nowPlaying" class="watch-layout">
@@ -351,7 +351,7 @@
             <section v-else-if="view === 'kodi-library'" class="page">
                 <div class="page-heading library-heading">
                     <div>
-                        <p class="eyebrow">Your Kodi library</p>
+                        <p class="eyebrow">Your library</p>
                         <h1>
                             {{ libraryType === "movies" ? "Movies" : "TV Shows" }}
                             <small>{{ filteredLibrary.length }}</small>
@@ -498,7 +498,7 @@
             <section v-else-if="view === 'remote'" class="page remote-page">
                 <div class="page-heading">
                     <div>
-                        <p class="eyebrow">Kodi</p>
+                        <p class="eyebrow">Player</p>
                         <h1>Remote</h1>
                     </div>
                 </div>
@@ -624,13 +624,43 @@
                 <div class="settings-card">
                     <div class="settings-title">
                         <div>
-                            <h2>Kodi</h2>
-                            <p>Playback and controls stay on your home network.</p>
+                            <h2>Player</h2>
+                            <p>Where videos play. The built-in player needs no setup.</p>
                         </div>
-                        <span class="badge" :class="status?.kodiConnected ? 'good' : ''">{{
-                            status?.kodiConnected ? "Connected" : "Not connected"
+                        <span class="badge" :class="status?.kodiConnected ? 'good' : 'warn'">{{
+                            status?.kodiConnected ? "Ready" : "Not ready"
                         }}</span>
                     </div>
+                    <div class="segmented" role="tablist" aria-label="Player">
+                        <button
+                            type="button"
+                            role="tab"
+                            :aria-selected="playerInfo.player === 'builtin'"
+                            :class="{ active: playerInfo.player === 'builtin' }"
+                            :disabled="!playerInfo.builtinAvailable"
+                            @click="choosePlayer('builtin')"
+                        >
+                            Built-in player
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            :aria-selected="playerInfo.player === 'kodi'"
+                            :class="{ active: playerInfo.player === 'kodi' }"
+                            @click="choosePlayer('kodi')"
+                        >
+                            Kodi
+                        </button>
+                    </div>
+                    <p v-if="playerInfo.player === 'builtin'" class="muted player-hint">
+                        {{
+                            playerInfo.screenAttached
+                                ? "Videos play in the KodiYT window on this computer."
+                                : "Open the KodiYT app on this computer to play videos. The library and downloads work without it."
+                        }}
+                    </p>
+                    <p v-if="playerError" class="error-text">{{ playerError }}</p>
+                    <template v-if="playerInfo.player === 'kodi'">
                     <div class="discovery-row">
                         <div>
                             <strong>Find Kodi automatically</strong
@@ -689,6 +719,7 @@
                             shown by Kodi. This is the only Kodi-side setup required.
                         </p>
                     </details>
+                    </template>
                 </div>
                 <div class="settings-card">
                     <div class="settings-title">
@@ -856,10 +887,10 @@
             <button :class="{ active: view === 'queue' }" @click="navigate('queue')">
                 <span><UiIcon name="queue" /></span>Queue<i v-if="state.queue.length">{{ state.queue.length }}</i>
             </button>
-            <button @click="setMode('kodi')"><span><UiIcon name="library" /></span>Kodi</button>
+            <button @click="setMode('kodi')"><span><UiIcon name="library" /></span>Library</button>
             <button @click="setMode('requests')"><span><UiIcon name="add" /></span>Requests</button>
         </nav>
-        <nav v-else-if="mode === 'kodi'" class="bottom-nav" aria-label="Kodi navigation">
+        <nav v-else-if="mode === 'kodi'" class="bottom-nav" aria-label="Library navigation">
             <button
                 :class="{ active: view === 'kodi-library' && libraryType === 'movies' }"
                 @click="openLibrary('movies')"
@@ -874,7 +905,7 @@
             </button>
             <button :class="{ active: view === 'remote' }" @click="navigate('remote')"><span><UiIcon name="remote" /></span>Remote</button>
             <button @click="setMode('requests')"><span><UiIcon name="add" /></span>Requests</button>
-            <button v-if="canNavigateBackInKodi" aria-label="Back in Kodi" @click="navigateBackInKodi">
+            <button v-if="canNavigateBackInKodi" aria-label="Back" @click="navigateBackInKodi">
                 <span><UiIcon name="chevron-left" /></span>Back
             </button>
             <button v-else @click="setMode('youtube')"><span><UiIcon name="play" /></span>YouTube</button>
@@ -898,7 +929,7 @@
             >
                 <span><UiIcon name="download" /></span>Activity
             </button>
-            <button @click="setMode('kodi')"><span><UiIcon name="library" /></span>Kodi</button>
+            <button @click="setMode('kodi')"><span><UiIcon name="library" /></span>Library</button>
             <button @click="setMode('youtube')"><span><UiIcon name="play" /></span>YouTube</button>
         </nav>
     </div>
@@ -1081,6 +1112,29 @@ const scrubbing = ref(false);
 const volumePosition = ref(50);
 const adjustingVolume = ref(false);
 const kodiForm = ref({ address: "", username: "", password: "" });
+const playerInfo = ref({ player: "builtin", builtinAvailable: true, screenAttached: false });
+const playerError = ref("");
+const playerLabel = computed(() => {
+    if (status.value?.kodiConnected && (playerInfo.value.player === "kodi" || playerInfo.value.screenAttached))
+        return "Player ready";
+    if (playerInfo.value.player === "kodi") return "Kodi offline";
+    return "App not open";
+});
+async function loadPlayer() {
+    try {
+        playerInfo.value = await api.playerInfo();
+    } catch {
+        // Older servers have no player choice; the defaults describe them well enough.
+    }
+}
+async function choosePlayer(player) {
+    playerError.value = "";
+    try {
+        playerInfo.value = await api.setPlayer(player);
+    } catch (error) {
+        playerError.value = error.message;
+    }
+}
 const settingsMessage = ref("");
 const settingsError = ref(false);
 const saving = ref(false);
@@ -1232,6 +1286,7 @@ function applyState(value) {
 }
 async function refreshStatus() {
     status.value = await api.status();
+    void loadPlayer();
     applyState(status.value);
     kodiForm.value = { address: status.value.kodi.address, username: status.value.kodi.username, password: "" };
 }
@@ -1346,7 +1401,7 @@ async function runSearch() {
 }
 async function play(item) {
     try {
-        showToast(`Sending “${item.title}” to Kodi`);
+        showToast(`Playing “${item.title}”`);
         applyState(await api.play(item));
         navigate("queue");
     } catch (error) {
@@ -1529,7 +1584,7 @@ async function openKodiItem(item) {
 async function playKodiItem(item, resume = false) {
     try {
         await api.kodiPlay(item.type, item.id, resume);
-        showToast(resume ? "Resuming on Kodi" : "Playing on Kodi");
+        showToast(resume ? "Resuming" : "Playing");
         navigate("remote");
     } catch (error) {
         showToast(error.message, true);
@@ -1553,7 +1608,7 @@ async function remote(action, value) {
     }
 }
 function sendText() {
-    const value = window.prompt("Send text to Kodi");
+    const value = window.prompt("Send text to the player");
     if (value) void remote("text", value);
 }
 async function testKodi() {

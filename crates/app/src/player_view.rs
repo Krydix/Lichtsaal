@@ -17,9 +17,38 @@ const BUTTON_WIDTH: f32 = 44.0;
 pub struct PlayerView {
     player: Option<Player>,
     error: Option<String>,
+    /// Where the remote and library are reachable from a browser or phone.
+    address: Option<String>,
+    /// QR code of `address`, for opening the remote on a phone.
+    code: Option<Arc<RenderImage>>,
     frame: Option<Arc<RenderImage>>,
     frame_size: (usize, usize),
+    ticks: u32,
     pub focus: FocusHandle,
+}
+
+/// Renders `text` as a QR code: light modules on the dark surface, with a quiet border.
+fn qr_image(text: &str) -> Option<Arc<RenderImage>> {
+    const SCALE: usize = 8;
+    const BORDER: usize = 3;
+    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
+    let modules = code.width();
+    let side = (modules + BORDER * 2) * SCALE;
+    let mut pixels: Vec<u8> = [0x1c, 0x17, 0x15, 0xFF].repeat(side * side);
+    for (index, colour) in code.to_colors().into_iter().enumerate() {
+        if colour != qrcode::Color::Dark {
+            continue;
+        }
+        let (column, row) = ((index % modules + BORDER) * SCALE, (index / modules + BORDER) * SCALE);
+        for y in row..row + SCALE {
+            for x in column..column + SCALE {
+                let offset = (y * side + x) * 4;
+                pixels[offset..offset + 3].fill(0xF2);
+            }
+        }
+    }
+    let buffer = RgbaImage::from_raw(side as u32, side as u32, pixels)?;
+    Some(Arc::new(RenderImage::new(smallvec![Frame::new(buffer)])))
 }
 
 fn clock(seconds: f64) -> String {
@@ -29,22 +58,31 @@ fn clock(seconds: f64) -> String {
 }
 
 impl PlayerView {
-    pub fn new(source: Option<&str>, cx: &mut Context<Self>) -> Self {
-        let mut error = None;
-        let player = match Player::new().and_then(|player| {
-            player.enable_video(|| {})?;
-            if let Some(source) = source {
-                player.play(source, None, 0.0, None)?;
+    pub fn new(player: Option<Player>, error: Option<String>, address: Option<String>, cx: &mut Context<Self>) -> Self {
+        let code = address.as_deref().and_then(qr_image);
+        // Playback is started remotely and the window may be in the background, where the
+        // system delivers no animation frames, so a timer keeps the picture moving.
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                if view.update(cx, |view: &mut Self, cx| if view.needs_redraw() { cx.notify() }).is_err() {
+                    return;
+                }
             }
-            Ok(player)
-        }) {
-            Ok(player) => Some(player),
-            Err(problem) => {
-                error = Some(problem.to_string());
-                None
-            }
-        };
-        Self { player, error, frame: None, frame_size: (0, 0), focus: cx.focus_handle() }
+        })
+        .detach();
+        Self { player, error, address, code, frame: None, frame_size: (0, 0), ticks: 0, focus: cx.focus_handle() }
+    }
+
+    /// True when the picture or the idle/playing state changed since the last draw.
+    fn needs_redraw(&mut self) -> bool {
+        let Some(player) = &self.player else { return false };
+        if player.has_new_frame() {
+            return true;
+        }
+        self.ticks = self.ticks.wrapping_add(1);
+        // A few times a second is enough for the clock and for noticing start and stop.
+        self.ticks % 15 == 0
     }
 
     /// Pulls the newest decoded frame, at the video's own resolution.
@@ -125,17 +163,24 @@ impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.player.as_ref().map(Player::state).unwrap_or_default();
         self.refresh_frame(&state, window, cx);
-        if state.active {
-            // Redraw at display rate while something is loaded; frames arrive from the decoder.
-            window.request_animation_frame();
-        }
         let progress = if state.duration > 0.0 { (state.position / state.duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
 
         let stage = div().flex_1().w_full().flex().items_center().justify_center().bg(rgb(0x000000)).overflow_hidden();
         let stage = match (&self.frame, &self.error) {
             (Some(frame), _) => stage.child(img(frame.clone()).size_full().object_fit(ObjectFit::Contain)),
             (None, Some(error)) => stage.child(div().text_color(rgb(0xff8a80)).child(error.clone())),
-            (None, None) => stage.child(div().text_color(rgb(0x8a8f98)).child(if state.active { "Loading…" } else { "Nothing is playing" })),
+            (None, None) if state.active => stage.child(div().text_color(rgb(0x8a8f98)).child("Loading…")),
+            (None, None) => stage.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_3xl().text_color(rgb(0xe6e8ec)).child("KodiYT"))
+                    .child(div().text_color(rgb(0x8a8f98)).child("Scan to browse and control from your phone"))
+                    .children(self.code.clone().map(|code| div().mt_4().rounded_xl().overflow_hidden().child(img(code).size(px(220.0)))))
+                    .children(self.address.clone().map(|address| div().mt_3().text_sm().text_color(rgb(0x6b727c)).child(address))),
+            ),
         };
 
         let bar = div()
