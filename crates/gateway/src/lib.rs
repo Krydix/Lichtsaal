@@ -19,6 +19,7 @@ mod queue;
 mod routes;
 mod silent;
 mod sponsorblock;
+mod stream_proxy;
 mod state;
 #[cfg(test)]
 mod testutil;

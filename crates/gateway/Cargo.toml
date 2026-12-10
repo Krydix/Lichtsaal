@@ -15,7 +15,7 @@ mdns-sd = "0.22"
 parking_lot = { workspace = true }
 percent-encoding = "2"
 rand = { workspace = true }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "stream"] }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = "0.10"

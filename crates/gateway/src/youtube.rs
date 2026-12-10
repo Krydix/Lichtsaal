@@ -261,8 +261,19 @@ impl YtDlp {
             return Ok((cached.url.clone(), cached.audio.clone()));
         }
         let watch = format!("https://www.youtube.com/watch?v={video_id}");
-        let format = if separate_audio { "bv*[height<=1080]+ba/b[height<=1080]/b" } else { "best[ext=mp4]/best" };
-        let stdout = self.run(&["--no-warnings", "--no-playlist", "-f", format, "-g", &watch]).await?;
+        let stdout = if separate_audio {
+            let format = "bv*[height<=1080]+ba/b[height<=1080]/b";
+            // The JavaScript challenge only lifts a download throttle, which the stream proxy
+            // already avoids, and the manifests are never played; skipping both saves seconds.
+            let quick = ["--no-warnings", "--no-playlist", "--no-js-runtimes", "--extractor-args", "youtube:skip=hls,dash,translated_subs", "-f", format, "-g", &watch];
+            match self.run(&quick).await {
+                Ok(stdout) => stdout,
+                // Older yt-dlp versions do not know these options.
+                Err(_) => self.run(&["--no-warnings", "--no-playlist", "-f", format, "-g", &watch]).await?,
+            }
+        } else {
+            self.run(&["--no-warnings", "--no-playlist", "-f", "best[ext=mp4]/best", "-g", &watch]).await?
+        };
         let mut urls = stdout.lines().map(str::trim).filter(|line| line.starts_with("http://") || line.starts_with("https://"));
         let Some(url) = urls.next().map(str::to_string) else { bail!("No playable stream was found.") };
         let audio = if separate_audio { urls.next().map(str::to_string) } else { None };

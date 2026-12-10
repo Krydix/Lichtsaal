@@ -59,6 +59,7 @@ fn api(route: MethodRouter<Arc<Core>>) -> MethodRouter<Arc<Core>> {
 pub(crate) fn router(core: Arc<Core>) -> Router {
     Router::new()
         .route("/api/status", any(status))
+        .route("/api/stream/{token}", api(get(stream).head(stream)))
         .route("/api/account/session", api(get(account_session).delete(account_disconnect)))
         .route("/api/account/browser", api(get(browser_status).delete(browser_stop)))
         .route("/api/account/browser/start", api(post(browser_start)))
@@ -244,6 +245,7 @@ async fn queue_changed(core: &Core, status: StatusCode) -> ApiResult {
 async fn queue_add(State(core): Shared, body: Body) -> ApiResult {
     let video = normalize_video(&read_json(body).await?).ok_or_else(|| ApiError::new("Invalid video."))?;
     crate::queue::enqueue(&mut core.runtime.lock().app.queue, video);
+    core.prepare_next();
     queue_changed(&core, StatusCode::CREATED).await
 }
 
@@ -268,7 +270,9 @@ async fn silent_audio(method: Method, uri: Uri, headers: HeaderMap) -> Response 
 
 async fn playback_play(State(core): Shared, body: Body) -> ApiResult {
     let video = read_json(body).await?;
-    Ok(ok_json(&core.play_video(video).await?))
+    let started = core.play_video(video).await?;
+    core.prepare_next();
+    Ok(ok_json(&started))
 }
 
 async fn playback_control(State(core): Shared, body: Body) -> ApiResult {
@@ -438,4 +442,10 @@ async fn events(
     upgrade
         .max_message_size(MAX_INBOUND_BYTES)
         .on_upgrade(move |socket| async move { serve_socket(socket, receiver, move || core.snapshot()).await })
+}
+
+/// Network video for the built-in player, fetched upstream in pieces.
+async fn stream(State(core): Shared, axum::extract::Path(token): axum::extract::Path<String>, request: axum::extract::Request) -> axum::response::Response {
+    let head_only = request.method() == axum::http::Method::HEAD;
+    core.streams.serve(&token, request.headers(), head_only).await
 }

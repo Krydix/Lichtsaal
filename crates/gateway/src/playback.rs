@@ -48,6 +48,7 @@ pub(crate) struct Core {
     pub connector: Connector,
     pub ytdlp: YtDlp,
     pub sponsorblock: SponsorBlock,
+    pub streams: Arc<crate::stream_proxy::StreamProxy>,
     pub browser: BrowserAuth,
     pub poll_now: Arc<Notify>,
     advancing_queue: AtomicBool,
@@ -103,6 +104,7 @@ impl Core {
         Arc::new(Self {
             ytdlp: YtDlp::new(settings.yt_dlp_bin.clone(), settings.ffmpeg_bin.clone(), settings.resolve_timeout),
             sponsorblock: SponsorBlock::new(http.clone(), settings.sponsorblock_api_url.clone()),
+            streams: Arc::new(crate::stream_proxy::StreamProxy::new()),
             browser: BrowserAuth::new(
                 http.clone(),
                 settings.browser_debug_port,
@@ -149,6 +151,17 @@ impl Core {
                 // clock); all shared state is updated under short locks.
                 tokio::spawn(async move { core.poll().await });
             }
+        });
+    }
+
+    /// Looks up the streams of the next queued video ahead of time, so that
+    /// starting it does not wait for the lookup.
+    pub fn prepare_next(self: &Arc<Self>) {
+        let next = self.runtime.lock().app.queue.first().and_then(|video| video["id"].as_str().map(str::to_string));
+        let Some(video_id) = next else { return };
+        let core = self.clone();
+        tokio::spawn(async move {
+            let _ = core.ytdlp.resolve_streams(&video_id, core.player.separate_audio()).await;
         });
     }
 
@@ -276,7 +289,15 @@ impl Core {
                 Vec::new()
             });
             self.runtime.lock().app.sponsor_segments = segments;
-            self.player.play_stream(&stream_url, audio_url.as_deref()).await?;
+            if self.player.separate_audio() {
+                // The built-in player reads through this server, which fetches upstream in
+                // pieces and so gets far ahead of playback.
+                let local = |url: &str| format!("{}{}", self.config.public_base_url, self.streams.register(url));
+                let audio = audio_url.as_deref().map(local);
+                self.player.play_stream(&local(&stream_url), audio.as_deref()).await?;
+            } else {
+                self.player.play_stream(&stream_url, audio_url.as_deref()).await?;
+            }
             self.runtime.lock().app.playback.buffering = false;
             self.persist().await
         }
@@ -376,6 +397,27 @@ impl Core {
             }
             let runtime = &mut *runtime;
             let skip_to = next_skip(&runtime.app.sponsor_segments, &mut runtime.skipped_segments, active.position);
+            // A segment that starts before the next observation is skipped right on time
+            // instead of up to a second late.
+            let upcoming = match skip_to {
+                None if !active.paused => crate::sponsorblock::upcoming_skip(
+                    &runtime.app.sponsor_segments,
+                    &mut runtime.skipped_segments,
+                    active.position,
+                    self.settings.poll_interval.as_secs_f64() + 0.2,
+                ),
+                _ => None,
+            };
+            if let Some((start, end)) = upcoming {
+                let player = self.player.clone();
+                let wait = std::time::Duration::from_secs_f64((start - active.position).max(0.0));
+                tokio::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    if let Err(error) = player.seek(end).await {
+                        tracing::warn!("Unable to skip a sponsor segment: {error}");
+                    }
+                });
+            }
             (media_changed, skip_to)
         };
         let mut current_time = active.position;

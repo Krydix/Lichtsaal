@@ -69,6 +69,22 @@ pub fn next_skip(segments: &[Value], skipped: &mut HashSet<usize>, current_time:
     None
 }
 
+/// The next unskipped segment starting within `horizon` seconds after
+/// `current_time`, as `(start, end)`. It is marked as handled.
+pub fn upcoming_skip(segments: &[Value], skipped: &mut HashSet<usize>, current_time: f64, horizon: f64) -> Option<(f64, f64)> {
+    for (index, segment) in segments.iter().enumerate() {
+        if skipped.contains(&index) {
+            continue;
+        }
+        let Some((start, end)) = segment_range(segment) else { continue };
+        if start > current_time && start <= current_time + horizon && end > start {
+            skipped.insert(index);
+            return Some((start, end));
+        }
+    }
+    None
+}
+
 #[derive(Clone)]
 pub struct SponsorBlock {
     http: reqwest::Client,

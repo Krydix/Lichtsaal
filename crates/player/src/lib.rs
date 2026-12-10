@@ -117,6 +117,10 @@ impl Player {
         option("audio-display", "no")?;
         option("sub-auto", "fuzzy")?;
         option("cache", "yes")?;
+        // Buffer far ahead on network streams so skips land in data already here.
+        option("demuxer-max-bytes", "400MiB")?;
+        option("demuxer-max-back-bytes", "100MiB")?;
+        option("demuxer-seekable-cache", "yes")?;
         check(unsafe { ffi::mpv_initialize(handle.0) }, "initialize libmpv")?;
 
         let inner = Arc::new(Inner {

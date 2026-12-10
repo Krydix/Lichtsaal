@@ -1,9 +1,11 @@
 //! Video surface plus transport controls for the built-in player.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, RenderImage, Window, div, img, prelude::*, px, rgb, rgba,
+    Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage, Window, div, img,
+    prelude::*, px, rgb, rgba,
 };
 use image::{Frame, RgbaImage};
 use player::{Player, PlayerState};
@@ -13,6 +15,8 @@ const BAR_HEIGHT: f32 = 56.0;
 const BAR_PADDING: f32 = 16.0;
 const TIME_WIDTH: f32 = 132.0;
 const BUTTON_WIDTH: f32 = 44.0;
+/// How long the play bar stays up after the last mouse or key activity while playing.
+const BAR_LINGER: Duration = Duration::from_secs(3);
 
 pub struct PlayerView {
     player: Option<Player>,
@@ -24,6 +28,13 @@ pub struct PlayerView {
     frame: Option<Arc<RenderImage>>,
     frame_size: (usize, usize),
     ticks: u32,
+    /// Last mouse movement or key press; the play bar hides once this is old enough.
+    activity: Instant,
+    /// Where the pointer last was, to tell real movement from re-sent positions.
+    pointer: Option<Point<Pixels>>,
+    bar_visible: bool,
+    /// The state at the last draw and when it was taken, to spot changes made from the remote.
+    seen: Option<(PlayerState, Instant)>,
     pub focus: FocusHandle,
 }
 
@@ -71,7 +82,20 @@ impl PlayerView {
             }
         })
         .detach();
-        Self { player, error, address, code, frame: None, frame_size: (0, 0), ticks: 0, focus: cx.focus_handle() }
+        Self {
+            player,
+            error,
+            address,
+            code,
+            frame: None,
+            frame_size: (0, 0),
+            ticks: 0,
+            activity: Instant::now(),
+            pointer: None,
+            bar_visible: true,
+            seen: None,
+            focus: cx.focus_handle(),
+        }
     }
 
     /// True when the picture or the idle/playing state changed since the last draw.
@@ -116,7 +140,45 @@ impl PlayerView {
         self.frame_size = (width, height);
     }
 
+    /// Brings the play bar back and restarts its hide countdown.
+    fn wake(&mut self, cx: &mut Context<Self>) {
+        self.activity = Instant::now();
+        if !self.bar_visible {
+            cx.notify();
+        }
+    }
+
+    /// True when the state changed in a way only a command explains: play/pause, volume,
+    /// mute, a new title, or a seek. The remote drives the player directly, so this is how
+    /// its input is noticed here.
+    fn commanded(&self, state: &PlayerState) -> bool {
+        let Some((before, at)) = &self.seen else { return false };
+        let moved = state.position - before.position;
+        let seeked = moved < -1.0 || moved > at.elapsed().as_secs_f64() * 4.0 + 2.0;
+        state.active
+            && (state.paused != before.paused
+                || state.muted != before.muted
+                || state.volume != before.volume
+                || state.title != before.title
+                || seeked)
+    }
+
+    fn pointer_moved(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // The same position can arrive again after a redraw; only real movement counts.
+        if self.pointer.replace(event.position) != Some(event.position) {
+            self.wake(cx);
+        }
+    }
+
+    fn stage_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.wake(cx);
+        if event.click_count == 2 {
+            window.toggle_fullscreen();
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.wake(cx);
         let Some(player) = &self.player else { return };
         let state = player.state();
         let result = match event.keystroke.key.as_str() {
@@ -139,6 +201,8 @@ impl PlayerView {
     }
 
     fn bar_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        self.wake(cx);
         let Some(player) = &self.player else { return };
         let state = player.state();
         let x: f32 = event.position.x.into();
@@ -165,7 +229,21 @@ impl Render for PlayerView {
         self.refresh_frame(&state, window, cx);
         let progress = if state.duration > 0.0 { (state.position / state.duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
 
-        let stage = div().flex_1().w_full().flex().items_center().justify_center().bg(rgb(0x000000)).overflow_hidden();
+        if self.commanded(&state) {
+            self.activity = Instant::now();
+        }
+        self.seen = Some((state.clone(), Instant::now()));
+        // The bar stays up whenever nothing is playing, and briefly after any activity.
+        self.bar_visible = !state.active || state.paused || self.activity.elapsed() < BAR_LINGER;
+
+        let stage = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x000000))
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::stage_click));
         let stage = match (&self.frame, &self.error) {
             (Some(frame), _) => stage.child(img(frame.clone()).size_full().object_fit(ObjectFit::Contain)),
             (None, Some(error)) => stage.child(div().text_color(rgb(0xff8a80)).child(error.clone())),
@@ -183,14 +261,18 @@ impl Render for PlayerView {
             ),
         };
 
+        // Laid over the picture, so showing and hiding it never resizes the video.
         let bar = div()
+            .absolute()
+            .bottom_0()
+            .left_0()
             .h(px(BAR_HEIGHT))
             .w_full()
             .flex()
             .items_center()
             .gap(px(BAR_PADDING))
             .px(px(BAR_PADDING))
-            .bg(rgb(0x15171c))
+            .bg(rgba(0x15171ce6))
             .text_color(rgb(0xe6e8ec))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::bar_click))
             .child(
@@ -209,6 +291,14 @@ impl Render for PlayerView {
             )
             .child(div().w(px(TIME_WIDTH)).flex().justify_end().text_sm().child(format!("{} / {}", clock(state.position), clock(state.duration))));
 
-        div().size_full().flex().flex_col().bg(rgb(0x000000)).track_focus(&self.focus).on_key_down(cx.listener(Self::key)).child(stage).child(bar)
+        div()
+            .size_full()
+            .relative()
+            .bg(rgb(0x000000))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(Self::pointer_moved))
+            .child(stage)
+            .children(self.bar_visible.then_some(bar))
     }
 }
