@@ -1,0 +1,518 @@
+//! YouTube catalog access through the external `yt-dlp` binary, plus the
+//! normalization that turns yt-dlp / connector items into the video shape
+//! the UI and the queue use.
+
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow, bail};
+use axum::body::Body;
+use bytes::Bytes;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+use unicode_normalization::UnicodeNormalization;
+
+use crate::jsutil::{first_present, is_channel_id, is_video_id, js_number_or_zero, js_string, num, video_id_from_url};
+
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+const STREAM_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+
+fn normalize_thumbnail(value: Option<&Value>, video_id: &str) -> String {
+    match value {
+        Some(Value::String(text)) if !text.is_empty() => return text.clone(),
+        Some(Value::Array(items)) if !items.is_empty() => {
+            fn url(item: Option<&Value>) -> Option<&Value> {
+                item.and_then(|item| item.get("url")).filter(|url| !url.is_null())
+            }
+            return url(items.last()).or_else(|| url(items.first())).map(js_string).unwrap_or_default();
+        }
+        _ => {}
+    }
+    format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
+}
+
+/// Normalize a yt-dlp entry, connector item, or client-supplied video into
+/// the canonical video object. Returns None unless it carries a valid
+/// 11-character YouTube id.
+pub fn normalize_video(item: &Value) -> Option<Value> {
+    if !item.is_object() {
+        return None;
+    }
+    let id = first_present(item, &["id", "videoId"])
+        .map(js_string)
+        .or_else(|| item.get("url").and_then(Value::as_str).and_then(video_id_from_url))?;
+    if !is_video_id(&id) {
+        return None;
+    }
+    let text = |keys: &[&str], fallback: &str| {
+        first_present(item, keys).map(js_string).unwrap_or_else(|| fallback.to_string())
+    };
+    Some(json!({
+        "id": id,
+        "source": "youtube",
+        "title": text(&["title"], "Untitled video"),
+        "channelName": text(&["channel", "uploader", "uploaderName", "channelName"], ""),
+        "channelId": first_present(item, &["channel_id", "uploader_id", "channelId"]).cloned().unwrap_or(Value::Null),
+        "thumbnail": normalize_thumbnail(first_present(item, &["thumbnail", "thumbnails"]), &id),
+        "duration": num(js_number_or_zero(first_present(item, &["duration"]))),
+        "viewCount": num(js_number_or_zero(first_present(item, &["view_count", "views", "viewCount"]))),
+        "publishedText": text(&["upload_date", "publishedText"], ""),
+    }))
+}
+
+/// Normalize an item from the YouTube session connector (Piped-like shape).
+pub fn normalize_connector_video(item: &Value) -> Option<Value> {
+    let id = item.get("url").and_then(Value::as_str).and_then(video_id_from_url);
+    let channel_id = item
+        .get("uploaderUrl")
+        .and_then(Value::as_str)
+        .and_then(|url| url.rsplit('/').next())
+        .map(|segment| json!(segment))
+        .unwrap_or(Value::Null);
+    normalize_video(&json!({
+        "id": id,
+        "title": item.get("title"),
+        "channel": item.get("uploaderName"),
+        "channelId": channel_id,
+        "thumbnail": item.get("thumbnail"),
+        "duration": item.get("duration"),
+        "views": item.get("views"),
+        "publishedText": item.get("uploadedDate"),
+    }))
+}
+
+pub fn normalize_entries(payload: &Value) -> Vec<Value> {
+    payload
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(|entries| entries.iter().filter_map(normalize_video).collect())
+        .unwrap_or_default()
+}
+
+pub fn normalize_connector_items(items: Option<&Value>) -> Vec<Value> {
+    items
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(normalize_connector_video).collect())
+        .unwrap_or_default()
+}
+
+/// Build the channel response from yt-dlp's flat playlist dump.
+pub fn channel_from_payload(channel_id: &str, payload: &Value) -> Value {
+    let title = first_present(payload, &["channel", "uploader", "title"]).cloned().unwrap_or(json!("Channel"));
+    json!({
+        "id": channel_id,
+        "title": title,
+        "description": first_present(payload, &["description"]).cloned().unwrap_or(json!("")),
+        "items": normalize_entries(payload),
+    })
+}
+
+pub fn channel_url(channel_id: &str) -> Result<String> {
+    if !is_channel_id(channel_id) {
+        bail!("Invalid channel id.");
+    }
+    Ok(if channel_id.starts_with("UC") {
+        format!("https://www.youtube.com/channel/{channel_id}/videos")
+    } else {
+        format!("https://www.youtube.com/@{channel_id}/videos")
+    })
+}
+
+/// Trim and cap a search query like the Node server did.
+pub fn clean_query(query: &str) -> String {
+    query.trim().chars().take(160).collect::<String>()
+}
+
+/// (ASCII fallback filename, UTF-8 filename) without extension.
+pub fn download_filenames(requested_title: Option<&str>) -> (String, String) {
+    let requested = requested_title.filter(|title| !title.is_empty()).unwrap_or("video");
+    let mut collapsed = String::new();
+    let mut in_run = false;
+    for ch in requested.chars() {
+        if matches!(ch, '\r' | '\n' | '"' | '\\' | '/' | ':' | '*' | '?' | '<' | '>' | '|') {
+            if !in_run {
+                collapsed.push(' ');
+            }
+            in_run = true;
+        } else {
+            collapsed.push(ch);
+            in_run = false;
+        }
+    }
+    let safe: String = collapsed.trim().chars().take(120).collect();
+    let safe = if safe.is_empty() { "video".to_string() } else { safe };
+    let ascii: String = safe.nfkd().filter(|ch| (' '..='~').contains(ch)).collect();
+    let ascii: String = ascii.trim().chars().take(120).collect();
+    let ascii = if ascii.is_empty() { "video".to_string() } else { ascii };
+    (ascii, safe)
+}
+
+struct CachedStream {
+    url: String,
+    expires_at: Instant,
+}
+
+pub struct YtDlp {
+    bin: String,
+    ffmpeg_bin: String,
+    timeout: Duration,
+    stream_cache: Mutex<HashMap<String, CachedStream>>,
+}
+
+impl YtDlp {
+    pub fn new(bin: String, ffmpeg_bin: String, timeout: Duration) -> Self {
+        Self { bin, ffmpeg_bin, timeout, stream_cache: Mutex::new(HashMap::new()) }
+    }
+
+    /// Run yt-dlp and return its stdout. Arguments are passed directly
+    /// (no shell); callers validate anything user-controlled.
+    async fn run(&self, args: &[&str]) -> Result<String> {
+        let mut child = Command::new(&self.bin)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| anyhow!("Unable to run yt-dlp: {error}"))?;
+        let mut stdout = child.stdout.take().ok_or_else(|| anyhow!("Unable to read yt-dlp output."))?;
+        let mut stderr = child.stderr.take().ok_or_else(|| anyhow!("Unable to read yt-dlp output."))?;
+        let work = async {
+            let read_stdout = async {
+                let mut buffer = Vec::new();
+                (&mut stdout).take(MAX_OUTPUT_BYTES as u64 + 1).read_to_end(&mut buffer).await?;
+                Ok::<_, std::io::Error>(buffer)
+            };
+            let read_stderr = async {
+                let mut buffer = Vec::new();
+                (&mut stderr).take(64 * 1024).read_to_end(&mut buffer).await?;
+                // Keep draining so the child never blocks on a full pipe.
+                tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
+                Ok::<_, std::io::Error>(buffer)
+            };
+            let (out, err) = tokio::try_join!(read_stdout, read_stderr)?;
+            if out.len() > MAX_OUTPUT_BYTES {
+                return Err(anyhow!("yt-dlp produced too much output."));
+            }
+            let status = child.wait().await?;
+            Ok((status, out, err))
+        };
+        let (status, out, err) = match tokio::time::timeout(self.timeout, work).await {
+            Ok(result) => result?,
+            Err(_) => bail!("yt-dlp timed out."),
+        };
+        if !status.success() {
+            let detail = String::from_utf8_lossy(&err);
+            let detail = detail.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_string();
+            if detail.is_empty() {
+                bail!("yt-dlp failed.");
+            }
+            bail!("yt-dlp failed: {detail}");
+        }
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    async fn run_json(&self, args: &[&str]) -> Result<Value> {
+        let stdout = self.run(args).await?;
+        serde_json::from_str(&stdout).map_err(|_| anyhow!("yt-dlp returned an unexpected response."))
+    }
+
+    pub async fn search(&self, query: &str, limit: u32) -> Result<Vec<Value>> {
+        let clean = clean_query(query);
+        if clean.is_empty() {
+            return Ok(Vec::new());
+        }
+        let target = format!("ytsearch{limit}:{clean}");
+        let payload = self.run_json(&["--dump-single-json", "--flat-playlist", "--no-warnings", &target]).await?;
+        Ok(normalize_entries(&payload))
+    }
+
+    pub async fn channel(&self, channel_id: &str) -> Result<Value> {
+        let url = channel_url(channel_id)?;
+        let payload = self
+            .run_json(&["--dump-single-json", "--flat-playlist", "--playlist-end", "30", "--no-warnings", &url])
+            .await?;
+        Ok(channel_from_payload(channel_id, &payload))
+    }
+
+    /// Resolve a direct, Kodi-playable stream URL (cached for 15 minutes).
+    pub async fn resolve_stream(&self, video_id: &str) -> Result<String> {
+        if !is_video_id(video_id) {
+            bail!("A valid YouTube video is required.");
+        }
+        if let Some(cached) = self.stream_cache.lock().get(video_id)
+            && cached.expires_at > Instant::now()
+        {
+            return Ok(cached.url.clone());
+        }
+        let watch = format!("https://www.youtube.com/watch?v={video_id}");
+        let stdout = self.run(&["--no-warnings", "--no-playlist", "-f", "best[ext=mp4]/best", "-g", &watch]).await?;
+        let url = stdout.trim().lines().next().unwrap_or("").trim().to_string();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            bail!("No playable stream was found.");
+        }
+        let now = Instant::now();
+        let mut cache = self.stream_cache.lock();
+        cache.retain(|_, entry| entry.expires_at > now);
+        cache.insert(video_id.to_string(), CachedStream { url: url.clone(), expires_at: now + STREAM_CACHE_TTL });
+        Ok(url)
+    }
+
+    /// Start `yt-dlp | ffmpeg` and return the fragmented-MP4 output as a
+    /// streaming body. Both processes are killed when the client goes away.
+    pub fn download(&self, video_id: &str) -> Result<Body> {
+        if !is_video_id(video_id) {
+            bail!("Invalid video.");
+        }
+        let watch = format!("https://www.youtube.com/watch?v={video_id}");
+        let mut source = Command::new(&self.bin)
+            .args(["--no-warnings", "--no-playlist", "-f", "best[ext=mp4][vcodec^=avc1][acodec!=none]", "-o", "-", &watch])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| anyhow!("Unable to run yt-dlp: {error}"))?;
+        let source_stdout: Stdio = source
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("Unable to read yt-dlp output."))?
+            .try_into()
+            .map_err(|error| anyhow!("Unable to connect yt-dlp to ffmpeg: {error}"))?;
+        let mut remux = Command::new(&self.ffmpeg_bin)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                "pipe:0",
+                "-c",
+                "copy",
+                "-movflags",
+                "frag_keyframe+empty_moov+default_base_moof",
+                "-f",
+                "mp4",
+                "pipe:1",
+            ])
+            .stdin(source_stdout)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| anyhow!("Unable to run ffmpeg: {error}"))?;
+        let mut output = remux.stdout.take().ok_or_else(|| anyhow!("Unable to read ffmpeg output."))?;
+        if let Some(stderr) = source.stderr.take() {
+            tokio::spawn(log_lines("Video download", stderr));
+        }
+        if let Some(stderr) = remux.stderr.take() {
+            tokio::spawn(log_lines("Video remux", stderr));
+        }
+
+        let (sender, receiver) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+        tokio::spawn(async move {
+            // Dropping `source` / `remux` (on any exit from this task) kills them.
+            let mut buffer = vec![0u8; 64 * 1024];
+            loop {
+                let read = tokio::select! {
+                    read = output.read(&mut buffer) => read,
+                    _ = sender.closed() => return,
+                };
+                match read {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if sender.send(Ok(Bytes::copy_from_slice(&buffer[..count]))).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = sender.send(Err(error)).await;
+                        return;
+                    }
+                }
+            }
+            let source_ok = source.wait().await.map(|status| status.success()).unwrap_or(false);
+            let remux_ok = remux.wait().await.map(|status| status.success()).unwrap_or(false);
+            if !source_ok {
+                let _ = sender.send(Err(std::io::Error::other("Video download failed."))).await;
+            } else if !remux_ok {
+                let _ = sender.send(Err(std::io::Error::other("Video conversion failed."))).await;
+            }
+        });
+        let stream = futures::stream::unfold(receiver, |mut receiver| async move {
+            receiver.recv().await.map(|item| (item, receiver))
+        });
+        Ok(Body::from_stream(stream))
+    }
+}
+
+async fn log_lines(label: &'static str, stderr: tokio::process::ChildStderr) {
+    let mut lines = BufReader::new(stderr).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let line = line.trim();
+        if !line.is_empty() {
+            tracing::warn!("{label}: {line}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_yt_dlp_flat_playlist_entries() {
+        let payload = json!({
+            "entries": [
+                {
+                    "id": "dQw4w9WgXcQ", "title": "Never Gonna Give You Up", "channel": "Rick Astley",
+                    "channel_id": "UCuAXFkgsw1L7xaCfnd5JJOw", "duration": 212.0, "view_count": 1500000000u64,
+                    "thumbnails": [{ "url": "https://i.ytimg.com/small.jpg" }, { "url": "https://i.ytimg.com/large.jpg" }],
+                    "upload_date": "20091025"
+                },
+                { "id": "abcdefghijk", "uploader": "Someone", "uploader_id": "@someone", "duration": null },
+                { "id": "UCchannelresult000000", "title": "A channel result" },
+                { "url": "https://www.youtube.com/watch?v=ZZZZZZZZZZZ", "title": 42 },
+                "garbage"
+            ]
+        });
+        let items = normalize_entries(&payload);
+        assert_eq!(items.len(), 3);
+        assert_eq!(
+            items[0],
+            json!({
+                "id": "dQw4w9WgXcQ", "source": "youtube", "title": "Never Gonna Give You Up",
+                "channelName": "Rick Astley", "channelId": "UCuAXFkgsw1L7xaCfnd5JJOw",
+                "thumbnail": "https://i.ytimg.com/large.jpg", "duration": 212, "viewCount": 1500000000u64,
+                "publishedText": "20091025"
+            })
+        );
+        assert_eq!(
+            items[1],
+            json!({
+                "id": "abcdefghijk", "source": "youtube", "title": "Untitled video", "channelName": "Someone",
+                "channelId": "@someone", "thumbnail": "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg",
+                "duration": 0, "viewCount": 0, "publishedText": ""
+            })
+        );
+        assert_eq!(items[2]["id"], json!("ZZZZZZZZZZZ"));
+        assert_eq!(items[2]["title"], json!("42"));
+        // Key order is part of the on-disk queue format.
+        let keys: Vec<&String> = items[0].as_object().unwrap().keys().collect();
+        assert_eq!(keys[..3], ["id", "source", "title"]);
+    }
+
+    #[test]
+    fn normalizing_is_idempotent_for_queue_items() {
+        let first = normalize_video(&json!({
+            "id": "dQw4w9WgXcQ", "title": "T", "channelName": "Chan", "viewCount": 9,
+            "channelId": "UC1", "thumbnail": "t.jpg", "duration": "61.5", "queueId": "q"
+        }))
+        .unwrap();
+        // Already-normalized videos (what the UI posts back) keep their fields.
+        assert_eq!(first["channelName"], json!("Chan"));
+        assert_eq!(first["viewCount"], json!(9));
+        assert_eq!(first["channelId"], json!("UC1"));
+        assert_eq!(first["duration"], json!(61.5));
+        assert!(first.get("queueId").is_none());
+        assert_eq!(normalize_video(&first).unwrap(), first);
+    }
+
+    #[test]
+    fn rejects_invalid_ids() {
+        assert!(normalize_video(&json!({ "id": "short" })).is_none());
+        assert!(normalize_video(&json!({ "id": "has space!!" })).is_none());
+        assert!(normalize_video(&json!({ "id": "../../../etc" })).is_none());
+        assert!(normalize_video(&json!(null)).is_none());
+        assert!(normalize_video(&json!({ "id": null, "videoId": "abcdefghijk" })).is_some());
+    }
+
+    #[test]
+    fn connector_items_use_url_and_uploader() {
+        let item = json!({
+            "url": "/watch?v=dQw4w9WgXcQ", "title": "Title", "uploaderName": "Uploader",
+            "uploaderUrl": "/channel/UC123", "thumbnail": "https://img/x.jpg", "duration": 100,
+            "views": 5, "uploadedDate": "2 days ago"
+        });
+        assert_eq!(
+            normalize_connector_video(&item).unwrap(),
+            json!({
+                "id": "dQw4w9WgXcQ", "source": "youtube", "title": "Title", "channelName": "Uploader",
+                "channelId": "UC123", "thumbnail": "https://img/x.jpg", "duration": 100, "viewCount": 5,
+                "publishedText": "2 days ago"
+            })
+        );
+        assert!(normalize_connector_video(&json!({ "url": "/playlist?list=PL1", "title": "x" })).is_none());
+        assert_eq!(normalize_connector_items(Some(&json!([item, { "url": "/shorts/x" }]))).len(), 1);
+    }
+
+    #[test]
+    fn channel_payload_and_urls() {
+        let channel = channel_from_payload(
+            "UC123",
+            &json!({ "uploader": "Name", "description": "About", "entries": [{ "id": "abcdefghijk" }] }),
+        );
+        assert_eq!(channel["title"], json!("Name"));
+        assert_eq!(channel["items"].as_array().unwrap().len(), 1);
+        assert_eq!(channel_from_payload("x", &json!({}))["title"], json!("Channel"));
+        assert_eq!(channel_url("UCabc").unwrap(), "https://www.youtube.com/channel/UCabc/videos");
+        assert_eq!(channel_url("handle").unwrap(), "https://www.youtube.com/@handle/videos");
+        assert!(channel_url("a/../b").is_err());
+        assert!(channel_url("--exec").is_ok_and(|url| url.starts_with("https://")));
+        assert!(channel_url("ab").is_err());
+    }
+
+    #[test]
+    fn query_and_filename_cleaning() {
+        assert_eq!(clean_query("  cats  "), "cats");
+        assert_eq!(clean_query(&"x".repeat(500)).len(), 160);
+        assert_eq!(download_filenames(None), ("video".into(), "video".into()));
+        assert_eq!(download_filenames(Some("a/b:c\r\n\"d\"")), ("a b c d".into(), "a b c d".into()));
+        let (ascii, utf8) = download_filenames(Some("Café – Über"));
+        assert_eq!(utf8, "Café – Über");
+        assert_eq!(ascii, "Cafe  Uber");
+        assert_eq!(download_filenames(Some("日本語")).0, "video");
+    }
+
+    #[tokio::test]
+    async fn missing_binary_and_invalid_ids_fail_cleanly() {
+        let yt = YtDlp::new("/nonexistent/yt-dlp".into(), "/nonexistent/ffmpeg".into(), Duration::from_secs(1));
+        assert!(yt.search("cats", 5).await.unwrap_err().to_string().starts_with("Unable to run yt-dlp"));
+        assert!(yt.search("   ", 5).await.unwrap().is_empty());
+        assert_eq!(yt.channel("bad id").await.unwrap_err().to_string(), "Invalid channel id.");
+        assert!(yt.resolve_stream("nope").await.is_err());
+        assert!(yt.download("nope").is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runs_a_stub_binary_and_caches_streams() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("gateway-ytdlp-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("yt-dlp");
+        let counter = dir.join("count");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho run >> '{}'\ncase \"$*\" in\n  *ytsearch*) echo '{{\"entries\":[{{\"id\":\"abcdefghijk\",\"title\":\"Hit\"}}]}}' ;;\n  *fail*) echo 'ERROR: boom' >&2; exit 1 ;;\n  *) echo 'https://cdn.example/video.mp4'; echo 'https://cdn.example/audio' ;;\nesac\n",
+                counter.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let yt = YtDlp::new(script.to_string_lossy().into_owned(), "ffmpeg".into(), Duration::from_secs(10));
+
+        let items = yt.search("anything", 3).await.unwrap();
+        assert_eq!(items[0]["title"], json!("Hit"));
+        assert_eq!(yt.resolve_stream("abcdefghijk").await.unwrap(), "https://cdn.example/video.mp4");
+        assert_eq!(yt.resolve_stream("abcdefghijk").await.unwrap(), "https://cdn.example/video.mp4");
+        let runs = std::fs::read_to_string(&counter).unwrap().lines().count();
+        assert_eq!(runs, 2, "second resolve must come from the cache");
+        assert_eq!(yt.channel("failchannel").await.unwrap_err().to_string(), "yt-dlp failed: ERROR: boom");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

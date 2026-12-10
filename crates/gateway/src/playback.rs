@@ -1,0 +1,373 @@
+//! The playback engine: shared runtime state, playing videos on the
+//! player, the one-second poller (queue auto-advance, SponsorBlock
+//! skipping, watch-history reporting) and remote-control commands.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Result, anyhow, bail};
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use tokio::sync::{Notify, mpsc};
+
+use crate::GatewayConfig;
+use crate::browser::BrowserAuth;
+use crate::config::Settings;
+use crate::connector::Connector;
+use crate::events::Events;
+use crate::jsutil::{js_number, js_number_or_zero};
+use crate::kodi::KodiPlayer;
+use crate::player::{InputAction, LibraryNowPlaying, Player, image_url};
+use crate::sponsorblock::{SponsorBlock, next_skip};
+use crate::state::{self, AppState};
+use crate::tracking::{Tracking, WatchEvent, watch_payload};
+use crate::youtube::{YtDlp, normalize_video};
+
+pub(crate) struct Runtime {
+    pub app: AppState,
+    tracking: Tracking,
+    skipped_segments: HashSet<usize>,
+    had_active_player: bool,
+}
+
+pub(crate) struct Core {
+    pub config: GatewayConfig,
+    pub settings: Settings,
+    pub http: reqwest::Client,
+    pub runtime: Mutex<Runtime>,
+    pub events: Events,
+    pub player: Arc<dyn Player>,
+    /// The concrete Kodi player, for the Kodi-specific settings routes.
+    pub kodi: Arc<KodiPlayer>,
+    pub connector: Connector,
+    pub ytdlp: YtDlp,
+    pub sponsorblock: SponsorBlock,
+    pub browser: BrowserAuth,
+    pub poll_now: Arc<Notify>,
+    advancing_queue: AtomicBool,
+    watch_events: mpsc::UnboundedSender<Value>,
+    persist_lock: tokio::sync::Mutex<()>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_millis() as u64).unwrap_or(0)
+}
+
+/// `nowPlaying` for a library item the player is playing on its own.
+pub(crate) fn library_now_playing_value(source: &str, item: &LibraryNowPlaying) -> Value {
+    let id_text = match &item.id {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    json!({
+        "id": item.id,
+        "identity": format!("{}:{}", item.media_type, id_text),
+        "source": source,
+        "mediaType": item.media_type,
+        "title": item.title,
+        "channelName": item.subtitle,
+        "thumbnail": image_url(&item.thumbnail),
+        "poster": image_url(&item.poster),
+        "libraryId": item.id,
+    })
+}
+
+impl Core {
+    pub fn new(
+        config: GatewayConfig,
+        settings: Settings,
+        app: AppState,
+        http: reqwest::Client,
+        kodi: Arc<KodiPlayer>,
+        player: Arc<dyn Player>,
+    ) -> Arc<Self> {
+        let connector = Connector::new(http.clone(), &config.yt_sync_base_url);
+        let (watch_events, mut watch_receiver) = mpsc::unbounded_channel::<Value>();
+        // Watch events are delivered one at a time, in order.
+        let watch_connector = connector.clone();
+        tokio::spawn(async move {
+            while let Some(payload) = watch_receiver.recv().await {
+                if let Err(error) = watch_connector.post("/api/ytsync/watch", &payload).await {
+                    let kind = payload["eventType"].as_str().unwrap_or("watch");
+                    tracing::warn!("Unable to send YouTube {kind} event: {error}");
+                }
+            }
+        });
+        Arc::new(Self {
+            ytdlp: YtDlp::new(settings.yt_dlp_bin.clone(), settings.ffmpeg_bin.clone(), settings.resolve_timeout),
+            sponsorblock: SponsorBlock::new(http.clone(), settings.sponsorblock_api_url.clone()),
+            browser: BrowserAuth::new(
+                http.clone(),
+                settings.browser_debug_port,
+                settings.browser_profile_dir.clone(),
+                settings.browser_executable.clone(),
+            ),
+            runtime: Mutex::new(Runtime {
+                app,
+                tracking: Tracking::default(),
+                skipped_segments: HashSet::new(),
+                had_active_player: false,
+            }),
+            events: Events::new(),
+            poll_now: Arc::new(Notify::new()),
+            advancing_queue: AtomicBool::new(false),
+            persist_lock: tokio::sync::Mutex::new(()),
+            connector,
+            watch_events,
+            config,
+            settings,
+            http,
+            kodi,
+            player,
+        })
+    }
+
+    /// Run the poller until the core is dropped: once per interval, and
+    /// immediately whenever `poll_now` is notified.
+    pub fn start_polling(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let notify = self.poll_now.clone();
+        let period = self.settings.poll_interval;
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(period);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = interval.tick() => {}
+                    _ = notify.notified() => {}
+                }
+                let Some(core) = weak.upgrade() else { break };
+                // Polls may overlap (a slow player must not stall the UI
+                // clock); all shared state is updated under short locks.
+                tokio::spawn(async move { core.poll().await });
+            }
+        });
+    }
+
+    pub fn snapshot(&self) -> Value {
+        self.runtime.lock().app.snapshot()
+    }
+
+    pub fn broadcast_state(&self) {
+        let snapshot = self.snapshot();
+        self.events.broadcast("state", &snapshot);
+    }
+
+    fn broadcast_playback(&self) {
+        let playback = self.runtime.lock().app.playback_value();
+        self.events.broadcast("playback", &playback);
+    }
+
+    pub async fn persist(&self) -> Result<()> {
+        let _order = self.persist_lock.lock().await;
+        let serialized = state::serialize(&self.runtime.lock().app);
+        state::save(&self.config.data_dir, serialized).await
+    }
+
+    fn queue_watch_events(&self, runtime: &Runtime, events: &[WatchEvent]) {
+        let Some(now_playing) = runtime.app.now_playing.as_ref() else { return };
+        let Some(video_id) = now_playing["id"].as_str() else { return };
+        let fallback_duration = js_number_or_zero(now_playing.get("duration"));
+        for event in events {
+            if let Some(payload) = watch_payload(*event, video_id, &runtime.app.playback, fallback_duration) {
+                let _ = self.watch_events.send(payload);
+            }
+        }
+    }
+
+    fn sync_tracking(&self, runtime: &mut Runtime, player_active: bool) {
+        let Some(now_playing) = runtime.app.now_playing.as_ref() else { return };
+        if now_playing["source"] != "youtube" {
+            return;
+        }
+        let Some(video_id) = now_playing["id"].as_str().filter(|id| !id.is_empty()).map(str::to_string) else {
+            return;
+        };
+        let playback = &runtime.app.playback;
+        let duration =
+            if playback.duration != 0.0 { playback.duration } else { js_number_or_zero(now_playing.get("duration")) };
+        let (current_time, paused) = (playback.current_time, playback.paused);
+        let events = runtime.tracking.sync(now_ms(), &video_id, current_time, duration, paused, player_active);
+        self.queue_watch_events(runtime, &events);
+    }
+
+    /// Resolve a YouTube video and start it on the player.
+    pub async fn play_video(&self, video: Value) -> Result<Value> {
+        let normalized = normalize_video(&video).ok_or_else(|| anyhow!("A valid YouTube video is required."))?;
+        let video_id = normalized["id"].as_str().unwrap_or_default().to_string();
+        {
+            let mut runtime = self.runtime.lock();
+            crate::queue::take_for_playback(&mut runtime.app.queue, &video);
+            let playback = &mut runtime.app.playback;
+            playback.buffering = true;
+            playback.paused = false;
+            playback.current_time = 0.0;
+            playback.duration = js_number_or_zero(normalized.get("duration"));
+            runtime.app.now_playing = Some(normalized);
+            runtime.app.sponsor_segments.clear();
+            runtime.skipped_segments.clear();
+            runtime.tracking = Tracking::for_video(&video_id);
+        }
+        self.broadcast_state();
+
+        let started = async {
+            let (stream_url, segments) =
+                tokio::join!(self.ytdlp.resolve_stream(&video_id), self.sponsorblock.fetch(&video_id));
+            let stream_url = stream_url?;
+            let segments = segments.unwrap_or_else(|error| {
+                tracing::warn!("Unable to fetch SponsorBlock segments: {error}");
+                Vec::new()
+            });
+            self.runtime.lock().app.sponsor_segments = segments;
+            self.player.play_url(&stream_url).await?;
+            self.runtime.lock().app.playback.buffering = false;
+            self.persist().await
+        }
+        .await;
+
+        match started {
+            Ok(()) => {
+                self.poll_now.notify_one();
+                self.broadcast_state();
+                Ok(self.snapshot())
+            }
+            Err(error) => {
+                {
+                    let mut runtime = self.runtime.lock();
+                    let playback = &mut runtime.app.playback;
+                    playback.buffering = false;
+                    playback.paused = true;
+                    playback.error = Some(Some(error.to_string()));
+                }
+                self.broadcast_state();
+                Err(error)
+            }
+        }
+    }
+
+    /// One observation of the player. Errors land in `playback.error`.
+    pub async fn poll(&self) {
+        if let Err(error) = self.poll_inner().await {
+            self.runtime.lock().app.playback.error = Some(Some(error.to_string()));
+        }
+        self.broadcast_playback();
+    }
+
+    async fn poll_inner(&self) -> Result<()> {
+        let status = self.player.playback_state().await?;
+        let Some(active) = status.active else {
+            let next = {
+                let mut runtime = self.runtime.lock();
+                let playback = &mut runtime.app.playback;
+                playback.paused = true;
+                playback.buffering = false;
+                if let Some(volume) = status.volume {
+                    playback.volume = volume;
+                }
+                let wants_next = runtime.had_active_player && !runtime.app.queue.is_empty();
+                (wants_next
+                    && self.advancing_queue.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok())
+                .then(|| runtime.app.queue[0].clone())
+            };
+            if let Some(next) = next {
+                // The player went idle after playing something: advance.
+                // On failure `had_active_player` stays set, so the next
+                // poll tries the following queue item.
+                let result = self.play_video(next).await;
+                if result.is_ok() {
+                    // Cleared before releasing the guard so an overlapping
+                    // poll cannot advance a second time.
+                    self.runtime.lock().had_active_player = false;
+                }
+                self.advancing_queue.store(false, Ordering::SeqCst);
+                result?;
+            }
+            let state_changed = {
+                let mut runtime = self.runtime.lock();
+                runtime.had_active_player = false;
+                self.sync_tracking(&mut runtime, false);
+                let library_item_ended = runtime
+                    .app
+                    .now_playing
+                    .as_ref()
+                    .is_some_and(|now_playing| now_playing["source"] == self.player.name());
+                if library_item_ended {
+                    runtime.app.now_playing = None;
+                    runtime.app.sponsor_segments.clear();
+                }
+                library_item_ended
+            };
+            if state_changed {
+                self.broadcast_state();
+            }
+            return Ok(());
+        };
+
+        let (media_changed, skip_to) = {
+            let mut runtime = self.runtime.lock();
+            runtime.had_active_player = true;
+            let mut media_changed = false;
+            if let Some(item) = &active.library_item {
+                let now_playing = library_now_playing_value(self.player.name(), item);
+                let previous_identity = runtime.app.now_playing.as_ref().and_then(|current| current.get("identity"));
+                media_changed = previous_identity != now_playing.get("identity");
+                runtime.app.now_playing = Some(now_playing);
+                if media_changed {
+                    runtime.app.sponsor_segments.clear();
+                    runtime.skipped_segments.clear();
+                }
+            }
+            let runtime = &mut *runtime;
+            let skip_to = next_skip(&runtime.app.sponsor_segments, &mut runtime.skipped_segments, active.position);
+            (media_changed, skip_to)
+        };
+        let mut current_time = active.position;
+        if let Some(end) = skip_to {
+            self.player.seek(end).await?;
+            current_time = end;
+        }
+        {
+            let mut runtime = self.runtime.lock();
+            let playback = &mut runtime.app.playback;
+            playback.paused = active.paused;
+            playback.buffering = false;
+            playback.current_time = current_time;
+            if active.duration != 0.0 {
+                playback.duration = active.duration;
+            }
+            if let Some(volume) = status.volume {
+                playback.volume = volume;
+            }
+            playback.error = Some(None);
+            self.sync_tracking(&mut runtime, true);
+        }
+        if media_changed {
+            self.broadcast_state();
+        }
+        Ok(())
+    }
+
+    /// `/api/playback/control`
+    pub async fn control(&self, body: &Value) -> Result<()> {
+        let seconds = || body.get("seconds").map(js_number).unwrap_or(f64::NAN);
+        let or_zero = |value: f64| if value.is_finite() { value } else { 0.0 };
+        match body["action"].as_str().unwrap_or("") {
+            "playpause" => self.player.play_pause().await?,
+            "seek" => self.player.seek(or_zero(seconds())).await?,
+            "seekBy" => {
+                let current = self.runtime.lock().app.playback.current_time;
+                self.player.seek(or_zero(current) + or_zero(seconds())).await?;
+            }
+            "volume" => self.player.set_volume(or_zero(body.get("volume").map(js_number).unwrap_or(0.0))).await?,
+            action @ ("up" | "down" | "left" | "right" | "select" | "back" | "home") => {
+                let input = InputAction::parse(action).ok_or_else(|| anyhow!("Unknown playback command."))?;
+                self.player.input(input).await?;
+            }
+            _ => bail!("Unknown playback command."),
+        }
+        self.poll().await;
+        Ok(())
+    }
+}

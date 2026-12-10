@@ -1,1 +1,132 @@
+//! The KodiYT-Remote gateway: the `/api/*` surface the web UI talks to.
+//!
+//! It controls a [`Player`] (Kodi over JSON-RPC), browses YouTube through
+//! `yt-dlp` and the YouTube session connector, keeps the shared playback
+//! queue, and pushes live state over the `/api/events` WebSocket.
 
+mod browser;
+mod config;
+mod connector;
+mod discovery;
+mod error;
+mod events;
+mod jsutil;
+mod kodi;
+mod playback;
+mod player;
+mod queue;
+mod routes;
+mod silent;
+mod sponsorblock;
+mod state;
+#[cfg(test)]
+mod testutil;
+mod tracking;
+mod youtube;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+pub use kodi::KodiPlayer;
+pub use player::{
+    ActivePlayback, Availability, IMAGE_ROUTE, InputAction, LibraryKind, LibraryNowPlaying, PlaybackState, Player,
+    PlayerImage, SkipDirection,
+};
+pub use state::KodiConfig;
+
+use config::Settings;
+use playback::Core;
+
+#[derive(Debug, Clone)]
+pub struct GatewayConfig {
+    /// Where `state.json` lives.
+    pub data_dir: PathBuf,
+    /// YouTube session connector base URL.
+    pub yt_sync_base_url: String,
+    /// This server's own base URL, e.g. "http://127.0.0.1:8095".
+    pub public_base_url: String,
+}
+
+impl GatewayConfig {
+    /// Build a config for a server listening on `port`. `YT_SYNC_BASE_URL`
+    /// overrides the connector location (default `http://127.0.0.1:8091`).
+    /// The remaining optional environment variables (`YT_DLP_BIN`,
+    /// `FFMPEG_BIN`, `YT_DLP_TIMEOUT_MS`, `KODI_REQUEST_TIMEOUT_MS`,
+    /// `SPONSORBLOCK_API_URL`, `KODIYT_MEDIA_BASE_URL`,
+    /// `YOUTUBE_BROWSER_DEBUG_PORT`, `YOUTUBE_BROWSER_PROFILE_DIR`,
+    /// `YOUTUBE_BROWSER_EXECUTABLE`) are read by [`Gateway::new`].
+    pub fn from_env(data_dir: PathBuf, port: u16) -> Self {
+        let connector = std::env::var("YT_SYNC_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:8091".into());
+        Self {
+            data_dir,
+            yt_sync_base_url: config::trim_base(&connector),
+            public_base_url: format!("http://127.0.0.1:{port}"),
+        }
+    }
+}
+
+/// Cheap to clone; all clones share one state.
+#[derive(Clone)]
+pub struct Gateway {
+    core: Arc<Core>,
+}
+
+impl Gateway {
+    /// Load (and re-save) the state file and start the background poller.
+    pub async fn new(config: GatewayConfig) -> anyhow::Result<Self> {
+        let settings = Settings::from_env(&config);
+        Self::with_settings(config, settings).await
+    }
+
+    pub(crate) async fn with_settings(config: GatewayConfig, settings: Settings) -> anyhow::Result<Self> {
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("KodiYT-Remote/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        let app = state::load(&config.data_dir).await;
+        let kodi = Arc::new(KodiPlayer::new(http.clone(), app.kodi.clone(), settings.kodi_timeout));
+        let player: Arc<dyn Player> = kodi.clone();
+        let core = Core::new(config, settings, app, http, kodi, player);
+        core.persist().await?;
+        core.start_polling();
+        Ok(Self { core })
+    }
+
+    /// All `/api/*` routes, including the `/api/events` WebSocket and a
+    /// JSON 404 for unknown `/api/...` paths. Routes the host mounts with
+    /// a more specific prefix (e.g. `/api/media/...`) take precedence.
+    pub fn router(&self) -> axum::Router {
+        routes::router(self.core.clone())
+    }
+
+    /// The active player, for other crates (e.g. library scan after import).
+    pub fn player(&self) -> Arc<dyn Player> {
+        self.core.player.clone()
+    }
+
+    /// Per-installation secret from the state file. The Node server handed
+    /// this to the session connector as its default encryption key.
+    pub fn installation_secret(&self) -> String {
+        self.core.runtime.lock().app.installation_secret.clone()
+    }
+
+    /// Annotate a media-catalog JSON payload with `inLibrary` flags (the
+    /// Node media proxy did this for catalog responses). Best-effort: on
+    /// failure the payload is returned unchanged.
+    pub async fn enrich_catalog_availability(&self, mut payload: Value) -> Value {
+        let original = payload.clone();
+        match self.core.player.enrich_catalog(&mut payload).await {
+            Ok(()) => payload,
+            Err(_) => original,
+        }
+    }
+
+    /// Stop helper processes started by the gateway (the sign-in browser).
+    pub fn shutdown(&self) {
+        self.core.browser.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests;
