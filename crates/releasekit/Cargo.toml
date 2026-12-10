@@ -3,5 +3,23 @@ name = "releasekit"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
+description = "Release-name parsing, quality scoring and indexer clients. All network access goes through vpnnet."
 
 [dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+http = "1"
+percent-encoding = "2"
+quick-xml = "0.38"
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time = { version = "0.3", features = ["formatting", "parsing", "serde"] }
+url.workspace = true
+vpnnet = { path = "../vpnnet" }
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+tokio.workspace = true
+vpnnet = { path = "../vpnnet", features = ["loopback-test"] }
