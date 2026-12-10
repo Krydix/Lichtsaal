@@ -138,6 +138,15 @@ pub trait Player: Send + Sync {
 
     /// Play a direct media URL or file path.
     async fn play_url(&self, url: &str) -> Result<()>;
+    /// True when [`Player::play_stream`] can take the sound as a second URL.
+    fn separate_audio(&self) -> bool {
+        false
+    }
+    /// Play a network stream whose sound may be a separate URL.
+    async fn play_stream(&self, url: &str, audio_url: Option<&str>) -> Result<()> {
+        let _ = audio_url;
+        self.play_url(url).await
+    }
     /// Play a library item (`Movies` or `Episodes`).
     async fn play_library_item(&self, kind: LibraryKind, id: i64, resume: bool) -> Result<()>;
 

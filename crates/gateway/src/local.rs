@@ -66,6 +66,12 @@ const START_GRACE: Duration = Duration::from_secs(20);
 pub trait VideoOutput: Send + Sync {
     /// `source` is an absolute file path or an http(s) URL.
     fn play(&self, source: &str, title: Option<&str>, start_seconds: f64) -> anyhow::Result<()>;
+    /// Play a network stream whose sound is a second URL. Outputs that cannot
+    /// combine two streams play the picture alone.
+    fn play_with_audio(&self, source: &str, audio_url: &str) -> anyhow::Result<()> {
+        let _ = audio_url;
+        self.play(source, None, 0.0)
+    }
     fn stop(&self) -> anyhow::Result<()>;
     fn set_paused(&self, paused: bool) -> anyhow::Result<()>;
     fn seek_to(&self, seconds: f64) -> anyhow::Result<()>;
@@ -1335,10 +1341,21 @@ impl Player for LocalPlayer {
     }
 
     async fn play_url(&self, url: &str) -> Result<()> {
+        self.play_stream(url, None).await
+    }
+
+    fn separate_audio(&self) -> bool {
+        true
+    }
+
+    async fn play_stream(&self, url: &str, audio_url: Option<&str>) -> Result<()> {
         let inner = &self.inner;
         let output = inner.output()?;
         let changed = inner.finish_current(&output.state(), false);
-        let played = output.play(url, None, 0.0);
+        let played = match audio_url {
+            Some(audio) => output.play_with_audio(url, audio),
+            None => output.play(url, None, 0.0),
+        };
         if changed {
             inner.save_watch().await;
         }
@@ -1750,6 +1767,14 @@ impl Player for SwitchPlayer {
 
     async fn play_url(&self, url: &str) -> Result<()> {
         self.active().play_url(url).await
+    }
+
+    fn separate_audio(&self) -> bool {
+        self.active().separate_audio()
+    }
+
+    async fn play_stream(&self, url: &str, audio_url: Option<&str>) -> Result<()> {
+        self.active().play_stream(url, audio_url).await
     }
 
     async fn play_library_item(&self, kind: LibraryKind, id: i64, resume: bool) -> Result<()> {

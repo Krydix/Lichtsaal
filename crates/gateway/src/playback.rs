@@ -266,14 +266,17 @@ impl Core {
 
         let started = async {
             let (stream_url, segments) =
-                tokio::join!(self.ytdlp.resolve_stream(&video_id), self.sponsorblock.fetch(&video_id));
-            let stream_url = stream_url?;
+                tokio::join!(
+                self.ytdlp.resolve_streams(&video_id, self.player.separate_audio()),
+                self.sponsorblock.fetch(&video_id)
+            );
+            let (stream_url, audio_url) = stream_url?;
             let segments = segments.unwrap_or_else(|error| {
                 tracing::warn!("Unable to fetch SponsorBlock segments: {error}");
                 Vec::new()
             });
             self.runtime.lock().app.sponsor_segments = segments;
-            self.player.play_url(&stream_url).await?;
+            self.player.play_stream(&stream_url, audio_url.as_deref()).await?;
             self.runtime.lock().app.playback.buffering = false;
             self.persist().await
         }

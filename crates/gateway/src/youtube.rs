@@ -153,6 +153,7 @@ pub fn download_filenames(requested_title: Option<&str>) -> (String, String) {
 
 struct CachedStream {
     url: String,
+    audio: Option<String>,
     expires_at: Instant,
 }
 
@@ -239,27 +240,37 @@ impl YtDlp {
         Ok(channel_from_payload(channel_id, &payload))
     }
 
-    /// Resolve a direct, Kodi-playable stream URL (cached for 15 minutes).
+    /// Resolve a direct, single-file stream URL (cached for 15 minutes).
+    #[cfg(test)]
     pub async fn resolve_stream(&self, video_id: &str) -> Result<String> {
+        Ok(self.resolve_streams(video_id, false).await?.0)
+    }
+
+    /// Resolve direct stream URLs (cached for 15 minutes). With `separate_audio`
+    /// the picture and the sound may come as two URLs, which is the only way
+    /// YouTube serves most videos above 360p; without it a single muxed file
+    /// is required.
+    pub async fn resolve_streams(&self, video_id: &str, separate_audio: bool) -> Result<(String, Option<String>)> {
         if !is_video_id(video_id) {
             bail!("A valid YouTube video is required.");
         }
-        if let Some(cached) = self.stream_cache.lock().get(video_id)
+        let key = format!("{video_id}:{separate_audio}");
+        if let Some(cached) = self.stream_cache.lock().get(&key)
             && cached.expires_at > Instant::now()
         {
-            return Ok(cached.url.clone());
+            return Ok((cached.url.clone(), cached.audio.clone()));
         }
         let watch = format!("https://www.youtube.com/watch?v={video_id}");
-        let stdout = self.run(&["--no-warnings", "--no-playlist", "-f", "best[ext=mp4]/best", "-g", &watch]).await?;
-        let url = stdout.trim().lines().next().unwrap_or("").trim().to_string();
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            bail!("No playable stream was found.");
-        }
+        let format = if separate_audio { "bv*[height<=1080]+ba/b[height<=1080]/b" } else { "best[ext=mp4]/best" };
+        let stdout = self.run(&["--no-warnings", "--no-playlist", "-f", format, "-g", &watch]).await?;
+        let mut urls = stdout.lines().map(str::trim).filter(|line| line.starts_with("http://") || line.starts_with("https://"));
+        let Some(url) = urls.next().map(str::to_string) else { bail!("No playable stream was found.") };
+        let audio = if separate_audio { urls.next().map(str::to_string) } else { None };
         let now = Instant::now();
         let mut cache = self.stream_cache.lock();
         cache.retain(|_, entry| entry.expires_at > now);
-        cache.insert(video_id.to_string(), CachedStream { url: url.clone(), expires_at: now + STREAM_CACHE_TTL });
-        Ok(url)
+        cache.insert(key, CachedStream { url: url.clone(), audio: audio.clone(), expires_at: now + STREAM_CACHE_TTL });
+        Ok((url, audio))
     }
 
     /// Start `yt-dlp | ffmpeg` and return the fragmented-MP4 output as a
