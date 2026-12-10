@@ -1,0 +1,33 @@
+{
+  "session": {
+    "label": "Local browser session",
+    "updatedAt": 1765324800000,
+    "cookieHeader": {
+      "mode": "aes-256-gcm",
+      "iv": "gbEWin7oCUhSIJnN",
+      "tag": "pITIJ3ZmDK4BDCphDWXhNg==",
+      "value": "JCmL3etWVhG3nF3AL/F/RFb2vxySy5Ue7kUXlGJVFZa+N5BxZ4+wlKD7aNXDHms5mcfepfShRNEAquI4kDqm5bQZ88msPEI0LjlZXlICL41Q7f+EV+D2Cn4="
+    },
+    "cookieNames": [
+      "SID",
+      "SAPISID",
+      "PREF",
+      "note"
+    ]
+  },
+  "watchEvents": [
+    {
+      "eventType": "start",
+      "videoId": "dQw4w9WgXcQ",
+      "currentTime": 0,
+      "duration": 212,
+      "watchedSeconds": 0,
+      "playbackRate": 1,
+      "paused": false,
+      "buffering": false,
+      "occurredAt": 1765324800001,
+      "deliveredCount": 3,
+      "deliveredAt": 1765324800002
+    }
+  ]
+}

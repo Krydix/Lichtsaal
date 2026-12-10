@@ -1,0 +1,137 @@
+//! Configuration: the public [`YtSessionConfig`] plus the optional tuning
+//! knobs the Node connector read from the environment.
+
+use std::path::PathBuf;
+
+/// How the session service is embedded.
+#[derive(Debug, Clone)]
+pub struct YtSessionConfig {
+    /// Default location for the session file and the generated secret.
+    pub data_dir: PathBuf,
+    /// Value of `Access-Control-Allow-Origin` (`YT_SYNC_ALLOWED_ORIGIN`); `None` means `*`.
+    pub allowed_origin: Option<String>,
+}
+
+impl YtSessionConfig {
+    /// Reads `YT_SYNC_ALLOWED_ORIGIN`. Every other optional `YT_SYNC_*`, `YT_DLP_*` and
+    /// `YOUTUBE_BROWSER_*` variable is read when [`crate::YtSession::new`] runs.
+    pub fn from_env(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            allowed_origin: env_string("YT_SYNC_ALLOWED_ORIGIN"),
+        }
+    }
+}
+
+fn env_string(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn env_non_empty(name: &str) -> Option<String> {
+    env_string(name).filter(|value| !value.is_empty())
+}
+
+fn env_number(name: &str, default: u64) -> u64 {
+    match env_string(name) {
+        Some(raw) => match raw.trim().parse::<f64>() {
+            Ok(value) if value.is_finite() && value >= 0.0 => value as u64,
+            _ => {
+                tracing::warn!(
+                    variable = name,
+                    "Ignoring a non-numeric value; using the default."
+                );
+                default
+            }
+        },
+        None => default,
+    }
+}
+
+/// Everything the service needs at runtime, resolved once.
+#[derive(Clone)]
+pub(crate) struct Settings {
+    pub session_file: PathBuf,
+    pub data_dir: PathBuf,
+    pub allowed_origin: String,
+    pub encryption_key: Option<String>,
+    pub accept_language: String,
+    pub watch_event_limit: usize,
+    pub tracking_cache_ttl_ms: i64,
+    pub history_mark_retry_ms: i64,
+    pub yt_dlp_timeout_ms: u64,
+    pub yt_dlp_bin: String,
+    pub max_cookie_header_length: usize,
+    pub browser_executable: Option<String>,
+    pub browser_profile_dir: PathBuf,
+    pub browser_debug_port: u16,
+}
+
+impl Settings {
+    /// Defaults only, no environment access (used by tests).
+    pub fn defaults(config: &YtSessionConfig) -> Self {
+        Self {
+            session_file: config.data_dir.join("youtube-session.json"),
+            data_dir: config.data_dir.clone(),
+            allowed_origin: config
+                .allowed_origin
+                .clone()
+                .unwrap_or_else(|| "*".to_owned()),
+            encryption_key: None,
+            accept_language: "en-US,en;q=0.9".to_owned(),
+            watch_event_limit: 500,
+            tracking_cache_ttl_ms: 1000 * 60 * 30,
+            history_mark_retry_ms: 1000 * 60 * 5,
+            yt_dlp_timeout_ms: 30_000,
+            yt_dlp_bin: "yt-dlp".to_owned(),
+            max_cookie_header_length: 7000,
+            browser_executable: None,
+            browser_profile_dir: default_browser_profile_dir(),
+            browser_debug_port: 9222,
+        }
+    }
+
+    pub fn from_env(config: &YtSessionConfig) -> Self {
+        let defaults = Self::defaults(config);
+        Self {
+            session_file: env_string("YT_SYNC_SESSION_FILE")
+                .map(PathBuf::from)
+                .unwrap_or(defaults.session_file),
+            encryption_key: env_non_empty("YT_SYNC_ENCRYPTION_KEY"),
+            accept_language: env_string("YT_SYNC_ACCEPT_LANGUAGE")
+                .unwrap_or(defaults.accept_language),
+            watch_event_limit: env_number("YT_SYNC_WATCH_EVENT_LIMIT", 500) as usize,
+            tracking_cache_ttl_ms: env_number("YT_SYNC_TRACKING_CACHE_TTL_MS", 1000 * 60 * 30)
+                as i64,
+            history_mark_retry_ms: env_number("YT_SYNC_HISTORY_MARK_RETRY_MS", 1000 * 60 * 5)
+                as i64,
+            yt_dlp_timeout_ms: env_number("YT_DLP_TIMEOUT_MS", 30_000),
+            yt_dlp_bin: env_string("YT_DLP_BIN").unwrap_or(defaults.yt_dlp_bin),
+            max_cookie_header_length: env_number("YT_SYNC_MAX_COOKIE_HEADER_LENGTH", 7000) as usize,
+            browser_executable: env_non_empty("YOUTUBE_BROWSER_EXECUTABLE"),
+            browser_profile_dir: env_string("YOUTUBE_BROWSER_PROFILE_DIR")
+                .map(PathBuf::from)
+                .unwrap_or(defaults.browser_profile_dir),
+            browser_debug_port: u16::try_from(env_number("YOUTUBE_BROWSER_DEBUG_PORT", 9222))
+                .unwrap_or(9222),
+            ..defaults
+        }
+    }
+}
+
+fn home_dir() -> PathBuf {
+    std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn default_browser_profile_dir() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home_dir().join("Library/Application Support/KodiYT-Remote/youtube-browser-profile")
+    } else if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(home_dir)
+            .join("KodiYT-Remote")
+            .join("youtube-browser-profile")
+    } else {
+        home_dir().join(".local/share/KodiYT-Remote/youtube-browser-profile")
+    }
+}

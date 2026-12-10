@@ -3,5 +3,28 @@ name = "ytsession"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
+description = "Optional signed-in YouTube session: encrypted cookie store, guided browser sign-in and personalized page normalization."
 
 [dependencies]
+aes-gcm = "0.10"
+anyhow.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+base64 = "0.22"
+futures.workspace = true
+rand.workspace = true
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli"] }
+serde.workspace = true
+# preserve_order is load-bearing: the YouTube payload walkers pick "the first" renderer or
+# continuation token in document order, exactly like the Node implementation did.
+serde_json = { workspace = true, features = ["preserve_order"] }
+sha1 = "0.10"
+sha2 = "0.10"
+tokio.workspace = true
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "handshake"] }
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
