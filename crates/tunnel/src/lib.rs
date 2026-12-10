@@ -14,7 +14,10 @@ use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context as TaskContext, Poll},
     time::{Duration, Instant},
 };
@@ -172,6 +175,7 @@ impl Tunnel {
             stack,
             dns: config.dns.iter().map(|ip| SocketAddr::new(IpAddr::V4(*ip), 53)).collect(),
             status: status_rx.clone(),
+            closed: AtomicBool::new(false),
         });
         Ok(Self { net, status: status_rx, task })
     }
@@ -192,6 +196,8 @@ impl Tunnel {
 
 impl Drop for Tunnel {
     fn drop(&mut self) {
+        // Handles to the network may outlive the tunnel; make them refuse work.
+        self.net.closed.store(true, Ordering::SeqCst);
         self.task.abort();
     }
 }
@@ -294,6 +300,7 @@ struct TunnelNet {
     stack: StackNet,
     dns: Vec<SocketAddr>,
     status: watch::Receiver<TunnelStatus>,
+    closed: AtomicBool,
 }
 
 struct TunnelUdp(tokio_smoltcp::UdpSocket);
@@ -310,7 +317,7 @@ impl UdpConn for TunnelUdp {
 
 impl TunnelNet {
     fn require_up(&self) -> io::Result<()> {
-        if self.status.borrow().up {
+        if self.is_up() {
             Ok(())
         } else {
             Err(io::Error::new(io::ErrorKind::NotConnected, "VPN tunnel is down"))
@@ -339,7 +346,7 @@ impl Net for TunnelNet {
     }
 
     fn is_up(&self) -> bool {
-        self.status.borrow().up
+        !self.closed.load(Ordering::SeqCst) && self.status.borrow().up
     }
 }
 
@@ -435,5 +442,10 @@ mod tests {
         let error = rejected.net().tcp_connect("10.9.0.1:7000".parse().unwrap()).await.err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::NotConnected);
         assert!(rejected.net().udp_bind().await.is_err());
+
+        // Handles kept after the tunnel is gone refuse to create sockets.
+        drop(client);
+        assert!(!net.is_up());
+        assert!(net.tcp_connect("10.9.0.1:7000".parse().unwrap()).await.is_err());
     }
 }

@@ -3,5 +3,20 @@ name = "torrent"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
+description = "Download-focused BitTorrent engine whose every socket comes from a vpnnet::Net."
 
 [dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+sha1 = "0.10"
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+vpnnet = { path = "../vpnnet" }
+
+[dev-dependencies]
+vpnnet = { path = "../vpnnet", features = ["loopback-test"] }
+tempfile = "3"
