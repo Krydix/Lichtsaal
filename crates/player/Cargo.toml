@@ -1,0 +1,12 @@
+[package]
+name = "player"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Built-in media player: a thin, safe layer over libmpv."
+build = "build.rs"
+
+[dependencies]
+anyhow.workspace = true
+parking_lot.workspace = true
+serde.workspace = true

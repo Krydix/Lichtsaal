@@ -1425,6 +1425,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "player"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "parking_lot",
+ "serde",
+ "tracing",
+]
+
+[[package]]
 name = "poly1305"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

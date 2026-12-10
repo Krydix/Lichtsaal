@@ -1,0 +1,382 @@
+//! Built-in player.
+//!
+//! libmpv does demuxing, decoding (hardware-accelerated where possible),
+//! audio output, sync, subtitles and network streams. This crate exposes the
+//! handful of operations the app needs and hands decoded frames to the UI as
+//! plain BGRA buffers, so the UI toolkit never talks to libmpv itself.
+
+mod ffi;
+
+use std::{
+    ffi::{CStr, CString, c_void},
+    os::raw::c_int,
+    ptr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+};
+
+use anyhow::{Result, anyhow, bail};
+use parking_lot::Mutex;
+use serde::Serialize;
+
+struct Handle(*mut ffi::mpv_handle);
+// libmpv's client API is thread-safe for a single handle.
+unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
+
+struct RenderCtx(*mut ffi::mpv_render_context);
+// Rendering is serialized by the mutex that owns this value.
+unsafe impl Send for RenderCtx {}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub id: i64,
+    /// "audio" or "sub".
+    pub kind: String,
+    pub title: String,
+    pub language: String,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerState {
+    /// False when nothing is loaded.
+    pub active: bool,
+    pub paused: bool,
+    pub buffering: bool,
+    pub title: String,
+    pub position: f64,
+    pub duration: f64,
+    pub volume: f64,
+    pub muted: bool,
+    pub width: i64,
+    pub height: i64,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlayerEvent {
+    Loaded,
+    /// Playback reached the end of the file on its own.
+    Finished,
+    Failed(String),
+}
+
+struct Inner {
+    handle: Handle,
+    render: Mutex<Option<RenderCtx>>,
+    frame_ready: Arc<AtomicBool>,
+    on_frame: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    listeners: Mutex<Vec<Box<dyn Fn(PlayerEvent) + Send + Sync>>>,
+    closed: AtomicBool,
+}
+
+#[derive(Clone)]
+pub struct Player {
+    inner: Arc<Inner>,
+}
+
+fn check(code: c_int, what: &str) -> Result<()> {
+    if code >= 0 {
+        return Ok(());
+    }
+    let message = unsafe { CStr::from_ptr(ffi::mpv_error_string(code)) }.to_string_lossy().into_owned();
+    Err(anyhow!("{what}: {message}"))
+}
+
+fn cstr(value: &str) -> Result<CString> {
+    CString::new(value).map_err(|_| anyhow!("text contains a NUL byte"))
+}
+
+impl Player {
+    pub fn new() -> Result<Self> {
+        let raw = unsafe { ffi::mpv_create() };
+        if raw.is_null() {
+            bail!("libmpv could not be started");
+        }
+        let handle = Handle(raw);
+        let option = |name: &str, value: &str| -> Result<()> {
+            let (name_c, value_c) = (cstr(name)?, cstr(value)?);
+            check(unsafe { ffi::mpv_set_option_string(handle.0, name_c.as_ptr(), value_c.as_ptr()) }, name)
+        };
+        // Frames go to the app's own surface; mpv never opens a window.
+        option("vo", "libmpv")?;
+        option("hwdec", "auto-copy")?;
+        option("idle", "yes")?;
+        option("keep-open", "no")?;
+        option("input-default-bindings", "no")?;
+        option("input-vo-keyboard", "no")?;
+        option("osc", "no")?;
+        option("terminal", "no")?;
+        option("ytdl", "no")?;
+        option("audio-display", "no")?;
+        option("sub-auto", "fuzzy")?;
+        option("cache", "yes")?;
+        check(unsafe { ffi::mpv_initialize(handle.0) }, "initialize libmpv")?;
+
+        let inner = Arc::new(Inner {
+            handle,
+            render: Mutex::new(None),
+            frame_ready: Arc::new(AtomicBool::new(false)),
+            on_frame: Mutex::new(None),
+            listeners: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
+        });
+        // A weak reference lets the player shut down when its last owner goes away.
+        let events = Arc::downgrade(&inner);
+        thread::Builder::new().name("player-events".into()).spawn(move || event_loop(events))?;
+        Ok(Self { inner })
+    }
+
+    fn command(&self, args: &[&str]) -> Result<()> {
+        let owned: Vec<CString> = args.iter().map(|arg| cstr(arg)).collect::<Result<_>>()?;
+        let mut pointers: Vec<*const std::os::raw::c_char> = owned.iter().map(|arg| arg.as_ptr()).collect();
+        pointers.push(ptr::null());
+        check(unsafe { ffi::mpv_command(self.inner.handle.0, pointers.as_mut_ptr()) }, args[0])
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<()> {
+        let (name_c, value_c) = (cstr(name)?, cstr(value)?);
+        check(unsafe { ffi::mpv_set_property_string(self.inner.handle.0, name_c.as_ptr(), value_c.as_ptr()) }, name)
+    }
+
+    fn text(&self, name: &str) -> Option<String> {
+        let name = cstr(name).ok()?;
+        let raw = unsafe { ffi::mpv_get_property_string(self.inner.handle.0, name.as_ptr()) };
+        if raw.is_null() {
+            return None;
+        }
+        let value = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
+        unsafe { ffi::mpv_free(raw as *mut c_void) };
+        Some(value)
+    }
+
+    fn number(&self, name: &str) -> Option<f64> {
+        let name = cstr(name).ok()?;
+        let mut value = 0f64;
+        let code = unsafe { ffi::mpv_get_property(self.inner.handle.0, name.as_ptr(), ffi::FORMAT_DOUBLE, &mut value as *mut f64 as *mut c_void) };
+        (code >= 0).then_some(value)
+    }
+
+    fn integer(&self, name: &str) -> Option<i64> {
+        let name = cstr(name).ok()?;
+        let mut value = 0i64;
+        let code = unsafe { ffi::mpv_get_property(self.inner.handle.0, name.as_ptr(), ffi::FORMAT_INT64, &mut value as *mut i64 as *mut c_void) };
+        (code >= 0).then_some(value)
+    }
+
+    fn flag(&self, name: &str) -> Option<bool> {
+        let name = cstr(name).ok()?;
+        let mut value: c_int = 0;
+        let code = unsafe { ffi::mpv_get_property(self.inner.handle.0, name.as_ptr(), ffi::FORMAT_FLAG, &mut value as *mut c_int as *mut c_void) };
+        (code >= 0).then_some(value != 0)
+    }
+
+    /// Starts playing a local file path or an http(s) URL. `audio_url` adds a
+    /// separate audio stream, which YouTube uses for its higher qualities.
+    pub fn play(&self, source: &str, title: Option<&str>, start_seconds: f64, audio_url: Option<&str>) -> Result<()> {
+        let local = source.starts_with('/');
+        if !local && !source.starts_with("http://") && !source.starts_with("https://") {
+            bail!("only local files and http(s) streams can be played");
+        }
+        let mut options = Vec::new();
+        if start_seconds > 0.0 {
+            options.push(format!("start={start_seconds:.3}"));
+        }
+        if let Some(title) = title {
+            // %n% length prefix keeps commas and quotes in titles from being parsed as options.
+            options.push(format!("force-media-title=%{}%{title}", title.len()));
+        }
+        if let Some(audio) = audio_url {
+            if !audio.starts_with("http://") && !audio.starts_with("https://") {
+                bail!("the audio stream must be an http(s) URL");
+            }
+            options.push(format!("audio-file=%{}%{audio}", audio.len()));
+        }
+        self.set("pause", "no")?;
+        self.command(&["loadfile", source, "replace", "-1", &options.join(",")])
+    }
+
+    pub fn stop(&self) -> Result<()> {
+        self.command(&["stop"])
+    }
+
+    pub fn set_paused(&self, paused: bool) -> Result<()> {
+        self.set("pause", if paused { "yes" } else { "no" })
+    }
+
+    pub fn seek_to(&self, seconds: f64) -> Result<()> {
+        self.command(&["seek", &format!("{:.3}", seconds.max(0.0)), "absolute"])
+    }
+
+    pub fn seek_by(&self, seconds: f64) -> Result<()> {
+        self.command(&["seek", &format!("{seconds:.3}"), "relative"])
+    }
+
+    pub fn set_volume(&self, percent: f64) -> Result<()> {
+        self.set("volume", &format!("{:.0}", percent.clamp(0.0, 130.0)))
+    }
+
+    pub fn set_muted(&self, muted: bool) -> Result<()> {
+        self.set("mute", if muted { "yes" } else { "no" })
+    }
+
+    /// `None` turns the track type off (only meaningful for subtitles).
+    pub fn select_track(&self, kind: &str, id: Option<i64>) -> Result<()> {
+        let property = match kind {
+            "audio" => "aid",
+            "sub" => "sid",
+            _ => bail!("unknown track type"),
+        };
+        self.set(property, &id.map(|id| id.to_string()).unwrap_or_else(|| "no".into()))
+    }
+
+    pub fn state(&self) -> PlayerState {
+        let active = self.flag("idle-active").map(|idle| !idle).unwrap_or(false);
+        let mut tracks = Vec::new();
+        if active {
+            for index in 0..self.integer("track-list/count").unwrap_or(0).min(64) {
+                let field = |name: &str| self.text(&format!("track-list/{index}/{name}")).unwrap_or_default();
+                let kind = field("type");
+                if kind == "audio" || kind == "sub" {
+                    tracks.push(Track {
+                        id: self.integer(&format!("track-list/{index}/id")).unwrap_or(0),
+                        kind,
+                        title: field("title"),
+                        language: field("lang"),
+                        selected: self.flag(&format!("track-list/{index}/selected")).unwrap_or(false),
+                    });
+                }
+            }
+        }
+        PlayerState {
+            active,
+            paused: self.flag("pause").unwrap_or(false),
+            buffering: self.flag("paused-for-cache").unwrap_or(false) || self.flag("seeking").unwrap_or(false),
+            title: if active { self.text("media-title").unwrap_or_default() } else { String::new() },
+            position: self.number("time-pos").unwrap_or(0.0),
+            duration: self.number("duration").unwrap_or(0.0),
+            volume: self.number("volume").unwrap_or(100.0),
+            muted: self.flag("mute").unwrap_or(false),
+            width: self.integer("dwidth").unwrap_or(0),
+            height: self.integer("dheight").unwrap_or(0),
+            tracks,
+        }
+    }
+
+    pub fn on_event(&self, listener: impl Fn(PlayerEvent) + Send + Sync + 'static) {
+        self.inner.listeners.lock().push(Box::new(listener));
+    }
+
+    /// Enables frame output. `on_frame` is called from an mpv thread whenever
+    /// a new frame can be drawn; it must only schedule a redraw.
+    pub fn enable_video(&self, on_frame: impl Fn() + Send + Sync + 'static) -> Result<()> {
+        let mut render = self.inner.render.lock();
+        if render.is_some() {
+            *self.inner.on_frame.lock() = Some(Box::new(on_frame));
+            return Ok(());
+        }
+        let api = cstr("sw")?;
+        let mut params = [
+            ffi::mpv_render_param { kind: ffi::RENDER_PARAM_API_TYPE, data: api.as_ptr() as *mut c_void },
+            ffi::mpv_render_param { kind: ffi::RENDER_PARAM_INVALID, data: ptr::null_mut() },
+        ];
+        let mut context = ptr::null_mut();
+        check(unsafe { ffi::mpv_render_context_create(&mut context, self.inner.handle.0, params.as_mut_ptr()) }, "create video output")?;
+        *self.inner.on_frame.lock() = Some(Box::new(on_frame));
+        unsafe extern "C" fn updated(data: *mut c_void) {
+            let inner = unsafe { &*(data as *const Inner) };
+            inner.frame_ready.store(true, Ordering::Release);
+            if let Some(callback) = inner.on_frame.lock().as_ref() {
+                callback();
+            }
+        }
+        // The callback borrows `Inner`, which outlives the render context: the
+        // context is freed in `Inner::drop` before the allocation goes away.
+        unsafe { ffi::mpv_render_context_set_update_callback(context, Some(updated), Arc::as_ptr(&self.inner) as *mut c_void) };
+        *render = Some(RenderCtx(context));
+        Ok(())
+    }
+
+    /// Draws the current frame as BGRA (alpha forced opaque) into `buffer`,
+    /// which must hold `width * height * 4` bytes. Returns false when there
+    /// was no new frame since the last call.
+    pub fn render_frame(&self, buffer: &mut [u8], width: usize, height: usize) -> Result<bool> {
+        let render = self.inner.render.lock();
+        let Some(context) = render.as_ref() else { bail!("video output is not enabled") };
+        if width == 0 || height == 0 || buffer.len() < width * height * 4 {
+            bail!("frame buffer is too small");
+        }
+        self.inner.frame_ready.store(false, Ordering::Release);
+        if unsafe { ffi::mpv_render_context_update(context.0) } & ffi::RENDER_UPDATE_FRAME == 0 {
+            return Ok(false);
+        }
+        let format = cstr("bgr0")?;
+        let mut size = [width as c_int, height as c_int];
+        let mut stride: usize = width * 4;
+        let mut params = [
+            ffi::mpv_render_param { kind: ffi::RENDER_PARAM_SW_SIZE, data: size.as_mut_ptr() as *mut c_void },
+            ffi::mpv_render_param { kind: ffi::RENDER_PARAM_SW_FORMAT, data: format.as_ptr() as *mut c_void },
+            ffi::mpv_render_param { kind: ffi::RENDER_PARAM_SW_STRIDE, data: &mut stride as *mut usize as *mut c_void },
+            ffi::mpv_render_param { kind: ffi::RENDER_PARAM_SW_POINTER, data: buffer.as_mut_ptr() as *mut c_void },
+            ffi::mpv_render_param { kind: ffi::RENDER_PARAM_INVALID, data: ptr::null_mut() },
+        ];
+        check(unsafe { ffi::mpv_render_context_render(context.0, params.as_mut_ptr()) }, "render frame")?;
+        for pixel in buffer[..width * height * 4].chunks_exact_mut(4) {
+            pixel[3] = 0xFF;
+        }
+        Ok(true)
+    }
+
+    pub fn has_new_frame(&self) -> bool {
+        self.inner.frame_ready.load(Ordering::Acquire)
+    }
+}
+
+fn event_loop(weak: std::sync::Weak<Inner>) {
+    loop {
+        let Some(inner) = weak.upgrade() else { return };
+        if inner.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let event = unsafe { &*ffi::mpv_wait_event(inner.handle.0, 0.5) };
+        let notice = match event.event_id {
+            ffi::EVENT_NONE => continue,
+            ffi::EVENT_SHUTDOWN => return,
+            ffi::EVENT_FILE_LOADED => PlayerEvent::Loaded,
+            ffi::EVENT_END_FILE if !event.data.is_null() => {
+                let end = unsafe { &*(event.data as *const ffi::mpv_event_end_file) };
+                match end.reason {
+                    ffi::END_FILE_EOF => PlayerEvent::Finished,
+                    ffi::END_FILE_ERROR => {
+                        let message = unsafe { CStr::from_ptr(ffi::mpv_error_string(end.error)) }.to_string_lossy().into_owned();
+                        PlayerEvent::Failed(message)
+                    }
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
+        for listener in inner.listeners.lock().iter() {
+            listener(notice.clone());
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        if let Some(context) = self.render.lock().take() {
+            unsafe { ffi::mpv_render_context_free(context.0) };
+        }
+        unsafe {
+            ffi::mpv_wakeup(self.handle.0);
+            ffi::mpv_terminate_destroy(self.handle.0);
+        }
+    }
+}
