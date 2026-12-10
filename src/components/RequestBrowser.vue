@@ -38,6 +38,11 @@
             </div>
         </div>
 
+        <p v-if="vpn && !vpn.gateOpen" class="notice request-error" role="status">
+            <strong>Downloads are blocked.</strong>
+            {{ vpn.reason || "The VPN is not protecting downloads right now." }}
+            {{ vpn.configured ? "" : "Set it up in Settings, Download protection." }}
+        </p>
         <div v-if="error" class="notice error-text request-error" role="alert">
             <span>{{ error }}</span>
             <button class="text-button" @click="retry">Try again</button>
@@ -578,6 +583,16 @@ const clearedRequestIds = ref(readClearedRequestIds());
 const expandedReleaseIds = ref(new Set());
 const error = ref("");
 const message = ref("");
+const vpn = ref(null);
+async function refreshVpn() {
+    try {
+        vpn.value = await api.vpnStatus();
+    } catch {
+        // Keep the last known state; the next poll retries.
+    }
+}
+refreshVpn();
+const vpnTimer = window.setInterval(refreshVpn, 5000);
 const selected = ref(null);
 const detailLoading = ref(false);
 const detailError = ref("");
@@ -893,7 +908,7 @@ async function selectRelease(item, candidate) {
         const selection = await api.selectMediaRelease(item.id, candidate.id);
         requests.value = requests.value.map(request => (request.id === item.id ? selection.request : request));
         jobs.value = [selection.job, ...jobs.value.filter(job => job.id !== selection.job.id)];
-        message.value = `${item.title} is queued for acquisition. The VPN safety gate must open before any download begins.`;
+        message.value = `${item.title} is queued for acquisition. Nothing downloads unless the VPN is protecting it.`;
         globalThis.setTimeout(() => void refreshActivityItem(item.id), 1200);
     } catch (caught) {
         releaseErrors.value = { ...releaseErrors.value, [item.id]: `Couldn’t select this release. ${caught.message}` };
@@ -1129,6 +1144,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+    window.clearInterval(vpnTimer);
     globalThis.clearTimeout(activityTimer);
     document.body.classList.remove("request-dialog-open");
     document.removeEventListener("keydown", handleDialogKeydown);
