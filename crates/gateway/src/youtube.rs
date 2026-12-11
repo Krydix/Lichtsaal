@@ -151,6 +151,16 @@ pub fn download_filenames(requested_title: Option<&str>) -> (String, String) {
     (ascii, safe)
 }
 
+/// Replaces yt-dlp's long advice text with what the user can act on.
+fn friendly_lookup_error(error: anyhow::Error) -> anyhow::Error {
+    let text = error.to_string();
+    if text.contains("not a bot") {
+        anyhow!("YouTube asked for a sign-in check and refused this video for now. Try again in a moment; connecting your YouTube account in Settings avoids this.")
+    } else {
+        error
+    }
+}
+
 struct CachedStream {
     url: String,
     audio: Option<String>,
@@ -266,10 +276,18 @@ impl YtDlp {
             // The JavaScript challenge only lifts a download throttle, which the stream proxy
             // already avoids, and the manifests are never played; skipping both saves seconds.
             let quick = ["--no-warnings", "--no-playlist", "--no-js-runtimes", "--extractor-args", "youtube:skip=hls,dash,translated_subs", "-f", format, "-g", &watch];
+            let full = ["--no-warnings", "--no-playlist", "-f", format, "-g", &watch];
             match self.run(&quick).await {
                 Ok(stdout) => stdout,
-                // Older yt-dlp versions do not know these options.
-                Err(_) => self.run(&["--no-warnings", "--no-playlist", "-f", format, "-g", &watch]).await?,
+                // Older yt-dlp versions do not know the quick options, and YouTube sometimes
+                // answers one lookup with a bot check that the next one passes.
+                Err(_) => match self.run(&full).await {
+                    Ok(stdout) => stdout,
+                    Err(_) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                        self.run(&quick).await.map_err(friendly_lookup_error)?
+                    }
+                },
             }
         } else {
             self.run(&["--no-warnings", "--no-playlist", "-f", "best[ext=mp4]/best", "-g", &watch]).await?

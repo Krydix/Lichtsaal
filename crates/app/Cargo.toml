@@ -20,3 +20,6 @@ gateway = { path = "../gateway" }
 kodiyt = { path = "../server" }
 tokio = { workspace = true }
 qrcode = { version = "0.14", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"

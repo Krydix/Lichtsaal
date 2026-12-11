@@ -33,6 +33,8 @@ pub struct PlayerView {
     /// Where the pointer last was, to tell real movement from re-sent positions.
     pointer: Option<Point<Pixels>>,
     bar_visible: bool,
+    /// Where the left button went down on the picture; moving from there drags the window.
+    drag_from: Option<Point<Pixels>>,
     /// The state at the last draw and when it was taken, to spot changes made from the remote.
     seen: Option<(PlayerState, Instant)>,
     pub focus: FocusHandle,
@@ -93,6 +95,7 @@ impl PlayerView {
             activity: Instant::now(),
             pointer: None,
             bar_visible: true,
+            drag_from: None,
             seen: None,
             focus: cx.focus_handle(),
         }
@@ -163,17 +166,44 @@ impl PlayerView {
                 || seeked)
     }
 
-    fn pointer_moved(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn pointer_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The same position can arrive again after a redraw; only real movement counts.
         if self.pointer.replace(event.position) != Some(event.position) {
             self.wake(cx);
+        }
+        // The move starts on the first movement rather than on the press, so a double
+        // click still arrives as one. The system then tracks the drag to its end itself.
+        if let Some(from) = self.drag_from {
+            if event.pressed_button != Some(MouseButton::Left) {
+                self.drag_from = None;
+            } else if from != event.position {
+                self.drag_from = None;
+                window.start_window_move();
+            }
         }
     }
 
     fn stage_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.wake(cx);
         if event.click_count == 2 {
+            self.drag_from = None;
             window.toggle_fullscreen();
+        } else if !window.is_fullscreen() {
+            self.drag_from = Some(event.position);
+        }
+    }
+
+    /// Hides the mouse pointer until it next moves, if it is resting on this window.
+    fn hide_pointer(&self, window: &Window) {
+        let (at, size) = (window.mouse_position(), window.viewport_size());
+        let inside = at.x >= px(0.0) && at.y >= px(0.0) && at.x < size.width && at.y < size.height;
+        if !inside || !window.is_window_active() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        // SAFETY: a class method taking one BOOL, called on the main thread during a draw.
+        unsafe {
+            let _: () = objc2::msg_send![objc2::class!(NSCursor), setHiddenUntilMouseMoves: true];
         }
     }
 
@@ -234,7 +264,12 @@ impl Render for PlayerView {
         }
         self.seen = Some((state.clone(), Instant::now()));
         // The bar stays up whenever nothing is playing, and briefly after any activity.
+        let was_visible = self.bar_visible;
         self.bar_visible = !state.active || state.paused || self.activity.elapsed() < BAR_LINGER;
+        // The pointer goes away together with the bar, and any movement brings both back.
+        if was_visible && !self.bar_visible {
+            self.hide_pointer(window);
+        }
 
         let stage = div()
             .size_full()
