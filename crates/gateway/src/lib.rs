@@ -5,6 +5,7 @@
 //! queue, and pushes live state over the `/api/events` WebSocket.
 
 mod browser;
+mod browser_import;
 mod config;
 mod connector;
 mod discovery;
@@ -45,6 +46,22 @@ use state::PlayerChoice;
 use config::Settings;
 use local::SwitchPlayer;
 use playback::Core;
+
+/// Makes stream lookups run as an account that is already connected: writes
+/// the lookup cookie file from the stored session unless one exists.
+pub fn use_stored_account_for_lookups(data_dir: &std::path::Path, cookie_header: &str) {
+    let path = data_dir.join(playback::COOKIES_FILE);
+    if path.is_file() {
+        return;
+    }
+    let cookies = browser_import::cookies_from_header(cookie_header);
+    if cookies.is_empty() {
+        return;
+    }
+    if let Err(error) = browser_import::write_cookie_file(&path, &cookies) {
+        tracing::warn!("Unable to store the YouTube cookies for lookups: {error}");
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct GatewayConfig {

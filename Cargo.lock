@@ -185,6 +185,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "kodiyt",
+ "objc2 0.6.5",
  "player",
  "qrcode",
  "smallvec",
@@ -602,6 +603,15 @@ dependencies = [
 
 [[package]]
 name = "block-padding"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8894febbff9f758034a5b8e12d87918f56dfc64a8e1fe757d65e29041538d93"
+dependencies = [
+ "generic-array",
+]
+
+[[package]]
+name = "block-padding"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b"
@@ -746,6 +756,15 @@ dependencies = [
  "polling",
  "rustix",
  "tracing",
+]
+
+[[package]]
+name = "cbc"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26b52a9543ae338f279b96b0b9fed9c8093744685043739079ce85cd58f289a6"
+dependencies = [
+ "cipher 0.4.4",
 ]
 
 [[package]]
@@ -1774,20 +1793,26 @@ dependencies = [
 name = "gateway"
 version = "0.2.0"
 dependencies = [
+ "aes 0.8.4",
  "anyhow",
  "async-trait",
  "axum",
  "bytes",
+ "cbc 0.1.2",
  "futures",
  "if-addrs 0.16.0",
  "mdns-sd",
  "parking_lot",
+ "pbkdf2 0.12.2",
  "percent-encoding",
  "rand 0.9.5",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.10.9",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.29.0",
  "tracing",
@@ -2855,6 +2880,7 @@ version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
+ "block-padding 0.3.3",
  "generic-array",
 ]
 
@@ -2864,7 +2890,7 @@ version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 dependencies = [
- "block-padding",
+ "block-padding 0.4.2",
  "hybrid-array",
 ]
 
@@ -4010,7 +4036,7 @@ dependencies = [
  "async-io",
  "async-lock",
  "blocking",
- "cbc",
+ "cbc 0.2.1",
  "endi",
  "futures-lite",
  "futures-util",
@@ -4020,7 +4046,7 @@ dependencies = [
  "md-5",
  "num",
  "num-bigint-dig",
- "pbkdf2",
+ "pbkdf2 0.13.0",
  "serde",
  "serde_bytes",
  "sha2 0.11.3",
@@ -4125,6 +4151,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "866282e66a5609f51217181eecb81cf4f2bf78c79d41b662f9cf711e0fcb60ff"
 dependencies = [
  "rustc_version",
+]
+
+[[package]]
+name = "pbkdf2"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
+dependencies = [
+ "digest 0.10.7",
+ "hmac 0.12.1",
 ]
 
 [[package]]

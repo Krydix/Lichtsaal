@@ -26,6 +26,9 @@ use crate::state::{self, AppState, PlayerChoice};
 use crate::tracking::{Tracking, WatchEvent, watch_payload};
 use crate::youtube::{YtDlp, normalize_video};
 
+/// The connected YouTube account's cookies for stream lookups, in the data folder.
+pub(crate) const COOKIES_FILE: &str = "youtube-cookies.txt";
+
 pub(crate) struct Runtime {
     pub app: AppState,
     tracking: Tracking,
@@ -102,7 +105,8 @@ impl Core {
             }
         });
         Arc::new(Self {
-            ytdlp: YtDlp::new(settings.yt_dlp_bin.clone(), settings.ffmpeg_bin.clone(), settings.resolve_timeout),
+            ytdlp: YtDlp::new(settings.yt_dlp_bin.clone(), settings.ffmpeg_bin.clone(), settings.resolve_timeout)
+                .with_cookies_file(config.data_dir.join(COOKIES_FILE)),
             sponsorblock: SponsorBlock::new(http.clone(), settings.sponsorblock_api_url.clone()),
             streams: Arc::new(crate::stream_proxy::StreamProxy::new()),
             browser: BrowserAuth::new(
@@ -152,6 +156,26 @@ impl Core {
                 tokio::spawn(async move { core.poll().await });
             }
         });
+    }
+
+    /// Connects a YouTube account from browser cookies: the session store gets
+    /// them for the Home feed, and stream lookups run as that account.
+    pub async fn adopt_account(&self, cookies: &[Value]) -> anyhow::Result<Value> {
+        if !self.connector.health().await {
+            anyhow::bail!("The local YouTube account service could not be started.");
+        }
+        let payload = self.connector.import_session(cookies).await?;
+        if let Err(error) = crate::browser_import::write_cookie_file(&self.config.data_dir.join(COOKIES_FILE), cookies) {
+            tracing::warn!("Unable to store the YouTube cookies for lookups: {error}");
+        }
+        self.ytdlp.clear_cache();
+        Ok(payload)
+    }
+
+    /// Removes the account's cookie file for lookups.
+    pub fn forget_account(&self) {
+        let _ = std::fs::remove_file(self.config.data_dir.join(COOKIES_FILE));
+        self.ytdlp.clear_cache();
     }
 
     /// Looks up the streams of the next queued video ahead of time, so that

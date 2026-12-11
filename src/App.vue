@@ -1,11 +1,23 @@
 <template>
     <div class="app-shell">
         <header class="topbar">
-            <button class="brand" @click="goToModeHome">
+            <button class="brand" aria-label="KodiYT-Remote" @click="goToModeHome">
                 <span class="brand-mark" :class="{ kodi: mode === 'kodi', requests: mode === 'requests' }"
                     ><UiIcon :name="mode === 'kodi' ? 'tv' : mode === 'requests' ? 'discover' : 'play'" /></span
                 ><span>KodiYT-Remote</span>
             </button>
+            <nav v-if="sectionTabs.length" class="section-tabs" aria-label="Sections">
+                <button
+                    v-for="tab in sectionTabs"
+                    :key="tab.id"
+                    :class="{ active: tab.active }"
+                    :aria-current="tab.active ? 'page' : undefined"
+                    @click="tab.go()"
+                >
+                    {{ tab.label }}<i v-if="tab.badge">{{ tab.badge }}</i>
+                </button>
+            </nav>
+            <strong v-else class="topbar-title">{{ view === "remote" ? "Remote" : "Settings" }}</strong>
             <div class="status-cluster">
                 <span class="status-dot" :class="status?.kodiConnected ? 'online' : ''" />
                 <span>{{ playerLabel }}</span>
@@ -13,10 +25,11 @@
             <button
                 class="header-settings"
                 :class="{ active: view === 'settings' }"
-                aria-label="Application settings"
-                @click="navigate('settings')"
+                :aria-label="view === 'settings' ? 'Close settings' : `Settings (${playerLabel})`"
+                @click="toggleSettings"
             >
-                <UiIcon name="settings" />
+                <UiIcon :name="view === 'settings' ? 'close' : 'settings'" />
+                <i class="status-dot" :class="status?.kodiConnected ? 'online' : ''" />
             </button>
         </header>
 
@@ -34,9 +47,12 @@
                             :aria-pressed="richView"
                             @click="toggleRichView"
                         >
-                            <span>{{ richView ? "▦" : "▤" }}</span
-                            >{{ richView ? "Compact" : "Rich view" }}</button
-                        ><button class="button secondary" @click="loadHome">Refresh</button>
+                            <UiIcon :name="richView ? 'grid' : 'rows'" /><span>{{
+                                richView ? "Compact" : "Rich view"
+                            }}</span></button
+                        ><button class="view-toggle" aria-label="Refresh" @click="loadHome">
+                            <UiIcon name="refresh" /><span>Refresh</span>
+                        </button>
                     </div>
                 </div>
                 <p v-if="!home.personalized && !loading" class="notice">
@@ -85,7 +101,9 @@
             </section>
 
             <section v-else-if="view === 'channel'" class="page">
-                <button class="text-button" @click="navigate(previousView)">← Back</button>
+                <button class="text-button back-link" @click="navigate(previousView)">
+                    <UiIcon name="chevron-left" />Back
+                </button>
                 <div class="page-heading">
                     <div>
                         <p class="eyebrow">Channel</p>
@@ -105,28 +123,14 @@
             </section>
 
             <section v-else-if="view === 'queue'" class="page watch-page">
-                <div class="page-heading">
-                    <div>
-                        <p class="eyebrow">Living room</p>
-                        <h1>Now playing</h1>
-                    </div>
-                </div>
                 <div v-if="activeSource === 'kodi'" class="mode-handoff">
                     <UiIcon name="tv" /><span
-                        ><strong>Library playback</strong
-                        ><small>Open the remote for playback and library controls.</small></span
-                    ><button
-                        class="button secondary"
-                        @click="
-                            setMode('kodi');
-                            navigate('remote');
-                        "
-                    >
-                        Open remote
-                    </button>
+                        ><strong>Playing from your library</strong
+                        ><small>The remote has the controls for movies and shows.</small></span
+                    ><button class="button secondary" @click="navigate('remote')">Open remote</button>
                 </div>
-                <div v-if="state.nowPlaying" class="watch-layout">
-                    <article class="now-playing">
+                <div class="watch-layout" :class="{ solo: activeSource !== 'youtube' }">
+                    <article v-if="state.nowPlaying" class="now-playing">
                         <img :src="state.nowPlaying.thumbnail" alt="" />
                         <div class="now-info">
                             <h2>{{ state.nowPlaying.title }}</h2>
@@ -134,7 +138,7 @@
                         </div>
                         <input
                             v-model.number="scrubberPosition"
-                            class="progress scrubber"
+                            class="scrubber"
                             type="range"
                             min="0"
                             :max="state.playback.duration || 0"
@@ -155,41 +159,79 @@
                                 aria-label="Back ten seconds"
                                 @click="control({ action: 'seekBy', seconds: -10 })"
                             >
-                                −10
+                                <UiIcon name="replay" label="10" />
                             </button>
                             <button
                                 class="play-button"
                                 :aria-label="state.playback.paused ? 'Play' : 'Pause'"
                                 @click="control({ action: 'playpause' })"
                             >
-                                {{ state.playback.paused ? "▶" : "Ⅱ" }}
+                                <UiIcon :name="state.playback.paused ? 'play' : 'pause'" class="solid" />
                             </button>
                             <button
                                 class="icon-button"
                                 aria-label="Forward ten seconds"
                                 @click="control({ action: 'seekBy', seconds: 10 })"
                             >
-                                +10
+                                <UiIcon name="skip" label="10" />
                             </button>
                         </div>
-                        <label class="volume"
-                            ><span>Volume</span
+                        <div class="volume-row">
+                            <button :aria-label="volumePosition > 0 ? 'Mute' : 'Unmute'" @click="toggleMute">
+                                <UiIcon :name="volumePosition > 0 ? 'volume' : 'mute'" /></button
                             ><input
                                 v-model.number="volumePosition"
+                                class="scrubber volume-slider"
                                 type="range"
                                 min="0"
                                 max="100"
+                                aria-label="Volume"
+                                :style="{ '--progress': volumePosition + '%' }"
                                 @input="updateVolume"
                                 @change="finishVolume"
-                        /></label>
+                            /><span>{{ Math.round(volumePosition) }}</span>
+                        </div>
                         <p v-if="state.playback.error" class="error-text">{{ state.playback.error }}</p>
                     </article>
+                    <div v-else class="empty-state now-empty">
+                        <UiIcon name="tv" />
+                        <h2>Nothing playing</h2>
+                        <p>Choose a video from Home or Search.</p>
+                    </div>
+
+                    <div class="queue-block">
+                        <div class="section-heading">
+                            <h2>Up next</h2>
+                            <span v-if="state.queue.length">{{ state.queue.length }}</span>
+                        </div>
+                        <div v-if="state.queue.length" class="queue-list">
+                            <article v-for="(item, index) in state.queue" :key="item.queueId" class="queue-item">
+                                <button class="queue-main" @click="play(item)">
+                                    <span>{{ index + 1 }}</span
+                                    ><img :src="item.thumbnail" alt="" /><span
+                                        ><strong>{{ item.title }}</strong
+                                        ><small>{{ item.channelName }}</small></span
+                                    >
+                                </button>
+                                <div class="queue-actions">
+                                    <button :disabled="index === 0" aria-label="Move up" @click="move(item, 'up')">
+                                        <UiIcon name="chevron-up" /></button
+                                    ><button
+                                        :disabled="index === state.queue.length - 1"
+                                        aria-label="Move down"
+                                        @click="move(item, 'down')"
+                                    >
+                                        <UiIcon name="chevron-down" /></button
+                                    ><button aria-label="Remove" @click="remove(item)"><UiIcon name="close" /></button>
+                                </div>
+                            </article>
+                        </div>
+                        <p v-else class="queue-empty">Nothing queued. Choose “Add to queue” from any video’s menu.</p>
+                    </div>
+
                     <aside v-if="activeSource === 'youtube'" class="recommendations-panel">
                         <div class="context-heading">
-                            <div>
-                                <p class="eyebrow">Keep watching</p>
-                                <h2>Recommended</h2>
-                            </div>
+                            <h2>Recommended</h2>
                             <span v-if="watchContext.source" class="source-badge">{{
                                 watchContext.source === "youtube-auth" ? "Personalized" : "Public"
                             }}</span>
@@ -208,7 +250,7 @@
                                     :aria-label="`Add ${item.title} to queue`"
                                     @click="enqueue(item)"
                                 >
-                                    ＋
+                                    <UiIcon name="add" />
                                 </button>
                             </article>
                         </div>
@@ -218,134 +260,102 @@
                         </div>
                         <p v-else class="muted">No recommendations available.</p>
                     </aside>
-                </div>
-                <div v-else class="empty-state">
-                    <span>▰</span>
-                    <h2>Nothing playing</h2>
-                    <p>Choose a video from Home or Search.</p>
-                </div>
 
-                <div class="section-heading">
-                    <h2>Up next</h2>
-                    <span>{{ state.queue.length }}</span>
-                </div>
-                <div v-if="state.queue.length" class="queue-list">
-                    <article v-for="(item, index) in state.queue" :key="item.queueId" class="queue-item">
-                        <button class="queue-main" @click="play(item)">
-                            <span>{{ index + 1 }}</span
-                            ><img :src="item.thumbnail" alt="" /><span
-                                ><strong>{{ item.title }}</strong
-                                ><small>{{ item.channelName }}</small></span
-                            >
-                        </button>
-                        <div class="queue-actions">
-                            <button :disabled="index === 0" aria-label="Move up" @click="move(item, 'up')">↑</button
-                            ><button
-                                :disabled="index === state.queue.length - 1"
-                                aria-label="Move down"
-                                @click="move(item, 'down')"
-                            >
-                                ↓</button
-                            ><button aria-label="Remove" @click="remove(item)">×</button>
+                    <section v-if="state.nowPlaying && activeSource === 'youtube'" class="comments-section">
+                        <div class="section-heading">
+                            <h2>Comments</h2>
+                            <span v-if="watchContext.comments.length">{{ watchContext.comments.length }}</span>
                         </div>
-                    </article>
-                </div>
-                <p v-else class="muted">Your queue is empty.</p>
-
-                <section v-if="state.nowPlaying && activeSource === 'youtube'" class="comments-section">
-                    <div class="section-heading">
-                        <h2>Comments</h2>
-                        <span v-if="watchContext.comments.length">{{ watchContext.comments.length }}</span>
-                    </div>
-                    <div v-if="contextLoading" class="comment-skeleton"><div v-for="i in 3" :key="i" /></div>
-                    <div v-else-if="watchContext.comments.length" class="comment-list">
-                        <article v-for="comment in watchContext.comments" :key="comment.id" class="comment-thread">
-                            <img v-if="comment.avatar" :src="comment.avatar" alt="" loading="lazy" /><span
-                                v-else
-                                class="comment-avatar"
-                                >{{ comment.author.slice(0, 1).toUpperCase() }}</span
-                            >
-                            <div>
-                                <div class="comment-meta">
-                                    <strong>{{ comment.author }}</strong
-                                    ><small>{{ comment.publishedText }}</small>
-                                </div>
-                                <p>{{ comment.text }}</p>
-                                <div class="comment-stats">
-                                    <span v-if="comment.likeCount">♡ {{ comment.likeCount }}</span
-                                    ><button
-                                        v-if="comment.replyCount || comment.repliesToken || comment.replies.length"
-                                        class="reply-toggle"
-                                        :disabled="comment.repliesLoading"
-                                        @click="toggleReplies(comment)"
-                                    >
-                                        {{
-                                            comment.repliesLoading
-                                                ? "Loading replies…"
-                                                : comment.expanded
-                                                  ? "Hide replies"
-                                                  : `${comment.replyCount || comment.replies.length} replies`
-                                        }}
-                                    </button>
-                                </div>
-                                <div v-if="comment.expanded" class="reply-list">
-                                    <article v-for="reply in comment.replies" :key="reply.id">
-                                        <img v-if="reply.avatar" :src="reply.avatar" alt="" loading="lazy" /><span
-                                            v-else
-                                            class="comment-avatar"
-                                            >{{ reply.author.slice(0, 1).toUpperCase() }}</span
+                        <div v-if="contextLoading" class="comment-skeleton"><div v-for="i in 3" :key="i" /></div>
+                        <div v-else-if="watchContext.comments.length" class="comment-list">
+                            <article v-for="comment in watchContext.comments" :key="comment.id" class="comment-thread">
+                                <img v-if="comment.avatar" :src="comment.avatar" alt="" loading="lazy" /><span
+                                    v-else
+                                    class="comment-avatar"
+                                    >{{ comment.author.slice(0, 1).toUpperCase() }}</span
+                                >
+                                <div>
+                                    <div class="comment-meta">
+                                        <strong>{{ comment.author }}</strong
+                                        ><small>{{ comment.publishedText }}</small>
+                                    </div>
+                                    <p>{{ comment.text }}</p>
+                                    <div class="comment-stats">
+                                        <span v-if="comment.likeCount">♡ {{ comment.likeCount }}</span
+                                        ><button
+                                            v-if="comment.replyCount || comment.repliesToken || comment.replies.length"
+                                            class="reply-toggle"
+                                            :disabled="comment.repliesLoading"
+                                            @click="toggleReplies(comment)"
                                         >
-                                        <div>
-                                            <div class="comment-meta">
-                                                <strong>{{ reply.author }}</strong
-                                                ><small>{{ reply.publishedText }}</small>
-                                            </div>
-                                            <p>{{ reply.text }}</p>
-                                            <span v-if="reply.likeCount" class="reply-likes"
-                                                >♡ {{ reply.likeCount }}</span
+                                            {{
+                                                comment.repliesLoading
+                                                    ? "Loading replies…"
+                                                    : comment.expanded
+                                                      ? "Hide replies"
+                                                      : `${comment.replyCount || comment.replies.length} replies`
+                                            }}
+                                        </button>
+                                    </div>
+                                    <div v-if="comment.expanded" class="reply-list">
+                                        <article v-for="reply in comment.replies" :key="reply.id">
+                                            <img v-if="reply.avatar" :src="reply.avatar" alt="" loading="lazy" /><span
+                                                v-else
+                                                class="comment-avatar"
+                                                >{{ reply.author.slice(0, 1).toUpperCase() }}</span
                                             >
-                                        </div>
-                                    </article>
-                                    <button
-                                        v-if="comment.repliesToken"
-                                        class="load-more-comments"
-                                        :disabled="comment.repliesLoading"
-                                        @click="loadReplies(comment)"
-                                    >
-                                        {{
-                                            comment.repliesLoading
-                                                ? "Loading…"
-                                                : comment.replies.length
-                                                  ? "Show more replies"
-                                                  : "Show replies"
-                                        }}
-                                    </button>
-                                    <p v-else-if="!comment.replies.length" class="muted">No replies available.</p>
+                                            <div>
+                                                <div class="comment-meta">
+                                                    <strong>{{ reply.author }}</strong
+                                                    ><small>{{ reply.publishedText }}</small>
+                                                </div>
+                                                <p>{{ reply.text }}</p>
+                                                <span v-if="reply.likeCount" class="reply-likes"
+                                                    >♡ {{ reply.likeCount }}</span
+                                                >
+                                            </div>
+                                        </article>
+                                        <button
+                                            v-if="comment.repliesToken"
+                                            class="load-more-comments"
+                                            :disabled="comment.repliesLoading"
+                                            @click="loadReplies(comment)"
+                                        >
+                                            {{
+                                                comment.repliesLoading
+                                                    ? "Loading…"
+                                                    : comment.replies.length
+                                                      ? "Show more replies"
+                                                      : "Show replies"
+                                            }}
+                                        </button>
+                                        <p v-else-if="!comment.replies.length" class="muted">No replies available.</p>
+                                    </div>
                                 </div>
-                            </div>
-                        </article>
-                        <button
-                            v-if="watchContext.nextPageToken"
-                            class="load-more-comments"
-                            :disabled="commentsLoadingMore"
-                            @click="loadMoreComments"
-                        >
-                            {{ commentsLoadingMore ? "Loading more comments…" : "Show more comments" }}
-                        </button>
-                    </div>
-                    <div v-else class="context-empty">
-                        <p>
-                            {{
-                                watchContext.commentsDisabled
-                                    ? "Comments are unavailable for this video."
-                                    : contextError || "No comments yet."
-                            }}
-                        </p>
-                        <button v-if="contextError" class="text-button" @click="loadWatchContext(true)">
-                            Try again
-                        </button>
-                    </div>
-                </section>
+                            </article>
+                            <button
+                                v-if="watchContext.nextPageToken"
+                                class="load-more-comments"
+                                :disabled="commentsLoadingMore"
+                                @click="loadMoreComments"
+                            >
+                                {{ commentsLoadingMore ? "Loading more comments…" : "Show more comments" }}
+                            </button>
+                        </div>
+                        <div v-else class="context-empty">
+                            <p>
+                                {{
+                                    watchContext.commentsDisabled
+                                        ? "Comments are unavailable for this video."
+                                        : contextError || "No comments yet."
+                                }}
+                            </p>
+                            <button v-if="contextError" class="text-button" @click="loadWatchContext(true)">
+                                Try again
+                            </button>
+                        </div>
+                    </section>
+                </div>
             </section>
 
             <section v-else-if="view === 'kodi-library'" class="page">
@@ -376,6 +386,18 @@
                     <p>{{ libraryError }}</p>
                     <button class="button primary" @click="loadKodiLibrary(true)">Try again</button>
                 </div>
+                <div v-else-if="!filteredLibrary.length" class="empty-state">
+                    <UiIcon :name="libraryType === 'movies' ? 'film' : 'tv'" />
+                    <template v-if="libraryItems.length">
+                        <h2>No matches</h2>
+                        <p>Nothing fits this search and filter.</p>
+                    </template>
+                    <template v-else>
+                        <h2>No {{ libraryType === "movies" ? "movies" : "shows" }} yet</h2>
+                        <p>Request something and it appears here once it has downloaded.</p>
+                        <button class="button primary" @click="setMode('requests')">Browse requests</button>
+                    </template>
+                </div>
                 <div v-else class="poster-grid">
                     <button
                         v-for="item in filteredLibrary"
@@ -384,8 +406,9 @@
                         @click="openKodiItem(item)"
                     >
                         <span class="poster-art"
-                            ><img v-if="item.poster" :src="item.poster" alt="" loading="lazy" /><span v-else>▰</span
-                            ><i v-if="item.watched">✓</i
+                            ><img v-if="item.poster" :src="item.poster" alt="" loading="lazy" /><span v-else
+                                ><UiIcon name="film" /></span
+                            ><i v-if="item.watched"><UiIcon name="check" /></i
                             ><b v-if="item.progress" :style="{ width: item.progress * 100 + '%' }" /></span
                         ><strong>{{ item.title }}</strong
                         ><small>{{ item.year || (item.episode ? `${item.episode} episodes` : "") }}</small>
@@ -394,8 +417,8 @@
             </section>
 
             <section v-else-if="view === 'kodi-detail'" class="detail-page">
-                <button class="text-button detail-back" @click="navigate('kodi-library')">
-                    ← Back to {{ libraryType === "movies" ? "movies" : "TV shows" }}
+                <button class="text-button back-link detail-back" @click="navigate('kodi-library')">
+                    <UiIcon name="chevron-left" />{{ libraryType === "movies" ? "Movies" : "TV shows" }}
                 </button>
                 <div v-if="detailLoading" class="page"><p class="muted">Loading details…</p></div>
                 <template v-else-if="selectedItem"
@@ -472,13 +495,15 @@
                                                 ><small>{{
                                                     episode.runtime ? formatRuntime(episode.runtime) : ""
                                                 }}</small></span
-                                            ><span>▶</span></button
+                                            ><span class="episode-play"
+                                                ><UiIcon name="play" class="solid"
+                                            /></span></button
                                         ><button
                                             class="watch-button"
                                             :aria-label="episode.watched ? 'Mark unwatched' : 'Mark watched'"
                                             @click="toggleWatched(episode)"
                                         >
-                                            {{ episode.watched ? "✓" : "○" }}
+                                            <UiIcon v-if="episode.watched" name="check" />
                                         </button>
                                     </article>
                                 </div>
@@ -495,131 +520,145 @@
                 @open-settings="navigate('settings')"
             />
 
-            <section v-else-if="view === 'remote'" class="page remote-page">
-                <div class="page-heading">
-                    <div>
-                        <p class="eyebrow">Player</p>
-                        <h1>Remote</h1>
+            <section v-else-if="view === 'remote'" class="remote">
+                <img
+                    v-if="state.nowPlaying"
+                    class="remote-backdrop"
+                    :src="state.nowPlaying.poster || state.nowPlaying.thumbnail"
+                    alt=""
+                />
+                <div class="remote-now" :class="{ poster: activeSource === 'kodi', idle: !state.nowPlaying }">
+                    <template v-if="state.nowPlaying">
+                        <img class="remote-art" :src="state.nowPlaying.poster || state.nowPlaying.thumbnail" alt="" />
+                        <div class="remote-meta">
+                            <p class="eyebrow">{{ nowPlayingKicker }}</p>
+                            <h2>{{ state.nowPlaying.title }}</h2>
+                            <p>{{ state.nowPlaying.channelName }}</p>
+                        </div>
+                        <button
+                            v-if="activeSource === 'youtube'"
+                            class="remote-open"
+                            aria-label="Open queue and recommendations"
+                            @click="openNowPlaying"
+                        >
+                            <UiIcon name="queue" />
+                        </button>
+                        <div class="remote-scrub">
+                            <span>{{ formatTime(scrubberPosition) }}</span
+                            ><input
+                                v-model.number="scrubberPosition"
+                                class="scrubber"
+                                type="range"
+                                min="0"
+                                :max="state.playback.duration || 0"
+                                step="1"
+                                aria-label="Playback position"
+                                :disabled="!state.playback.duration"
+                                :style="{ '--progress': progress + '%', '--segments': segmentGradient }"
+                                @input="scrubbing = true"
+                                @change="commitScrub"
+                            /><span>{{ formatTime(state.playback.duration) }}</span>
+                        </div>
+                    </template>
+                    <template v-else>
+                        <span class="remote-idle-icon"><UiIcon name="tv" /></span>
+                        <div class="remote-meta">
+                            <h2>Nothing playing</h2>
+                            <p>Pick something from YouTube or your library.</p>
+                        </div>
+                    </template>
+                </div>
+
+                <div class="remote-pad">
+                    <button class="pad-corner tl" @click="tap('info')">
+                        <UiIcon name="info" /><small>Info</small>
+                    </button>
+                    <button class="pad-corner tr" @click="tap('context')">
+                        <UiIcon name="menu" /><small>Menu</small>
+                    </button>
+                    <button class="pad-corner bl" @click="tap('back')">
+                        <UiIcon name="back" /><small>Back</small>
+                    </button>
+                    <button class="pad-corner br" @click="tap('home')">
+                        <UiIcon name="home" /><small>Home</small>
+                    </button>
+                    <div
+                        class="dpad"
+                        role="group"
+                        aria-label="Navigation pad. Press, hold or swipe."
+                        @pointerdown="padDown"
+                        @pointermove="padMove"
+                        @pointerup="padUp"
+                        @pointercancel="padUp"
+                        @pointerleave="padUp"
+                        @click.capture="padClick"
+                        @contextmenu.prevent
+                    >
+                        <button
+                            v-for="direction in ['up', 'right', 'down', 'left']"
+                            :key="direction"
+                            class="dpad-dir"
+                            :class="direction"
+                            :aria-label="direction[0].toUpperCase() + direction.slice(1)"
+                            :data-direction="direction"
+                            @click="tap(direction)"
+                        >
+                            <UiIcon :name="`chevron-${direction}`" />
+                        </button>
+                        <button class="dpad-ok" aria-label="Select" @click="tap('select')">OK</button>
                     </div>
                 </div>
-                <div v-if="activeSource === 'youtube'" class="mode-handoff">
-                    <UiIcon name="play" /><span
-                        ><strong>YouTube playback</strong
-                        ><small>Recommendations, queue and comments are available in YouTube mode.</small></span
+
+                <div class="transport">
+                    <button class="icon-button" aria-label="Previous" @click="remote('previous')">
+                        <UiIcon name="previous" /></button
                     ><button
-                        class="button secondary"
-                        @click="
-                            setMode('youtube');
-                            navigate('queue');
-                        "
+                        class="icon-button"
+                        aria-label="Back ten seconds"
+                        @click="control({ action: 'seekBy', seconds: -10 })"
                     >
-                        Open YouTube view
+                        <UiIcon name="replay" label="10" /></button
+                    ><button
+                        class="play-button"
+                        :aria-label="state.playback.paused ? 'Play' : 'Pause'"
+                        @click="control({ action: 'playpause' })"
+                    >
+                        <UiIcon :name="state.playback.paused ? 'play' : 'pause'" class="solid" /></button
+                    ><button
+                        class="icon-button"
+                        aria-label="Forward ten seconds"
+                        @click="control({ action: 'seekBy', seconds: 10 })"
+                    >
+                        <UiIcon name="skip" label="10" /></button
+                    ><button class="icon-button" aria-label="Next" @click="remote('next')">
+                        <UiIcon name="next" />
                     </button>
                 </div>
-                <article
-                    v-if="state.nowPlaying"
-                    class="now-playing remote-player"
-                    :class="{ 'library-media': activeSource === 'kodi' }"
-                >
-                    <div class="remote-artwork">
-                        <img :src="state.nowPlaying.poster || state.nowPlaying.thumbnail" alt="" />
-                    </div>
-                    <div class="now-info">
-                        <p class="eyebrow">
-                            {{
-                                activeSource === "kodi"
-                                    ? state.nowPlaying.mediaType === "episode"
-                                        ? "Now playing episode"
-                                        : "Now playing movie"
-                                    : "Playing from YouTube"
-                            }}
-                        </p>
-                        <h2>{{ state.nowPlaying.title }}</h2>
-                        <p>{{ state.nowPlaying.channelName }}</p>
-                    </div>
-                    <input
-                        v-model.number="scrubberPosition"
-                        class="progress scrubber"
+
+                <div class="remote-extras">
+                    <button @click="openTextSheet"><UiIcon name="keyboard" />Keyboard</button
+                    ><button @click="tap('osd')"><UiIcon name="osd" />Controls</button
+                    ><button @click="remote('stop')"><UiIcon name="stop" />Stop</button>
+                </div>
+
+                <div class="volume-row">
+                    <button :aria-label="volumePosition > 0 ? 'Mute' : 'Unmute'" @click="toggleMute">
+                        <UiIcon :name="volumePosition > 0 ? 'volume' : 'mute'" /></button
+                    ><input
+                        v-model.number="volumePosition"
+                        class="scrubber volume-slider"
                         type="range"
                         min="0"
-                        :max="state.playback.duration || 0"
-                        step="1"
-                        aria-label="Playback position"
-                        :disabled="!state.playback.duration"
-                        :style="{ '--progress': progress + '%', '--segments': segmentGradient }"
-                        @input="scrubbing = true"
-                        @change="commitScrub"
-                    />
-                    <div class="time-row">
-                        <span>{{ formatTime(scrubberPosition) }}</span
-                        ><span>{{ formatTime(state.playback.duration) }}</span>
-                    </div>
-                </article>
-                <div v-else class="empty-state remote-empty">
-                    <UiIcon name="tv" />
-                    <h2>Nothing playing</h2>
-                    <p>Your remote is ready.</p>
-                </div>
-                <div class="remote-console">
-                    <div class="dpad">
-                        <button aria-label="Up" @click="remote('up')"><UiIcon name="chevron-up" /></button
-                        ><button aria-label="Left" @click="remote('left')"><UiIcon name="chevron-left" /></button
-                        ><button class="dpad-ok" aria-label="Select" @click="remote('select')"><span>OK</span></button
-                        ><button aria-label="Right" @click="remote('right')"><UiIcon name="chevron-right" /></button
-                        ><button aria-label="Down" @click="remote('down')"><UiIcon name="chevron-down" /></button>
-                    </div>
-                    <div class="transport remote-transport">
-                        <button class="icon-button" aria-label="Previous" @click="remote('previous')">
-                            <UiIcon name="previous" /></button
-                        ><button
-                            class="icon-button"
-                            aria-label="Back ten seconds"
-                            @click="control({ action: 'seekBy', seconds: -10 })"
-                        >
-                            <UiIcon name="rewind" /><small>10</small></button
-                        ><button
-                            class="play-button"
-                            :aria-label="state.playback.paused ? 'Play' : 'Pause'"
-                            @click="control({ action: 'playpause' })"
-                        >
-                            <UiIcon :name="state.playback.paused ? 'play' : 'pause'" /></button
-                        ><button
-                            class="icon-button"
-                            aria-label="Forward ten seconds"
-                            @click="control({ action: 'seekBy', seconds: 10 })"
-                        >
-                            <UiIcon name="forward" /><small>10</small></button
-                        ><button class="icon-button" aria-label="Next" @click="remote('next')">
-                            <UiIcon name="next" />
-                        </button>
-                    </div>
-                    <div class="quick-actions">
-                        <button @click="remote('home')"><UiIcon name="home" /><small>Home</small></button
-                        ><button @click="remote('back')"><UiIcon name="back" /><small>Back</small></button
-                        ><button @click="remote('info')"><UiIcon name="info" /><small>Info</small></button
-                        ><button @click="remote('osd')"><UiIcon name="osd" /><small>OSD</small></button
-                        ><button @click="sendText"><UiIcon name="keyboard" /><small>Text</small></button>
-                    </div>
-                    <label class="volume remote-volume"
-                        ><UiIcon name="volume" /><input
-                            v-model.number="volumePosition"
-                            type="range"
-                            min="0"
-                            max="100"
-                            aria-label="Volume"
-                            @input="updateVolume"
-                            @change="finishVolume"
-                    /></label>
+                        max="100"
+                        aria-label="Volume"
+                        :style="{ '--progress': volumePosition + '%' }"
+                        @input="updateVolume"
+                        @change="finishVolume"
+                    /><span>{{ Math.round(volumePosition) }}</span>
                 </div>
             </section>
 
             <section v-else-if="view === 'settings'" class="page narrow-page">
-                <div class="page-heading">
-                    <div>
-                        <p class="eyebrow">Setup</p>
-                        <h1>Settings</h1>
-                    </div>
-                </div>
                 <VPNSettings />
                 <div class="settings-card">
                     <div class="settings-title">
@@ -661,71 +700,79 @@
                     </p>
                     <p v-if="playerError" class="error-text">{{ playerError }}</p>
                     <template v-if="playerInfo.player === 'kodi'">
-                    <div class="discovery-row">
-                        <div>
-                            <strong>Find Kodi automatically</strong
-                            ><span
-                                >Uses Kodi Zeroconf announcements, then checks known LAN devices on standard
-                                ports.</span
-                            >
+                        <div class="discovery-row">
+                            <div>
+                                <strong>Find Kodi automatically</strong
+                                ><span
+                                    >Uses Kodi Zeroconf announcements, then checks known LAN devices on standard
+                                    ports.</span
+                                >
+                            </div>
+                            <button class="button secondary" :disabled="discovering" @click="discoverKodi">
+                                {{ discovering ? "Searching…" : "Find devices" }}
+                            </button>
                         </div>
-                        <button class="button secondary" :disabled="discovering" @click="discoverKodi">
-                            {{ discovering ? "Searching…" : "Find devices" }}
-                        </button>
-                    </div>
-                    <div v-if="discoveredDevices.length" class="device-list">
-                        <button v-for="device in discoveredDevices" :key="device.address" @click="selectKodi(device)">
-                            <span class="device-icon">▰</span
-                            ><span
-                                ><strong>{{ device.name || device.host }}</strong
-                                ><small
-                                    >{{ device.address }} · {{ device.source
-                                    }}<template v-if="device.requiresAuth"> · password required</template></small
-                                ></span
-                            ><span>Use</span>
-                        </button>
-                    </div>
-                    <p v-else-if="discoveryComplete" class="muted">
-                        No Kodi device answered. Make sure HTTP control and Zeroconf announcements are enabled in Kodi,
-                        then try again.
-                    </p>
-                    <label class="field"
-                        ><span>Address</span
-                        ><input v-model="kodiForm.address" placeholder="http://192.168.1.50:8080/jsonrpc"
-                    /></label>
-                    <div class="field-row">
-                        <label class="field"
-                            ><span>Username</span><input v-model="kodiForm.username" autocomplete="username" /></label
-                        ><label class="field"
-                            ><span>Password</span
-                            ><input
-                                v-model="kodiForm.password"
-                                type="password"
-                                autocomplete="current-password"
-                                :placeholder="status?.kodi?.passwordConfigured ? 'Saved — leave blank to keep' : ''"
-                        /></label>
-                    </div>
-                    <div class="button-row">
-                        <button class="button secondary" :disabled="saving" @click="testKodi">Test connection</button
-                        ><button class="button primary" :disabled="saving" @click="saveKodi">Save Kodi</button>
-                    </div>
-                    <p v-if="settingsMessage" :class="settingsError ? 'error-text' : 'success-text'">
-                        {{ settingsMessage }}
-                    </p>
-                    <details>
-                        <summary>Kodi not found?</summary>
-                        <p>
-                            On Kodi, open Settings → Services → Control, enable HTTP control, and enter the address
-                            shown by Kodi. This is the only Kodi-side setup required.
+                        <div v-if="discoveredDevices.length" class="device-list">
+                            <button
+                                v-for="device in discoveredDevices"
+                                :key="device.address"
+                                @click="selectKodi(device)"
+                            >
+                                <span class="device-icon"><UiIcon name="tv" /></span
+                                ><span
+                                    ><strong>{{ device.name || device.host }}</strong
+                                    ><small
+                                        >{{ device.address }} · {{ device.source
+                                        }}<template v-if="device.requiresAuth"> · password required</template></small
+                                    ></span
+                                ><span>Use</span>
+                            </button>
+                        </div>
+                        <p v-else-if="discoveryComplete" class="muted">
+                            No Kodi device answered. Make sure HTTP control and Zeroconf announcements are enabled in
+                            Kodi, then try again.
                         </p>
-                    </details>
+                        <label class="field"
+                            ><span>Address</span
+                            ><input v-model="kodiForm.address" placeholder="http://192.168.1.50:8080/jsonrpc"
+                        /></label>
+                        <div class="field-row">
+                            <label class="field"
+                                ><span>Username</span
+                                ><input v-model="kodiForm.username" autocomplete="username" /></label
+                            ><label class="field"
+                                ><span>Password</span
+                                ><input
+                                    v-model="kodiForm.password"
+                                    type="password"
+                                    autocomplete="current-password"
+                                    :placeholder="
+                                        status?.kodi?.passwordConfigured ? 'Saved — leave blank to keep' : ''
+                                    "
+                            /></label>
+                        </div>
+                        <div class="button-row">
+                            <button class="button secondary" :disabled="saving" @click="testKodi">
+                                Test connection</button
+                            ><button class="button primary" :disabled="saving" @click="saveKodi">Save Kodi</button>
+                        </div>
+                        <p v-if="settingsMessage" :class="settingsError ? 'error-text' : 'success-text'">
+                            {{ settingsMessage }}
+                        </p>
+                        <details>
+                            <summary>Kodi not found?</summary>
+                            <p>
+                                On Kodi, open Settings → Services → Control, enable HTTP control, and enter the address
+                                shown by Kodi. This is the only Kodi-side setup required.
+                            </p>
+                        </details>
                     </template>
                 </div>
                 <div class="settings-card">
                     <div class="settings-title">
                         <div>
                             <h2>YouTube account</h2>
-                            <p>Optional personalized Home feed from your local browser session.</p>
+                            <p>Loads videos as you and personalizes Home.</p>
                         </div>
                         <span class="badge" :class="status?.account?.connected ? 'good' : ''">{{
                             status?.account?.connected ? "Connected" : "Optional"
@@ -743,9 +790,30 @@
                         </div>
                     </template>
                     <template v-else>
+                        <template v-if="importBrowsers.length">
+                            <p class="muted">
+                                Use the YouTube sign-in of a browser on this computer. Videos then load as your
+                                account, which avoids YouTube's "not a bot" refusals, and Home becomes personal.
+                            </p>
+                            <div class="button-row">
+                                <button
+                                    v-for="browser in importBrowsers"
+                                    :key="browser.id"
+                                    class="button primary"
+                                    :disabled="accountBusy"
+                                    @click="importAccount(browser)"
+                                >
+                                    {{ accountBusy ? "Connecting…" : `Use my ${browser.name} sign-in` }}
+                                </button>
+                            </div>
+                            <p class="muted small">
+                                Only YouTube and Google cookies are read and they stay on this computer. Chrome asks
+                                for your Mac password once to unlock them; Firefox does not.
+                            </p>
+                        </template>
                         <p class="muted">
-                            Open a normal, isolated Chrome window on the KodiYT-Remote computer. Sign in there once,
-                            return here, and finish connecting.
+                            {{ importBrowsers.length ? "Or sign in" : "Sign in" }} in a separate Chrome window on this
+                            computer, then return here and finish connecting.
                         </p>
                         <div v-if="browserAuth.ready" class="browser-instructions">
                             <strong>Chrome is open</strong
@@ -797,11 +865,7 @@
                             </p>
                         </div>
                         <span class="badge" :class="tmdbSettings.configured ? 'good' : ''">{{
-                            tmdbSettings.configured
-                                ? tmdbSettings.managed
-                                    ? "Managed"
-                                    : "Connected"
-                                : "Optional"
+                            tmdbSettings.configured ? (tmdbSettings.managed ? "Managed" : "Connected") : "Optional"
                         }}</span>
                     </div>
                     <details class="setup-guide">
@@ -827,8 +891,8 @@
                     </details>
                     <template v-if="tmdbSettings.managed">
                         <p class="muted">
-                            TMDB is configured by <code>TMDB_API_TOKEN</code>. Change that variable and restart
-                            KodiYT to replace it.
+                            TMDB is configured by <code>TMDB_API_TOKEN</code>. Change that variable and restart KodiYT
+                            to replace it.
                         </p>
                     </template>
                     <template v-else>
@@ -871,66 +935,64 @@
                     </div>
                     <p v-if="tmdbMessage" :class="tmdbError ? 'error-text' : 'success-text'">{{ tmdbMessage }}</p>
                     <p class="settings-footnote">
-                        The token stays on this computer, is never shown again, and is used only for TMDB requests. TMDB is free for non-commercial use with attribution.
+                        The token stays on this computer, is never shown again, and is used only for TMDB requests. TMDB
+                        is free for non-commercial use with attribution.
                     </p>
                 </div>
             </section>
         </main>
 
+        <div v-if="showMiniPlayer" class="mini-player">
+            <button class="mini-main" aria-label="Open now playing" @click="openNowPlaying">
+                <img :src="state.nowPlaying.poster || state.nowPlaying.thumbnail" alt="" /><span
+                    ><strong>{{ state.nowPlaying.title }}</strong
+                    ><small>{{ state.nowPlaying.channelName || nowPlayingKicker }}</small></span
+                >
+            </button>
+            <button
+                class="mini-toggle"
+                :aria-label="state.playback.paused ? 'Play' : 'Pause'"
+                @click="control({ action: 'playpause' })"
+            >
+                <UiIcon :name="state.playback.paused ? 'play' : 'pause'" class="solid" />
+            </button>
+            <i class="mini-progress" :style="{ width: progress + '%' }" />
+        </div>
+
         <div v-if="toast" class="toast" :class="toast.error ? 'toast-error' : ''">{{ toast.message }}</div>
 
-        <nav v-if="mode === 'youtube'" class="bottom-nav" aria-label="YouTube navigation">
-            <button :class="{ active: view === 'home' || view === 'channel' }" @click="navigate('home')">
-                <span><UiIcon name="home" /></span>Home
+        <div v-if="textSheet" class="sheet-backdrop" @click.self="textSheet = false">
+            <form class="sheet" @submit.prevent="submitText">
+                <h2>Send text to the player</h2>
+                <p class="muted">Fills the text field that is open on the TV, such as a search box.</p>
+                <input
+                    ref="textInput"
+                    v-model="textValue"
+                    aria-label="Text to send"
+                    placeholder="Type here"
+                    autocomplete="off"
+                    enterkeyhint="send"
+                />
+                <div class="button-row">
+                    <button type="button" class="button secondary" @click="textSheet = false">Cancel</button
+                    ><button class="button primary" :disabled="!textValue.trim()">Send</button>
+                </div>
+            </form>
+        </div>
+
+        <nav class="bottom-nav" aria-label="Main navigation">
+            <button :class="{ active: mainTab === 'youtube' }" @click="setMode('youtube')">
+                <span><UiIcon name="play" /></span>YouTube
             </button>
-            <button :class="{ active: view === 'search' }" @click="navigate('search')"><span><UiIcon name="search" /></span>Search</button>
-            <button :class="{ active: view === 'queue' }" @click="navigate('queue')">
-                <span><UiIcon name="queue" /></span>Queue<i v-if="state.queue.length">{{ state.queue.length }}</i>
+            <button :class="{ active: mainTab === 'kodi' }" @click="setMode('kodi')">
+                <span><UiIcon name="library" /></span>Library
             </button>
-            <button @click="setMode('kodi')"><span><UiIcon name="library" /></span>Library</button>
-            <button @click="setMode('requests')"><span><UiIcon name="add" /></span>Requests</button>
-        </nav>
-        <nav v-else-if="mode === 'kodi'" class="bottom-nav" aria-label="Library navigation">
-            <button
-                :class="{ active: view === 'kodi-library' && libraryType === 'movies' }"
-                @click="openLibrary('movies')"
-            >
-                <span><UiIcon name="film" /></span>Movies
+            <button :class="{ active: mainTab === 'requests' }" @click="setMode('requests')">
+                <span><UiIcon name="download" /></span>Requests
             </button>
-            <button
-                :class="{ active: view === 'kodi-library' && libraryType === 'tvshows' }"
-                @click="openLibrary('tvshows')"
-            >
-                <span><UiIcon name="tv" /></span>TV Shows
+            <button :class="{ active: mainTab === 'remote' }" @click="navigate('remote')">
+                <span><UiIcon name="remote" /></span>Remote
             </button>
-            <button :class="{ active: view === 'remote' }" @click="navigate('remote')"><span><UiIcon name="remote" /></span>Remote</button>
-            <button @click="setMode('requests')"><span><UiIcon name="add" /></span>Requests</button>
-            <button v-if="canNavigateBackInKodi" aria-label="Back" @click="navigateBackInKodi">
-                <span><UiIcon name="chevron-left" /></span>Back
-            </button>
-            <button v-else @click="setMode('youtube')"><span><UiIcon name="play" /></span>YouTube</button>
-        </nav>
-        <nav v-else-if="mode === 'requests'" class="bottom-nav" aria-label="Request navigation">
-            <button
-                :class="{ active: view === 'request-browser' && requestSection === 'movies' }"
-                @click="openRequests('movies')"
-            >
-                <span><UiIcon name="film" /></span>Movies
-            </button>
-            <button
-                :class="{ active: view === 'request-browser' && requestSection === 'tvshows' }"
-                @click="openRequests('tvshows')"
-            >
-                <span><UiIcon name="tv" /></span>TV Shows
-            </button>
-            <button
-                :class="{ active: view === 'request-browser' && requestSection === 'activity' }"
-                @click="openRequests('activity')"
-            >
-                <span><UiIcon name="download" /></span>Activity
-            </button>
-            <button @click="setMode('kodi')"><span><UiIcon name="library" /></span>Library</button>
-            <button @click="setMode('youtube')"><span><UiIcon name="play" /></span>YouTube</button>
         </nav>
     </div>
 </template>
@@ -971,13 +1033,25 @@ const iconPaths = {
     film: "M4 5h16v14H4z M8 5v14 M16 5v14 M4 9.5h4 M4 14.5h4 M16 9.5h4 M16 14.5h4",
     library: "M5 4v16 M9.5 4v16 M13.5 5.5l5 13.5",
     volume: "M4 10v4h4l5 4V6L8 10z M16 9a4 4 0 0 1 0 6 M18 6a8 8 0 0 1 0 12",
+    mute: "M4 10v4h4l5 4V6L8 10z M16.5 9.5l5 5 M21.5 9.5l-5 5",
+    menu: "M4 7h16 M4 12h16 M4 17h16",
+    close: "M6 6l12 12 M18 6 6 18",
+    stop: "M7 7h10v10H7z",
+    more: "M12 5.5v.1 M12 12v.1 M12 18.5v.1",
+    check: "M5 12.5l4.5 4.5L19 7.5",
+    grid: "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z",
+    rows: "M4 5h16v6H4z M4 14h16v6H4z",
+    refresh: "M19 12a7 7 0 1 1-2.2-5.1 M19 4v4h-4",
+    replay: "M9 6h3a7 7 0 1 1-7 7 M12 3 9 6l3 3",
+    skip: "M15 6h-3a7 7 0 1 0 7 7 M12 3l3 3-3 3",
 };
 const UiIcon = defineComponent({
-    props: { name: { type: String, required: true } },
+    props: { name: { type: String, required: true }, label: { type: String, default: "" } },
     setup(props) {
         return () =>
             h("svg", { class: "ui-icon", viewBox: "0 0 24 24", "aria-hidden": "true" }, [
                 h("path", { d: iconPaths[props.name] || iconPaths.info }),
+                props.label ? h("text", { x: 12, y: 15.4, "text-anchor": "middle" }, props.label) : null,
             ]);
     },
 });
@@ -1018,7 +1092,7 @@ const MediaGrid = defineComponent({
                                   },
                                   [
                                       h("img", { src: item.thumbnail, alt: "", loading: "lazy" }),
-                                      h("span", { class: "play-overlay" }, "▶"),
+                                      h("span", { class: "play-overlay" }, h(UiIcon, { name: "play", class: "solid" })),
                                       item.duration ? h("small", formatTime(item.duration)) : null,
                                   ],
                               ),
@@ -1048,23 +1122,21 @@ const MediaGrid = defineComponent({
                                                   openMenu.value = openMenu.value === item.id ? null : item.id;
                                               },
                                           },
-                                          "⋮",
+                                          h(UiIcon, { name: "more" }),
                                       ),
                                       openMenu.value === item.id
                                           ? h(
                                                 "div",
                                                 { class: "action-menu", onClick: event => event.stopPropagation() },
                                                 [
-                                                    h(
-                                                        "button",
-                                                        { onClick: event => action(event, "queue", item) },
-                                                        "＋ Add to queue",
-                                                    ),
-                                                    h(
-                                                        "button",
-                                                        { onClick: event => action(event, "download", item) },
-                                                        "↓ Download to phone",
-                                                    ),
+                                                    h("button", { onClick: event => action(event, "queue", item) }, [
+                                                        h(UiIcon, { name: "queue" }),
+                                                        "Add to queue",
+                                                    ]),
+                                                    h("button", { onClick: event => action(event, "download", item) }, [
+                                                        h(UiIcon, { name: "download" }),
+                                                        "Download to phone",
+                                                    ]),
                                                 ],
                                             )
                                           : null,
@@ -1092,7 +1164,12 @@ const libraryError = ref("");
 const selectedItem = ref(null);
 const detailLoading = ref(false);
 const expandedSeasons = ref(new Set());
-const kodiNavigationHistory = ref([]);
+const settingsReturn = ref("home");
+const lastYoutubeView = ref("home");
+const textSheet = ref(false);
+const textValue = ref("");
+const textInput = ref(null);
+const volumeBeforeMute = ref(50);
 const loading = ref(true);
 const loadingMore = ref(false);
 const searching = ref(false);
@@ -1149,6 +1226,7 @@ const discoveryComplete = ref(false);
 const discoveredDevices = ref([]);
 const browserAuth = ref({ supported: true, ready: false });
 const browserChecked = ref(false);
+const importBrowsers = ref([]);
 const accountBusy = ref(false);
 const accountMessage = ref("");
 const accountError = ref(false);
@@ -1173,7 +1251,36 @@ const activeSource = computed(() =>
         : state.value.nowPlaying.source ||
           (/^[\w-]{11}$/.test(String(state.value.nowPlaying.id || "")) ? "youtube" : "kodi"),
 );
-const canNavigateBackInKodi = computed(() => kodiNavigationHistory.value.length > 0);
+const mainTab = computed(() => (view.value === "remote" ? "remote" : view.value === "settings" ? "" : mode.value));
+const sectionTabs = computed(() => {
+    if (view.value === "remote" || view.value === "settings") return [];
+    if (mode.value === "kodi")
+        return [
+            { id: "movies", label: "Movies", active: libraryType.value === "movies", go: () => openLibrary("movies") },
+            {
+                id: "tvshows",
+                label: "TV Shows",
+                active: libraryType.value === "tvshows",
+                go: () => openLibrary("tvshows"),
+            },
+        ];
+    if (mode.value === "requests")
+        return [
+            { id: "movies", label: "Movies" },
+            { id: "tvshows", label: "TV Shows" },
+            { id: "activity", label: "Activity" },
+        ].map(tab => ({ ...tab, active: requestSection.value === tab.id, go: () => openRequests(tab.id) }));
+    return [
+        { id: "home", label: "Home", active: view.value === "home" || view.value === "channel" },
+        { id: "search", label: "Search", active: view.value === "search" },
+        { id: "queue", label: "Queue", active: view.value === "queue", badge: state.value.queue.length },
+    ].map(tab => ({ ...tab, go: () => navigate(tab.id) }));
+});
+const showMiniPlayer = computed(() => Boolean(state.value.nowPlaying) && !["queue", "remote"].includes(view.value));
+const nowPlayingKicker = computed(() => {
+    if (activeSource.value !== "kodi") return "YouTube";
+    return state.value.nowPlaying?.mediaType === "episode" ? "Episode" : "Movie";
+});
 const segmentGradient = computed(() => {
     const duration = Number(state.value.playback.duration) || 0;
     if (!duration || !state.value.sponsorSegments?.length) return "linear-gradient(transparent, transparent)";
@@ -1495,11 +1602,8 @@ async function openChannel(item) {
 }
 function navigate(next) {
     const focusSearch = next === "search" && view.value === "search";
-    if (mode.value === "kodi") {
-        if (["kodi-library", "remote"].includes(next)) kodiNavigationHistory.value = [];
-        else if (next === "settings" && view.value !== next)
-            kodiNavigationHistory.value = [...kodiNavigationHistory.value, view.value];
-    }
+    if (next === "settings" && view.value !== "settings") settingsReturn.value = view.value;
+    if (["home", "search", "queue"].includes(next)) lastYoutubeView.value = next;
     view.value = next;
     if (focusSearch) nextTick(() => searchInput.value?.focus());
     if (next === "settings") void Promise.all([refreshBrowserAuth(), refreshTmdbSettings()]);
@@ -1510,18 +1614,21 @@ function goToModeHome() {
     else if (mode.value === "requests") openRequests(requestSection.value);
     else navigate("home");
 }
-function navigateBackInKodi() {
-    const history = [...kodiNavigationHistory.value];
-    const previous = history.pop();
-    if (!previous) return;
-    kodiNavigationHistory.value = history;
-    view.value = previous;
-    window.scrollTo({ top: 0, behavior: "smooth" });
+function toggleSettings() {
+    navigate(view.value === "settings" ? settingsReturn.value : "settings");
+}
+function openNowPlaying() {
+    if (activeSource.value !== "youtube") return navigate("remote");
+    mode.value = "youtube";
+    localStorage.setItem("kodiyt-remote:mode", "youtube");
+    navigate("queue");
 }
 function setMode(next) {
+    // Tapping the tab you are already in goes to its first page.
+    const reselected = mode.value === next && view.value !== "remote" && view.value !== "settings";
     mode.value = next;
     localStorage.setItem("kodiyt-remote:mode", next);
-    if (next === "youtube") navigate("home");
+    if (next === "youtube") navigate(reselected ? "home" : lastYoutubeView.value);
     else if (next === "kodi") void openLibrary(libraryType.value);
     else openRequests(requestSection.value);
 }
@@ -1563,7 +1670,6 @@ function toggleSeason(number) {
     expandedSeasons.value = next;
 }
 async function openKodiItem(item) {
-    kodiNavigationHistory.value = [...kodiNavigationHistory.value, view.value];
     view.value = "kodi-detail";
     detailLoading.value = true;
     selectedItem.value = null;
@@ -1607,9 +1713,108 @@ async function remote(action, value) {
         showToast(error.message, true);
     }
 }
-function sendText() {
-    const value = window.prompt("Send text to the player");
-    if (value) void remote("text", value);
+let repeatDelay;
+let repeatInterval;
+let inputBusy = false;
+async function tap(action) {
+    navigator.vibrate?.(8);
+    inputBusy = true;
+    try {
+        await remote(action);
+    } finally {
+        inputBusy = false;
+    }
+}
+// The pad works like a clickpad: press an edge or the centre, hold an edge to
+// repeat, or swipe anywhere on it to move step by step.
+let padGesture = null;
+let suppressPadClick = false;
+function stopRepeat() {
+    clearTimeout(repeatDelay);
+    clearInterval(repeatInterval);
+}
+function padDown(event) {
+    if (event.button) return;
+    suppressPadClick = false;
+    padGesture = { x: event.clientX, y: event.clientY };
+    stopRepeat();
+    const direction = event.target.closest?.(".dpad-dir")?.dataset.direction;
+    if (!direction) return;
+    repeatDelay = setTimeout(() => {
+        suppressPadClick = true;
+        void tap(direction);
+        repeatInterval = setInterval(() => {
+            if (!inputBusy) void tap(direction);
+        }, 140);
+    }, 420);
+}
+function padMove(event) {
+    if (!padGesture) return;
+    const dx = event.clientX - padGesture.x;
+    const dy = event.clientY - padGesture.y;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 34) return;
+    stopRepeat();
+    suppressPadClick = true;
+    padGesture = { x: event.clientX, y: event.clientY };
+    void tap(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "down" : "up");
+}
+function padUp() {
+    padGesture = null;
+    stopRepeat();
+}
+// A press that turned into a hold or a swipe must not also count as a click.
+function padClick(event) {
+    if (!suppressPadClick) return;
+    suppressPadClick = false;
+    event.stopPropagation();
+    event.preventDefault();
+}
+function toggleMute() {
+    if (volumePosition.value > 0) {
+        volumeBeforeMute.value = volumePosition.value;
+        volumePosition.value = 0;
+    } else volumePosition.value = volumeBeforeMute.value || 50;
+    updateVolume();
+    void finishVolume();
+}
+function openTextSheet() {
+    textValue.value = "";
+    textSheet.value = true;
+    nextTick(() => textInput.value?.focus());
+}
+function submitText() {
+    const value = textValue.value.trim();
+    if (!value) return;
+    textSheet.value = false;
+    void remote("text", value);
+}
+const remoteKeys = {
+    ArrowUp: "up",
+    ArrowDown: "down",
+    ArrowLeft: "left",
+    ArrowRight: "right",
+    Backspace: "back",
+    Escape: "back",
+};
+function onRemoteKey(event) {
+    if (textSheet.value) {
+        if (event.key === "Escape") textSheet.value = false;
+        return;
+    }
+    if (view.value !== "remote" || event.metaKey || event.ctrlKey || event.altKey) return;
+    const tag = event.target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    const onButton = tag === "BUTTON";
+    if (remoteKeys[event.key]) {
+        event.preventDefault();
+        void tap(remoteKeys[event.key]);
+    } else if (event.key === "Enter" && !onButton) {
+        event.preventDefault();
+        void tap("select");
+    } else if (event.key === " " && !onButton) {
+        event.preventDefault();
+        void control({ action: "playpause" });
+    } else if (event.key === "m") toggleMute();
 }
 async function testKodi() {
     saving.value = true;
@@ -1714,7 +1919,25 @@ function selectKodi(device) {
     settingsError.value = false;
     settingsMessage.value = `${device.name || device.host} selected. Test the connection, then save it.`;
 }
+async function importAccount(browser) {
+    accountBusy.value = true;
+    accountError.value = false;
+    accountMessage.value = `Reading your YouTube sign-in from ${browser.name}…`;
+    try {
+        await api.importAccount(browser.id);
+        accountMessage.value = "YouTube connected. Videos now load as your account.";
+        await Promise.all([refreshStatus(), loadHome(), refreshBrowserAuth()]);
+    } catch (error) {
+        accountError.value = true;
+        accountMessage.value = error.message;
+    } finally {
+        accountBusy.value = false;
+    }
+}
 async function refreshBrowserAuth() {
+    api.accountImportOptions()
+        .then(options => (importBrowsers.value = options.browsers ?? []))
+        .catch(() => {});
     try {
         browserAuth.value = await api.browserAuth();
         browserChecked.value = true;
@@ -1812,6 +2035,7 @@ watch(
     () => void loadWatchContext(),
 );
 onMounted(async () => {
+    window.addEventListener("keydown", onRemoteKey);
     nowPlayingSession = createNowPlayingSession({
         getMedia: () => ({ ...state.value.nowPlaying, ...state.value.playback }),
         control,
@@ -1830,6 +2054,8 @@ onMounted(async () => {
     }
 });
 onUnmounted(() => {
+    window.removeEventListener("keydown", onRemoteKey);
+    stopRepeat();
     socket?.close();
     homeObserver?.disconnect();
     nowPlayingSession?.destroy();

@@ -54,6 +54,11 @@ impl YtSession {
         routes::router(self.service.clone())
     }
 
+    /// The stored session's `Cookie` header, for in-process use only (stream lookups).
+    pub fn cookie_header(&self) -> Option<String> {
+        self.service.cookie_header()
+    }
+
     /// Session summary as returned by `GET /api/ytsync/session` (cookie names only, no values).
     pub fn session_info(&self) -> serde_json::Value {
         self.service.session_info()

@@ -155,7 +155,7 @@ pub fn download_filenames(requested_title: Option<&str>) -> (String, String) {
 fn friendly_lookup_error(error: anyhow::Error) -> anyhow::Error {
     let text = error.to_string();
     if text.contains("not a bot") {
-        anyhow!("YouTube asked for a sign-in check and refused this video for now. Try again in a moment; connecting your YouTube account in Settings avoids this.")
+        anyhow!("YouTube asked for a sign-in check and refused this video for now. Try again in a moment; connecting your YouTube account in Settings avoids this, and updating yt-dlp often helps.")
     } else {
         error
     }
@@ -172,11 +172,28 @@ pub struct YtDlp {
     ffmpeg_bin: String,
     timeout: Duration,
     stream_cache: Mutex<HashMap<String, CachedStream>>,
+    /// Cookie file of the connected YouTube account; used when it exists.
+    cookies_file: Option<std::path::PathBuf>,
+    /// Set after an anonymous lookup was refused and the account succeeded.
+    prefer_account_until: Mutex<Option<Instant>>,
 }
+
+const PREFER_ACCOUNT_FOR: Duration = Duration::from_secs(30 * 60);
 
 impl YtDlp {
     pub fn new(bin: String, ffmpeg_bin: String, timeout: Duration) -> Self {
-        Self { bin, ffmpeg_bin, timeout, stream_cache: Mutex::new(HashMap::new()) }
+        Self { bin, ffmpeg_bin, timeout, stream_cache: Mutex::new(HashMap::new()), cookies_file: None, prefer_account_until: Mutex::new(None) }
+    }
+
+    /// Lookups run as the connected account while this file exists.
+    pub fn with_cookies_file(mut self, path: std::path::PathBuf) -> Self {
+        self.cookies_file = Some(path);
+        self
+    }
+
+    /// Forget resolved streams, e.g. after the account changed.
+    pub fn clear_cache(&self) {
+        self.stream_cache.lock().clear();
     }
 
     /// Run yt-dlp and return its stdout. Arguments are passed directly
@@ -277,15 +294,45 @@ impl YtDlp {
             // already avoids, and the manifests are never played; skipping both saves seconds.
             let quick = ["--no-warnings", "--no-playlist", "--no-js-runtimes", "--extractor-args", "youtube:skip=hls,dash,translated_subs", "-f", format, "-g", &watch];
             let full = ["--no-warnings", "--no-playlist", "-f", format, "-g", &watch];
-            match self.run(&quick).await {
-                Ok(stdout) => stdout,
-                // Older yt-dlp versions do not know the quick options, and YouTube sometimes
-                // answers one lookup with a bot check that the next one passes.
-                Err(_) => match self.run(&full).await {
+            // Anonymous lookups are the fastest. When YouTube refuses one (its "not a bot"
+            // check), the connected account is used, which is not challenged that way, and it
+            // stays first choice for a while. Account lookups need the full, slower path.
+            let cookies = self.cookies_file.as_ref().filter(|path| path.is_file()).map(|path| path.to_string_lossy().into_owned());
+            let as_account = || async {
+                let cookies = cookies.as_deref()?;
+                let mut args = full.to_vec();
+                args.splice(0..0, ["--cookies", cookies]);
+                match self.run(&args).await {
+                    Ok(stdout) => {
+                        *self.prefer_account_until.lock() = Some(Instant::now() + PREFER_ACCOUNT_FOR);
+                        Some(stdout)
+                    }
+                    Err(error) => {
+                        tracing::warn!("YouTube lookup as the connected account failed: {error}");
+                        None
+                    }
+                }
+            };
+            let prefer_account = cookies.is_some() && self.prefer_account_until.lock().is_some_and(|until| until > Instant::now());
+            let first = if prefer_account { as_account().await } else { None };
+            match first {
+                Some(stdout) => stdout,
+                None => match self.run(&quick).await {
                     Ok(stdout) => stdout,
                     Err(_) => {
-                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                        self.run(&quick).await.map_err(friendly_lookup_error)?
+                        let second = if prefer_account { None } else { as_account().await };
+                        match second {
+                            Some(stdout) => stdout,
+                            // Older yt-dlp versions do not know the quick options, and a
+                            // refused lookup often passes on the next try.
+                            None => match self.run(&full).await {
+                                Ok(stdout) => stdout,
+                                Err(_) => {
+                                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                                    self.run(&quick).await.map_err(friendly_lookup_error)?
+                                }
+                            },
+                        }
                     }
                 },
             }
@@ -554,5 +601,37 @@ mod tests {
         assert_eq!(runs, 2, "second resolve must come from the cache");
         assert_eq!(yt.channel("failchannel").await.unwrap_err().to_string(), "yt-dlp failed: ERROR: boom");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A refused anonymous lookup falls back to the account, which then stays first choice.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refused_lookups_use_the_account() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("yt-dlp");
+        let log = dir.path().join("log");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n  *--cookies*) echo account >> '{0}'; echo 'https://cdn.example/v'; echo 'https://cdn.example/a' ;;\n  *) echo anonymous >> '{0}'; echo 'ERROR: Sign in to confirm you are not a bot' >&2; exit 1 ;;\nesac\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cookies = dir.path().join("cookies.txt");
+        let yt = YtDlp::new(script.to_string_lossy().into_owned(), "ffmpeg".into(), Duration::from_secs(10)).with_cookies_file(cookies.clone());
+
+        // Without an account the refusal is reported in plain words.
+        let error = yt.resolve_streams("abcdefghijk", true).await.unwrap_err().to_string();
+        assert!(error.contains("sign-in check"), "{error}");
+
+        std::fs::write(&cookies, "# Netscape HTTP Cookie File\n").unwrap();
+        std::fs::write(&log, "").unwrap();
+        let (video, audio) = yt.resolve_streams("abcdefghijk", true).await.unwrap();
+        assert_eq!((video.as_str(), audio.as_deref()), ("https://cdn.example/v", Some("https://cdn.example/a")));
+        yt.resolve_streams("bbbbbbbbbbb", true).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "anonymous\naccount\naccount\n");
     }
 }

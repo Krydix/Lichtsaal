@@ -219,6 +219,9 @@ impl Server {
         .await?;
         // Created after the gateway so the session store finds the installation secret.
         let youtube = YtSession::new(YtSessionConfig::from_env(config.data_dir.clone())).await?;
+        if let Some(header) = youtube.cookie_header() {
+            gateway::use_stored_account_for_lookups(&config.data_dir, &header);
+        }
 
         let vpn = VpnManager::start(config.data_dir.clone())?;
         let media = Media::start(

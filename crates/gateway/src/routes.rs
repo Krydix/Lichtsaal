@@ -61,6 +61,7 @@ pub(crate) fn router(core: Arc<Core>) -> Router {
         .route("/api/status", any(status))
         .route("/api/stream/{token}", api(get(stream).head(stream)))
         .route("/api/account/session", api(get(account_session).delete(account_disconnect)))
+        .route("/api/account/import", api(get(account_import_options).post(account_import)))
         .route("/api/account/browser", api(get(browser_status).delete(browser_stop)))
         .route("/api/account/browser/start", api(post(browser_start)))
         .route("/api/account/browser/complete", api(post(browser_complete)))
@@ -122,6 +123,7 @@ async fn account_session(State(core): Shared) -> ApiResult {
 
 async fn account_disconnect(State(core): Shared) -> ApiResult {
     let (upstream_ok, payload) = core.connector.delete_session().await?;
+    core.forget_account();
     Ok(json_response(if upstream_ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }, &payload))
 }
 
@@ -141,12 +143,22 @@ async fn browser_complete(State(core): Shared) -> ApiResult {
     if cookies.is_empty() {
         return Err(ApiError::new("No YouTube cookies were found. Finish signing in, then try again."));
     }
-    if !core.connector.health().await {
-        return Err(ApiError::new("The local YouTube account service could not be started."));
-    }
-    let payload = core.connector.import_session(&cookies).await?;
+    let payload = core.adopt_account(&cookies).await?;
     core.browser.stop().await;
     Ok(ok_json(&payload))
+}
+
+/// Browsers whose YouTube sign-in can be imported.
+async fn account_import_options() -> Response {
+    ok_json(&json!({ "browsers": crate::browser_import::installed() }))
+}
+
+/// Connects the account from a browser the user is already signed in with.
+async fn account_import(State(core): Shared, body: Body) -> ApiResult {
+    let body = read_json(body).await?;
+    let browser = body["browser"].as_str().unwrap_or("");
+    let cookies = crate::browser_import::read(browser).await?;
+    Ok(ok_json(&core.adopt_account(&cookies).await?))
 }
 
 async fn browser_stop(State(core): Shared) -> Response {

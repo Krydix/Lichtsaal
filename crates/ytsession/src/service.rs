@@ -58,7 +58,7 @@ impl Service {
         })
     }
 
-    fn cookie_header(&self) -> Option<String> {
+    pub(crate) fn cookie_header(&self) -> Option<String> {
         lock(&self.state).cookie_header().map(str::to_owned)
     }
 

@@ -104,6 +104,8 @@ export const api = {
     deleteMediaIndexer: id =>
         request(`/api/media/v1/settings/indexers/${encodeURIComponent(id)}`, { method: "DELETE" }),
     youtubeSession: () => request("/api/account/session"),
+    accountImportOptions: () => request("/api/account/import"),
+    importAccount: browser => request("/api/account/import", { method: "POST", body: JSON.stringify({ browser }) }),
     browserAuth: () => request("/api/account/browser"),
     startBrowserAuth: () => request("/api/account/browser/start", { method: "POST" }),
     completeBrowserAuth: () => request("/api/account/browser/complete", { method: "POST" }),
