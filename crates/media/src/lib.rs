@@ -235,16 +235,15 @@ impl Media {
 /// Keeps the download supervisor in step with the gate and wakes the
 /// acquisition jobs that were waiting for the VPN when it opens.
 async fn watch_gate(gate: Arc<dyn VpnGate>, supervisor: Supervisor, service: Service, cancel: CancellationToken) {
-    let mut was_open = false;
     loop {
         let open = gate.net().is_some();
         supervisor.sync_gate().await;
-        if open && !was_open
-            && let Err(error) = service.wake_acquisition_jobs().await
-        {
+        // Woken on every pass while the gate is open, not only when it is seen opening: a
+        // short drop can come and go between two looks, and a job that parked itself during
+        // it would otherwise sit out its whole waiting time.
+        if open && let Err(error) = service.wake_acquisition_jobs().await {
             tracing::error!(%error, "wake VPN-gated acquisition jobs");
         }
-        was_open = open;
         tokio::select! {
             _ = cancel.cancelled() => return,
             _ = gate.changed() => {}

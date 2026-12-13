@@ -135,7 +135,7 @@ async fn search_returns_fast_results_without_waiting_for_a_slow_indexer() {
     assert!(result.items[0].download_url.starts_with("magnet:"));
     assert_eq!(result.indexers.len(), 2);
     assert_eq!(result.indexers[0].indexer_name, "1337x");
-    assert_eq!(result.indexers[0].error, "did not respond within the 40ms fast-result window; returned faster indexer results without waiting");
+    assert_eq!(result.indexers[0].error, "was slower than the other sources and was left out");
     assert_eq!(result.indexers[1].result_count, 1);
 }
 

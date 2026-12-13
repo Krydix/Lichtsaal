@@ -1138,7 +1138,13 @@ impl Inner {
                         let episodes = tokio::time::timeout(METADATA_TIMEOUT, lookup).await.unwrap_or_default();
                         let mut cache = inner.metadata.lock();
                         cache.pending.remove(&key);
-                        cache.file.seasons.insert(key, SeasonEntry { fetched_at: now_seconds(), episodes });
+                        match cache.file.seasons.get_mut(&key) {
+                            // A lookup that failed must not wipe the names already known.
+                            Some(known) if episodes.is_empty() => known.fetched_at = now_seconds(),
+                            _ => {
+                                cache.file.seasons.insert(key, SeasonEntry { fetched_at: now_seconds(), episodes });
+                            }
+                        }
                     }
                 }
             }
@@ -1418,8 +1424,20 @@ impl Player for LocalPlayer {
         self.inner.output()?.set_volume(clamped)
     }
 
-    async fn input(&self, _action: InputAction) -> Result<()> {
-        Ok(())
+    /// There are no menus to move through, so the remote's pad controls playback:
+    /// up and down change the volume, left and right skip ten seconds, the centre pauses.
+    async fn input(&self, action: InputAction) -> Result<()> {
+        let output = self.inner.output()?;
+        let state = output.state();
+        let volume = if state.volume.is_finite() { state.volume } else { 100.0 };
+        match action {
+            InputAction::Up => output.set_volume((volume + 5.0).clamp(0.0, 100.0)),
+            InputAction::Down => output.set_volume((volume - 5.0).clamp(0.0, 100.0)),
+            InputAction::Left if state.active => output.seek_to((state.position - 10.0).max(0.0)),
+            InputAction::Right if state.active => output.seek_to(state.position + 10.0),
+            InputAction::Select if state.active => output.set_paused(!state.paused),
+            _ => Ok(()),
+        }
     }
 
     async fn send_text(&self, _text: &str) -> Result<()> {

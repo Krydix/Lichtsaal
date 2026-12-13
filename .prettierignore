@@ -1,3 +1,7 @@
 dist
 node_modules
 .local-data
+target
+crates
+.claude
+pnpm-lock.yaml

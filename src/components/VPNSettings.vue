@@ -8,7 +8,9 @@
                     keeps its normal connection.
                 </p>
             </div>
-            <span class="badge" :class="status.gateOpen ? 'good' : status.configured ? 'warn' : ''">{{ statusLabel }}</span>
+            <span class="badge" :class="status.gateOpen ? 'good' : status.configured ? 'warn' : ''">{{
+                statusLabel
+            }}</span>
         </div>
 
         <div v-if="status.configured" class="vpn-status-grid">
@@ -64,7 +66,10 @@
                     <li>
                         <div>
                             <strong>Get an access token</strong>
-                            <span>Sign in at NordVPN, open “Set up NordVPN manually” and choose “Generate new token”.</span>
+                            <span
+                                >Sign in at NordVPN, open “Set up NordVPN manually” and choose “Generate new
+                                token”.</span
+                            >
                         </div>
                         <a class="button secondary" :href="nordTokenUrl" target="_blank" rel="noreferrer noopener">
                             Open NordVPN ↗
@@ -112,7 +117,9 @@
                         spellcheck="false"
                         placeholder="Paste or drop the .conf file from your VPN provider"
                     />
-                    <small class="field-hint">Most providers offer this file under “WireGuard” or “manual setup”.</small>
+                    <small class="field-hint"
+                        >Most providers offer this file under “WireGuard” or “manual setup”.</small
+                    >
                 </label>
                 <div class="button-row">
                     <button v-if="status.configured" class="button secondary" type="button" @click="editing = false">

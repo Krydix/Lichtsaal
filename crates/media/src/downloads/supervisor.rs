@@ -174,9 +174,13 @@ impl Supervisor {
         if self.inner.gate.net().is_none() {
             return Err(self.closed_error());
         }
-        let (mut download, candidate) = self.inner.service.prepare_torrent_acquisition(request_id, candidate_id).await?;
+        // Checked before anything is stored: a stored download is picked up again by the
+        // restore loop, which would start it without this check.
+        if let Ok(candidate) = self.inner.service.torrent_source(candidate_id).await {
+            self.check_disk_space(candidate.size)?;
+        }
+        let (mut download, _) = self.inner.service.prepare_torrent_acquisition(request_id, candidate_id).await?;
         self.inner.needs_pause_sweep.store(true, Ordering::SeqCst);
-        self.check_disk_space(candidate.size)?;
         self.ensure_running().await?;
         if let Err(error) = self.attach(download.clone()).await {
             if !matches!(error, AppError::VpnClosed(_) | AppError::Cancelled) {
@@ -198,8 +202,11 @@ impl Supervisor {
         let available = stats.f_bavail.saturating_mul(stats.f_frsize);
         let required = (payload_bytes as u64).saturating_add(self.inner.config.min_free_bytes);
         if available < required {
+            let gigabytes = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1_073_741_824.0);
             return Err(AppError::invalid(format!(
-                "insufficient torrent disk space: need {required} bytes including reserve, have {available}"
+                "not enough free disk space: this release needs {} including the reserve, but only {} are free",
+                gigabytes(required),
+                gigabytes(available)
             )));
         }
         Ok(())
@@ -342,6 +349,11 @@ impl Supervisor {
         if !self.is_current(run_id) {
             return Err(self.closed_error());
         }
+        // The caller may have read this download a moment ago. If it failed, finished or was
+        // cancelled since, starting it again would bring a dead download back to life.
+        if self.inner.service.get_download(&download.id).await.is_ok_and(|stored| stored.state != download.state) {
+            return Ok(());
+        }
         let source = self.inner.service.torrent_source(&download.candidate_id).await?;
         if download.info_hash.is_empty() {
             download.info_hash = source.info_hash.trim().to_lowercase();
@@ -367,7 +379,7 @@ impl Supervisor {
             last_stats: handle.stats(),
             last_sample: now,
             last_completed_bytes: download.completed_bytes,
-            last_progress_at: initial_progress_at(&download, now),
+            last_progress_at: initial_progress_at(&download, now, self.inner.config.stall_timeout),
             attached_at: now,
             torrent: handle.clone(),
             download: download.clone(),
@@ -513,10 +525,13 @@ fn attach_error(reason: &str) -> AppError {
 
 /// A zero-byte download has never made payload progress. Its original start
 /// time is kept across runtime restarts so that restarting cannot postpone
-/// the no-progress timeout forever.
-pub(super) fn initial_progress_at(download: &Download, now: DateTime<Utc>) -> DateTime<Utc> {
+/// the no-progress timeout forever. Time spent with the VPN down or the app
+/// closed is not held against it, though: after a restart it always gets a
+/// quarter of the timeout to show signs of life.
+pub(super) fn initial_progress_at(download: &Download, now: DateTime<Utc>, stall_timeout: Duration) -> DateTime<Utc> {
+    let latest_start = chrono::Duration::from_std(stall_timeout - stall_timeout / 4).map_or(now, |allowance| now - allowance);
     match download.started_at {
-        Some(started) if download.completed_bytes == 0 && started < now => started,
+        Some(started) if download.completed_bytes == 0 && started < now => started.max(latest_start),
         _ => now,
     }
 }

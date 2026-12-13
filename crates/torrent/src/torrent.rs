@@ -5,7 +5,10 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     net::SocketAddr,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -35,6 +38,9 @@ const MAX_UNCHOKED: usize = 16;
 const UT_METADATA: u8 = 1;
 const UT_PEX: u8 = 2;
 const METADATA_PIECE: usize = 16 * 1024;
+/// Blocks a peer may have waiting to be sent; matches the `reqq` we advertise.
+const MAX_QUEUED_UPLOADS: usize = 250;
+const DISK_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Default)]
 pub struct Stats {
@@ -75,17 +81,26 @@ pub(crate) enum Cmd {
 }
 
 enum Ev {
-    Connected { id: u64, addr: SocketAddr, tx: mpsc::UnboundedSender<Msg>, extensions: bool, cancel: CancellationToken },
+    Connected {
+        id: u64,
+        addr: SocketAddr,
+        tx: mpsc::UnboundedSender<Msg>,
+        extensions: bool,
+        cancel: CancellationToken,
+        uploads: Arc<AtomicUsize>,
+    },
     Msg { id: u64, msg: Msg },
     Gone { id: u64, addr: SocketAddr },
     Peers(Vec<SocketAddr>),
-    Verified { index: u32, ok: bool },
+    Verified { index: u32, ok: bool, disk_error: Option<String> },
     Checked { pieces: Vec<u32>, good: Vec<u32> },
 }
 
 struct Peer {
     tx: mpsc::UnboundedSender<Msg>,
     cancel: CancellationToken,
+    /// Blocks read for this peer that its writer has not sent yet.
+    uploads: Arc<AtomicUsize>,
     bits: Bits,
     raw_bits: Option<Bytes>,
     early_haves: Vec<u32>,
@@ -142,6 +157,8 @@ struct Actor {
     availability: Vec<u16>,
     active: HashMap<u32, Active>,
     busy: HashSet<u32>,
+    /// Set after a disk write failed; no new blocks are requested until then.
+    disk_retry_at: Option<Instant>,
     peers: HashMap<u64, Peer>,
     next_peer: u64,
     connecting: usize,
@@ -165,6 +182,7 @@ pub(crate) fn spawn(ctx: TorrentCtx, info: Option<Info>, cmds: mpsc::UnboundedRe
         availability: Vec::new(),
         active: HashMap::new(),
         busy: HashSet::new(),
+        disk_retry_at: None,
         peers: HashMap::new(),
         next_peer: 1,
         connecting: 0,
@@ -215,7 +233,7 @@ impl Actor {
                             peer_id,
                             downloaded: shared.stats.bytes_read,
                             uploaded: shared.stats.bytes_written,
-                            left: shared.left,
+                            left: if shared.info.is_some() { shared.left } else { u64::from(u32::MAX) },
                             started,
                         }
                     };
@@ -357,8 +375,16 @@ impl Actor {
                 }
                 let (reader, mut writer) = tokio::io::split(stream);
                 let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
+                let uploads = Arc::new(AtomicUsize::new(0));
                 events
-                    .send(Ev::Connected { id, addr, tx, extensions: handshake.extensions, cancel: cancel.clone() })
+                    .send(Ev::Connected {
+                        id,
+                        addr,
+                        tx,
+                        extensions: handshake.extensions,
+                        cancel: cancel.clone(),
+                        uploads: uploads.clone(),
+                    })
                     .await
                     .map_err(|_| anyhow::anyhow!("torrent stopped"))?;
                 let writer_cancel = cancel.clone();
@@ -371,16 +397,27 @@ impl Actor {
                             _ = tokio::time::sleep(Duration::from_secs(60)) => Msg::KeepAlive,
                         };
                         buf.clear();
+                        let mut sent_blocks = usize::from(matches!(msg, Msg::Piece { .. }));
                         wire::encode_msg(&msg, &mut buf);
                         while buf.len() < 256 * 1024 {
                             match rx.try_recv() {
-                                Ok(next) => wire::encode_msg(&next, &mut buf),
+                                Ok(next) => {
+                                    sent_blocks += usize::from(matches!(next, Msg::Piece { .. }));
+                                    wire::encode_msg(&next, &mut buf);
+                                }
                                 Err(_) => break,
                             }
                         }
-                        if writer.write_all(&buf).await.is_err() || writer.flush().await.is_err() {
+                        // A peer that stops reading must not keep this task (and its queue) alive.
+                        let write = async { writer.write_all(&buf).await.is_ok() && writer.flush().await.is_ok() };
+                        let written = tokio::select! {
+                            _ = writer_cancel.cancelled() => false,
+                            done = timeout(Duration::from_secs(120), write) => done.unwrap_or(false),
+                        };
+                        if !written {
                             break;
                         }
+                        let _ = uploads.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(sent_blocks)));
                     }
                     writer_cancel.cancel();
                 });
@@ -413,7 +450,7 @@ impl Actor {
                 }
                 self.connect_more();
             }
-            Ev::Connected { id, addr, tx, extensions, cancel } => {
+            Ev::Connected { id, addr, tx, extensions, cancel, uploads } => {
                 if !addr.ip().is_unspecified() {
                     self.connecting = self.connecting.saturating_sub(1);
                     if let Some(state) = self.addrs.get_mut(&addr) {
@@ -424,6 +461,7 @@ impl Actor {
                 let peer = Peer {
                     tx,
                     cancel,
+                    uploads,
                     bits: Bits::new(pieces),
                     raw_bits: None,
                     early_haves: Vec::new(),
@@ -470,10 +508,14 @@ impl Actor {
                 self.connect_more();
             }
             Ev::Msg { id, msg } => self.on_msg(id, msg),
-            Ev::Verified { index, ok } => {
+            Ev::Verified { index, ok, disk_error } => {
                 self.busy.remove(&index);
                 if ok {
                     self.mark_have(index);
+                } else if let Some(error) = disk_error {
+                    // The data was good; fetching it again at once would only fail the same way.
+                    tracing::warn!(piece = index, %error, "could not write a verified piece to disk; pausing requests");
+                    self.disk_retry_at = Some(Instant::now() + DISK_RETRY);
                 } else {
                     tracing::debug!(piece = index, "piece failed verification and will be fetched again");
                 }
@@ -598,15 +640,18 @@ impl Actor {
                     && length > 0
                     && length <= 128 * 1024
                     && begin.checked_add(length).is_some_and(|end| end <= info.piece_len(index));
-                if peer.am_choking || !valid {
+                if peer.am_choking || !valid || peer.uploads.load(Ordering::Relaxed) >= MAX_QUEUED_UPLOADS {
                     return;
                 }
+                peer.uploads.fetch_add(1, Ordering::Relaxed);
+                let uploads = peer.uploads.clone();
                 let (storage, tx, offset) = (storage.clone(), peer.tx.clone(), index as u64 * info.piece_length + begin as u64);
                 self.stats.bytes_written += length as u64;
                 tokio::task::spawn_blocking(move || {
                     let mut data = vec![0u8; length as usize];
-                    if storage.read_at(offset, &mut data).is_ok() {
-                        let _ = tx.send(Msg::Piece { index, begin, data: data.into() });
+                    let queued = storage.read_at(offset, &mut data).is_ok() && tx.send(Msg::Piece { index, begin, data: data.into() }).is_ok();
+                    if !queued {
+                        let _ = uploads.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1)));
                     }
                 });
             }
@@ -649,10 +694,16 @@ impl Actor {
         let Some(peer) = self.peers.get(&id) else { return };
         let (Some(ext), Some(size)) = (peer.ext_metadata, peer.metadata_size) else { return };
         let count = size.div_ceil(METADATA_PIECE);
-        let meta = self.meta.get_or_insert_with(|| MetaFetch { data: vec![0; size], got: vec![false; count], requested: vec![None; count] });
-        if meta.data.len() != size {
-            return;
+        // A fetch started from one peer's size must not block everyone else once that peer is gone or lied.
+        if let Some(current) = self.meta.as_ref().map(|meta| meta.data.len())
+            && current != size
+        {
+            if self.peers.values().any(|other| other.metadata_size == Some(current)) {
+                return;
+            }
+            self.meta = None;
         }
+        let meta = self.meta.get_or_insert_with(|| MetaFetch { data: vec![0; size], got: vec![false; count], requested: vec![None; count] });
         let already = meta.requested.iter().filter(|slot| slot.is_some_and(|(owner, _)| owner == id)).count();
         if already >= 2 {
             return;
@@ -672,7 +723,10 @@ impl Actor {
         let (Some(kind), Some(piece)) = (header.get("msg_type").and_then(|v| v.int()), header.get("piece").and_then(|v| v.int())) else {
             return;
         };
-        let piece = piece.max(0) as usize;
+        if !(0..=(MAX_INFO_BYTES / METADATA_PIECE) as i64).contains(&piece) {
+            return;
+        }
+        let piece = piece as usize;
         match kind {
             0 => {
                 let (Some(info), Some(peer)) = (&self.info, self.peers.get(&id)) else { return };
@@ -754,9 +808,12 @@ impl Actor {
             self.busy.insert(index);
             let events = self.events.clone();
             tokio::task::spawn_blocking(move || {
-                let ok = <[u8; 20]>::from(Sha1::digest(&piece.data)) == info.pieces[index as usize]
-                    && storage.write_at(index as u64 * info.piece_length, &piece.data).is_ok();
-                let _ = events.blocking_send(Ev::Verified { index, ok });
+                let verified = <[u8; 20]>::from(Sha1::digest(&piece.data)) == info.pieces[index as usize];
+                let disk_error = match verified {
+                    true => storage.write_at(index as u64 * info.piece_length, &piece.data).err().map(|error| error.to_string()),
+                    false => None,
+                };
+                let _ = events.blocking_send(Ev::Verified { index, ok: verified && disk_error.is_none(), disk_error });
             });
         }
     }
@@ -768,6 +825,10 @@ impl Actor {
             return;
         }
         let now = Instant::now();
+        match self.disk_retry_at {
+            Some(at) if now < at => return,
+            _ => self.disk_retry_at = None,
+        }
         let max_active = ((256u64 << 20) / info.piece_length).clamp(4, 512) as usize;
         while peer.inflight < PIPELINE {
             // Prefer finishing pieces that are already in progress.

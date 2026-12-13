@@ -1,6 +1,6 @@
 # Reference implementation notes
 
-This project uses the applications in `/Users/christiantrieb/coding/mediaApps` as behavioral references. The goal is to preserve proven product and workflow semantics while implementing the behavior independently in KodiYT-Remote's Go/Vue architecture.
+This project uses a set of locally checked-out media applications as behavioral references. The goal is to preserve proven product and workflow semantics while implementing the behavior independently in KodiYT-Remote's Go/Vue architecture.
 
 ## License boundary
 

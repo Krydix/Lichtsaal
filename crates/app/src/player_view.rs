@@ -17,6 +17,8 @@ const TIME_WIDTH: f32 = 132.0;
 const BUTTON_WIDTH: f32 = 44.0;
 /// How long the play bar stays up after the last mouse or key activity while playing.
 const BAR_LINGER: Duration = Duration::from_secs(3);
+/// How long a short message such as the new volume stays on screen.
+const NOTICE_LINGER: Duration = Duration::from_secs(2);
 
 pub struct PlayerView {
     player: Option<Player>,
@@ -37,6 +39,8 @@ pub struct PlayerView {
     drag_from: Option<Point<Pixels>>,
     /// The state at the last draw and when it was taken, to spot changes made from the remote.
     seen: Option<(PlayerState, Instant)>,
+    /// A short message over the picture: the new volume, or a command that failed.
+    notice: Option<(String, Instant)>,
     pub focus: FocusHandle,
 }
 
@@ -97,6 +101,7 @@ impl PlayerView {
             bar_visible: true,
             drag_from: None,
             seen: None,
+            notice: None,
             focus: cx.focus_handle(),
         }
     }
@@ -109,7 +114,7 @@ impl PlayerView {
         }
         self.ticks = self.ticks.wrapping_add(1);
         // A few times a second is enough for the clock and for noticing start and stop.
-        self.ticks % 15 == 0
+        self.ticks.is_multiple_of(15)
     }
 
     /// Pulls the newest decoded frame, at the video's own resolution.
@@ -120,6 +125,8 @@ impl PlayerView {
             if let Some(old) = self.frame.take() {
                 cx.drop_image(old, Some(window));
             }
+            // Nothing will draw this frame; left pending it would redraw the idle window forever.
+            player.discard_frame();
             return;
         }
         if self.frame.is_some() && self.frame_size == (width, height) && !player.has_new_frame() {
@@ -130,7 +137,7 @@ impl PlayerView {
             Ok(true) => {}
             Ok(false) => return,
             Err(problem) => {
-                self.error = Some(problem.to_string());
+                self.notice = Some((problem.to_string(), Instant::now()));
                 return;
             }
         }
@@ -208,25 +215,38 @@ impl PlayerView {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Shortcuts such as Cmd+M belong to the system, not to the player.
+        let held = &event.keystroke.modifiers;
+        if held.platform || held.control || held.alt {
+            return;
+        }
         self.wake(cx);
+        let key = event.keystroke.key.as_str();
+        match key {
+            "f" => return window.toggle_fullscreen(),
+            "escape" if window.is_fullscreen() => return window.toggle_fullscreen(),
+            _ => {}
+        }
         let Some(player) = &self.player else { return };
         let state = player.state();
-        let result = match event.keystroke.key.as_str() {
-            "space" => player.set_paused(!state.paused),
-            "left" => player.seek_by(-10.0),
-            "right" => player.seek_by(10.0),
-            "up" => player.set_volume(state.volume + 5.0),
-            "down" => player.set_volume(state.volume - 5.0),
-            "m" => player.set_muted(!state.muted),
-            "f" => {
-                window.toggle_fullscreen();
-                Ok(())
-            }
+        if !state.active {
+            return;
+        }
+        let volume = |change: f64| (state.volume + change).clamp(0.0, 100.0);
+        let (result, notice) = match key {
+            "space" => (player.set_paused(!state.paused), None),
+            "left" => (player.seek_by(-10.0), Some("−10 s".to_string())),
+            "right" => (player.seek_by(10.0), Some("+10 s".to_string())),
+            "up" => (player.set_volume(volume(5.0)), Some(format!("Volume {:.0}%", volume(5.0)))),
+            "down" => (player.set_volume(volume(-5.0)), Some(format!("Volume {:.0}%", volume(-5.0)))),
+            "m" => (player.set_muted(!state.muted), Some(if state.muted { "Sound on" } else { "Muted" }.to_string())),
             _ => return,
         };
-        if let Err(problem) = result {
-            self.error = Some(problem.to_string());
+        self.notice = match result {
+            Ok(()) => notice,
+            Err(problem) => Some(problem.to_string()),
         }
+        .map(|text| (text, Instant::now()));
         cx.notify();
     }
 
@@ -236,7 +256,7 @@ impl PlayerView {
         let Some(player) = &self.player else { return };
         let state = player.state();
         let x: f32 = event.position.x.into();
-        let width: f32 = window.bounds().size.width.into();
+        let width: f32 = window.viewport_size().width.into();
         let track_start = BAR_PADDING + BUTTON_WIDTH + BAR_PADDING;
         let track_end = width - BAR_PADDING - TIME_WIDTH - BAR_PADDING;
         let result = if x < track_start {
@@ -247,7 +267,7 @@ impl PlayerView {
             Ok(())
         };
         if let Err(problem) = result {
-            self.error = Some(problem.to_string());
+            self.notice = Some((problem.to_string(), Instant::now()));
         }
         cx.notify();
     }
@@ -282,6 +302,17 @@ impl Render for PlayerView {
         let stage = match (&self.frame, &self.error) {
             (Some(frame), _) => stage.child(img(frame.clone()).size_full().object_fit(ObjectFit::Contain)),
             (None, Some(error)) => stage.child(div().text_color(rgb(0xff8a80)).child(error.clone())),
+            // Sound without a picture: say what is playing rather than waiting for a frame.
+            (None, None) if state.active && state.duration > 0.0 => stage.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .px_8()
+                    .child(div().text_2xl().text_color(rgb(0xe6e8ec)).child(state.title.clone()))
+                    .child(div().text_color(rgb(0x8a8f98)).child(if state.paused { "Paused" } else { "Playing" })),
+            ),
             (None, None) if state.active => stage.child(div().text_color(rgb(0x8a8f98)).child("Loading…")),
             (None, None) => stage.child(
                 div()
@@ -326,6 +357,15 @@ impl Render for PlayerView {
             )
             .child(div().w(px(TIME_WIDTH)).flex().justify_end().text_sm().child(format!("{} / {}", clock(state.position), clock(state.duration))));
 
+        if self.notice.as_ref().is_some_and(|(_, at)| at.elapsed() >= NOTICE_LINGER) {
+            self.notice = None;
+        }
+        let notice = self.notice.as_ref().map(|(text, _)| {
+            div().absolute().top_4().left_0().w_full().flex().justify_center().child(
+                div().px_4().py_2().rounded_lg().bg(rgba(0x15171ce6)).text_color(rgb(0xe6e8ec)).child(text.clone()),
+            )
+        });
+
         div()
             .size_full()
             .relative()
@@ -334,6 +374,7 @@ impl Render for PlayerView {
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::pointer_moved))
             .child(stage)
+            .children(notice)
             .children(self.bar_visible.then_some(bar))
     }
 }

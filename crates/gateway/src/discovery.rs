@@ -189,8 +189,9 @@ async fn ping(http: &reqwest::Client, address: &str, credentials: Option<&KodiCo
 
 /// Is there a Kodi JSON-RPC endpoint at this candidate?
 ///
-/// The stored credentials are only offered after the host answered an
-/// unauthenticated ping with 401, never to hosts that did not ask.
+/// The stored credentials are only offered to the Kodi they were saved for,
+/// and only after it answered an unauthenticated ping with 401. Any other
+/// device that asks for a password is reported as needing one.
 pub async fn probe_kodi(http: &reqwest::Client, candidate: &Candidate, stored: &KodiConfig) -> Option<Value> {
     let port = if candidate.port == 0 { 8080 } else { candidate.port };
     let address = format!("http://{}:{}/jsonrpc", candidate.host, port);
@@ -200,6 +201,7 @@ pub async fn probe_kodi(http: &reqwest::Client, candidate: &Candidate, stored: &
         return is_pong(&payload).then(|| device(candidate, &address, false));
     }
     if stored.has_credentials()
+        && crate::kodi::same_kodi_host(&stored.address, &address)
         && let Some((_, payload)) = ping(http, &address, Some(stored)).await
         && is_pong(&payload)
     {
@@ -298,12 +300,20 @@ mod tests {
         let mock = MockKodi::start(|_, _| json!("pong")).await;
         mock.require_basic_auth("Basic a29kaTpzZWNyZXQ=");
         let http = reqwest::Client::new();
-        let wrong = KodiConfig { address: String::new(), username: "kodi".into(), password: "wrong".into() };
+        let here = format!("http://127.0.0.1:{}/jsonrpc", mock.port());
+        let wrong = KodiConfig { address: here.clone(), username: "kodi".into(), password: "wrong".into() };
         assert_eq!(probe_kodi(&http, &candidate(&mock), &wrong).await.unwrap()["requiresAuth"], json!(true));
         let none = KodiConfig { address: String::new(), username: String::new(), password: String::new() };
         assert_eq!(probe_kodi(&http, &candidate(&mock), &none).await.unwrap()["requiresAuth"], json!(true));
-        let right = KodiConfig { address: String::new(), username: "kodi".into(), password: "secret".into() };
+        let right = KodiConfig { address: here, username: "kodi".into(), password: "secret".into() };
         assert_eq!(probe_kodi(&http, &candidate(&mock), &right).await.unwrap()["requiresAuth"], json!(false));
+
+        // A password saved for another device is never offered to this one.
+        let before = mock.calls().len();
+        let elsewhere =
+            KodiConfig { address: "http://192.0.2.7:8080/jsonrpc".into(), username: "kodi".into(), password: "secret".into() };
+        assert_eq!(probe_kodi(&http, &candidate(&mock), &elsewhere).await.unwrap()["requiresAuth"], json!(true));
+        assert!(mock.calls()[before..].iter().all(|call| call.authorization.is_none()));
     }
 
     #[tokio::test]

@@ -370,6 +370,9 @@ fn extract_reply_continuations(payload: &Value) -> Vec<(&Value, &Value)> {
 }
 
 pub fn parse_view_count(raw: &str) -> Value {
+    if let Some(short) = parse_short_count(raw) {
+        return number_to_json(short);
+    }
     let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
     if digits.is_empty() {
         return json!(-1);
@@ -380,6 +383,28 @@ pub fn parse_view_count(raw: &str) -> Value {
     } else {
         json!(-1)
     }
+}
+
+/// `"5.6K views"`, `"1,2 M"`, `"3B"` -> the rounded count they stand for.
+fn parse_short_count(raw: &str) -> Option<f64> {
+    let start = raw.find(|c: char| c.is_ascii_digit())?;
+    let rest = &raw[start..];
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
+        .unwrap_or(rest.len());
+    let mut unit = rest[end..].trim_start().chars();
+    let scale = match unit.next()? {
+        'K' | 'k' => 1e3,
+        'M' => 1e6,
+        'B' => 1e9,
+        _ => return None,
+    };
+    // "3 Minutes ago" is not three million.
+    if unit.next().is_some_and(char::is_alphabetic) {
+        return None;
+    }
+    let number: f64 = rest[..end].replace(',', ".").parse().ok()?;
+    Some((number * scale).round())
 }
 
 /// `"1:02:03"` / `"4:05"` -> seconds; anything else -> 0.
@@ -843,6 +868,10 @@ mod tests {
         assert_eq!(parse_duration_seconds("59"), 0.0);
         assert_eq!(parse_view_count("1,234,567 views"), json!(1234567));
         assert_eq!(parse_view_count("No views"), json!(-1));
+        assert_eq!(parse_view_count("5.6K views"), json!(5600));
+        assert_eq!(parse_view_count("1,2 M views"), json!(1200000));
+        assert_eq!(parse_view_count("12 views"), json!(12));
+        assert_eq!(parse_view_count("3 Minutes ago"), json!(3));
         assert_eq!(parse_view_count(""), json!(-1));
     }
 
@@ -905,7 +934,7 @@ mod tests {
                     "type": "stream", "url": "/watch?v=bbbbbbbbbbb", "title": "Second video",
                     "thumbnail": "lock-large.jpg", "uploaderName": "Channel B", "uploaderUrl": "",
                     "uploaderAvatar": "lock-avatar.jpg", "uploadedDate": "1 hour ago", "duration": 3723,
-                    "views": 56, "watched": false, "isShort": false, "source": "youtube-sync"
+                    "views": 5600, "watched": false, "isShort": false, "source": "youtube-sync"
                 }),
             ]
         );

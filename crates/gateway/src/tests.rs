@@ -424,6 +424,49 @@ async fn queue_advances_when_the_player_goes_idle() {
 }
 
 #[tokio::test]
+async fn stop_ends_playback_without_starting_the_queue() {
+    let h = harness().await;
+    assert_eq!(h.post("/api/playback/play", video("aaaaaaaaaaa", "First")).await.0, 200);
+    h.post("/api/queue", video("bbbbbbbbbbb", "Second")).await;
+    h.sim.lock().active = true;
+    h.gateway.core.poll().await;
+
+    assert_eq!(h.post("/api/kodi/input", json!({ "action": "stop" })).await.0, 200);
+    h.sim.lock().active = false;
+    h.gateway.core.poll().await;
+    h.gateway.core.poll().await;
+    // Only the first video was ever opened, nothing is "now playing", the queue is untouched.
+    assert_eq!(h.rpc_params("Player.Open").len(), 1);
+    let (_, state) = h.get("/api/queue").await;
+    assert_eq!(state["nowPlaying"], Value::Null);
+    assert_eq!(state["queue"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn next_starts_the_queued_video_and_an_ended_video_can_be_replayed() {
+    let h = harness().await;
+    assert_eq!(h.post("/api/playback/play", video("aaaaaaaaaaa", "First")).await.0, 200);
+    h.post("/api/queue", video("bbbbbbbbbbb", "Second")).await;
+    h.sim.lock().active = true;
+    h.gateway.core.poll().await;
+
+    assert_eq!(h.post("/api/kodi/input", json!({ "action": "next" })).await.0, 200);
+    let (_, state) = h.get("/api/queue").await;
+    assert_eq!(state["nowPlaying"]["title"], json!("Second"));
+    assert!(state["queue"].as_array().unwrap().is_empty());
+    assert_eq!(h.rpc_params("Player.Open").len(), 2);
+
+    // The video ends with nothing queued; play starts it over instead of doing nothing.
+    h.gateway.core.poll().await;
+    h.sim.lock().active = false;
+    h.gateway.core.poll().await;
+    assert_eq!(h.post("/api/playback/control", json!({ "action": "playpause" })).await.0, 200);
+    let opened = h.rpc_params("Player.Open");
+    assert_eq!(opened.len(), 3);
+    assert!(opened[2]["item"]["file"].as_str().unwrap().ends_with("bbbbbbbbbbb"));
+}
+
+#[tokio::test]
 async fn library_playback_becomes_now_playing_and_clears_when_stopped() {
     let h = harness().await;
     *h.sim.lock() = Sim {
@@ -490,12 +533,19 @@ async fn kodi_settings_keep_the_password_private() {
     assert_eq!(put(json!({ "address": "ftp://kodi" })).await, (400, json!({ "error": "Kodi must use an HTTP or HTTPS address." })));
     assert_eq!(put(json!({ "address": "" })).await, (400, json!({ "error": "Enter a valid Kodi address." })));
 
-    // Empty password keeps the stored one.
+    // An empty password keeps the stored one for the same Kodi.
+    let stored = h.state_file()["kodi"]["address"].as_str().unwrap().to_string();
+    let (code, saved) = put(json!({ "address": stored, "username": "admin", "password": "" })).await;
+    assert_eq!(code, 200);
+    assert_eq!(saved, json!({ "kodi": { "address": stored, "username": "admin", "passwordConfigured": true } }));
+    assert_eq!(h.state_file()["kodi"]["password"], json!("hunter2"));
+
+    // A different address does not inherit it: the stored password is never sent elsewhere.
     let base = other.address().replace("/jsonrpc", "");
     let (code, saved) = put(json!({ "address": base, "username": "admin", "password": "" })).await;
     assert_eq!(code, 200);
-    assert_eq!(saved, json!({ "kodi": { "address": other.address(), "username": "admin", "passwordConfigured": true } }));
-    assert_eq!(h.state_file()["kodi"], json!({ "address": other.address(), "username": "admin", "password": "hunter2" }));
+    assert_eq!(saved, json!({ "kodi": { "address": other.address(), "username": "admin", "passwordConfigured": false } }));
+    assert_eq!(h.state_file()["kodi"], json!({ "address": other.address(), "username": "admin", "password": "" }));
     // The player now talks to the new address.
     assert_eq!(h.get("/api/status").await.1["kodiConnected"], json!(true));
     assert!(other.methods().contains(&"JSONRPC.Ping".to_string()));

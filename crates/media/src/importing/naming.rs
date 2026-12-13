@@ -37,7 +37,9 @@ pub(crate) fn library_relative_paths(
 ) -> Result<HashMap<String, String>, String> {
     let title = safe_segment(&request.title);
     let mut identity = title.clone();
-    if candidate.parsed.year > 0 {
+    // Only films carry the year: release names of a show mention it now and then, and
+    // one show must not end up in two folders.
+    if request.scope.kind == ScopeKind::Movie && candidate.parsed.year > 0 {
         identity.push_str(&format!(" ({})", candidate.parsed.year));
     }
     identity.push(' ');
@@ -169,7 +171,7 @@ mod tests {
         let duplicate = library_relative_paths(&request, &candidate(2024, "2160p", ""), &files, "movies", "series").unwrap_err();
         assert!(duplicate.contains("occurs in both"), "{duplicate}");
         let paths = library_relative_paths(&request, &candidate(2024, "2160p", ""), &files[..1], "movies", "series").unwrap();
-        assert_eq!(paths["one"], "series/CON A Show (2024) {tmdb=42}/Season 01/CON A Show - S01E02 - Episode 02 [2160p].mkv");
+        assert_eq!(paths["one"], "series/CON A Show {tmdb=42}/Season 01/CON A Show - S01E02 - Episode 02 [2160p].mkv");
         assert!(!paths["one"].contains(['<', '>', ':', '"', '\\', '|', '?', '*']));
     }
 
@@ -197,7 +199,7 @@ mod tests {
         episode.media = MediaRef::new("imdb", MediaType::Tv, "tt11280740");
         episode.external_ids = ExternalIds::from([("imdb".into(), "tt11280740".into())]);
         let paths = library_relative_paths(&episode, &candidate(2022, "1080p", "web-dl"), &[file("e", "Severance.S01E02.1080p.mkv")], "Movies", "TV Shows").unwrap();
-        assert_eq!(paths["e"], "TV Shows/Severance (2022) {imdb=tt11280740}/Season 01/Severance - S01E02 - Episode 02 [1080p WEB-DL].mkv");
+        assert_eq!(paths["e"], "TV Shows/Severance {imdb=tt11280740}/Season 01/Severance - S01E02 - Episode 02 [1080p WEB-DL].mkv");
         // A file without numbering is accepted for an explicit episode request.
         assert!(library_relative_paths(&episode, &candidate(0, "", ""), &[file("e", "video.mkv")], "M", "T").is_ok());
         let mismatch = library_relative_paths(&episode, &candidate(0, "", ""), &[file("e", "Severance.S01E03.mkv")], "M", "T").unwrap_err();

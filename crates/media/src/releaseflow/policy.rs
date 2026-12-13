@@ -100,7 +100,9 @@ fn names(entries: &[&str]) -> Vec<String> {
 pub(super) fn profile(name: &str) -> scoring::Profile {
     let mut base = scoring::Profile {
         allowed_sources: names(&["remux", "web-dl", "web-rip", "blu-ray", "hdtv", "dvd"]),
-        rejected_terms: names(&["cam", "telesync", "sample"]),
+        // Camera recordings are kept out by the allowed sources above; listing "cam" here
+        // as a plain word would also reject the film "Cam".
+        rejected_terms: names(&["sample"]),
         resolution_scores: scores(&[("2160p", 400), ("1080p", 300), ("1080i", 220), ("720p", 150), ("576p", 50), ("480p", 25)]),
         source_scores: scores(&[("remux", 180), ("blu-ray", 140), ("web-dl", 120), ("web-rip", 80), ("hdtv", 40), ("dvd", 10)]),
         video_codec_scores: scores(&[("av1", 40), ("h265", 35), ("h264", 20)]),
@@ -150,7 +152,9 @@ pub(super) fn apply_identity(decision: &mut ReleaseDecision, query: &ReleaseSear
             }
         }
         ScopeKind::Season => {
-            if parsed.kind != releases::Kind::SeasonPack || parsed.season != season {
+            if SEVERAL_SEASONS.is_match(&parsed.raw) {
+                reject(decision, "several_seasons", "season", parsed.season.to_string(), format!("release holds several seasons, not just season {season}"));
+            } else if parsed.kind != releases::Kind::SeasonPack || parsed.season != season {
                 reject(decision, "season_mismatch", "season", parsed.season.to_string(), format!("release is not a complete season {season} pack"));
             }
         }
@@ -190,13 +194,56 @@ pub(super) fn candidate_key(indexer_id: &str, release: &indexers::Release) -> St
     }
 }
 
-pub(super) fn same_title(left: &str, right: &str) -> bool {
-    let left = normalize_title(left);
-    !left.is_empty() && left == normalize_title(right)
+/// "S01-S05", "Season 1-3", "Seasons 1 to 4", "Complete Series".
+static SEVERAL_SEASONS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)(?:^|[^a-z0-9])(?:s[0-9]{1,2}[ ._]*-[ ._]*s?[0-9]{1,2}(?:[^0-9]|$)|seasons?[ ._]*[0-9]{1,2}[ ._]*(?:-|to|&|and)[ ._]*[0-9]{1,2}|complete[ ._]series)")
+        .expect("static regex is valid")
+});
+
+/// True when a release name's title is the requested title. Accents, punctuation
+/// and "&"/"and" do not matter, and release names may add a country or year
+/// ("The Office US", "Castle 2009").
+pub(super) fn same_title(parsed: &str, requested: &str) -> bool {
+    let (parsed, requested) = (title_words(parsed), title_words(requested));
+    if parsed.is_empty() || requested.is_empty() {
+        return false;
+    }
+    let extra = |longer: &[String], shorter: &[String]| {
+        longer.len() == shorter.len() + 1
+            && longer[..shorter.len()] == *shorter
+            && longer.last().is_some_and(|word| {
+                matches!(word.as_str(), "us" | "uk" | "au" | "nz" | "ca") || (word.len() == 4 && word.starts_with(['1', '2']) && word.bytes().all(|b| b.is_ascii_digit()))
+            })
+    };
+    // Only the release may carry the extra word: "Blade Runner" is not "Blade Runner 2049".
+    parsed.concat() == requested.concat() || extra(&parsed, &requested)
 }
 
-fn normalize_title(value: &str) -> String {
-    value.to_lowercase().chars().filter(|character| character.is_alphanumeric()).collect()
+fn title_words(value: &str) -> Vec<String> {
+    let folded: String = value.to_lowercase().replace('&', " and ").chars().map(fold_accent).collect();
+    folded
+        .split(|character: char| !character.is_alphanumeric() && character != '\'' && character != '’')
+        .map(|word| word.chars().filter(|character| character.is_alphanumeric()).collect::<String>())
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Release names are written without accents: "Amélie" is "Amelie".
+fn fold_accent(character: char) -> char {
+    match character {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' => 'a',
+        'ç' | 'ć' | 'č' => 'c',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ę' => 'e',
+        'ì' | 'í' | 'î' | 'ï' | 'ī' => 'i',
+        'ñ' | 'ń' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' | 'ū' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'š' | 'ś' => 's',
+        'ž' | 'ź' | 'ż' => 'z',
+        'ł' => 'l',
+        other => other,
+    }
 }
 
 #[cfg(test)]
@@ -247,6 +294,17 @@ mod tests {
         assert!(codes(&decide(&movie, "Blade.Runner.2049.S01E01.1080p.WEB-DL")).contains(&"media_kind_mismatch"));
         assert!(!decide(&movie, "Blade.Runner.2049.2017.2160p.WEB-DL.x265-GROUP").accepted, "the 1080p profile accepts 4K");
         assert!(!decide(&movie, "Blade.Runner.2049.2017.1080p.CAM-GROUP").accepted);
+
+        // Accents, "&" and an added country do not make it another title; a hyphen in the title is no release group.
+        assert!(same_title("Amelie", "Amélie") && same_title("Fast and Furious", "Fast & Furious"));
+        assert!(same_title("The Office US", "The Office") && !same_title("The Office Party", "The Office"));
+        let xmen = query(RequestScope::movie(), MediaType::Movie, "X-Men", 2000);
+        assert!(decide(&xmen, "X-Men.2000.1080p.BluRay.x264").accepted);
+        let cam = query(RequestScope::movie(), MediaType::Movie, "Cam", 2018);
+        assert!(decide(&cam, "Cam.2018.1080p.WEB-DL.x264-GROUP").accepted);
+        let season = query(RequestScope::season(1), MediaType::Tv, "Breaking Bad", 0);
+        assert!(decide(&season, "Breaking.Bad.S01.1080p.BluRay.x265-GROUP").accepted);
+        assert!(codes(&decide(&season, "Breaking.Bad.S01-S05.1080p.BluRay.x265-GROUP")).contains(&"several_seasons"));
 
         let episode = query(RequestScope::episode(1, 2), MediaType::Tv, "Severance", 0);
         assert!(decide(&episode, "Severance.S01E02.1080p.WEB-DL.x265-GROUP").accepted);

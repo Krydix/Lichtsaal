@@ -245,10 +245,10 @@ impl Service {
         video_id: &str,
     ) -> Result<Arc<tokio::sync::Mutex<TrackingState>>> {
         let cached = lock(&self.tracking).get(video_id).cloned();
-        if let Some(cached) = cached
+        if let Some(cached) = &cached
             && now_ms() - cached.lock().await.fetched_at < self.settings.tracking_cache_ttl_ms
         {
-            return Ok(cached);
+            return Ok(cached.clone());
         }
 
         let cookie_header = self.cookie_header().ok_or_else(|| anyhow!(NO_SESSION))?;
@@ -259,9 +259,21 @@ impl Service {
         let html = self.youtube.fetch_page(url, &cookie_header).await?;
         let player_response = extract_initial_player_response(&html)?;
 
-        let state = Arc::new(tokio::sync::Mutex::new(
-            TrackingState::from_player_response(&player_response, now_ms()),
-        ));
+        let mut fresh = TrackingState::from_player_response(&player_response, now_ms());
+        if let Some(cached) = cached {
+            // Only the stats links expire. The viewing itself goes on, so a long video keeps
+            // its identity, its position and its place in the watch history.
+            let mut previous = cached.lock().await;
+            fresh.cpn = std::mem::take(&mut previous.cpn);
+            fresh.session_started_at = previous.session_started_at;
+            fresh.last_current_time = previous.last_current_time;
+            fresh.history_marked = previous.history_marked;
+            fresh.history_mark_attempted_at = previous.history_mark_attempted_at;
+            *previous = fresh;
+            drop(previous);
+            return Ok(cached);
+        }
+        let state = Arc::new(tokio::sync::Mutex::new(fresh));
         lock(&self.tracking).insert(video_id.to_owned(), state.clone());
         Ok(state)
     }

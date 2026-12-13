@@ -51,9 +51,18 @@ const TVSHOW_PROPERTIES: [&str; 11] = [
 /// catalog down while Kodi is offline.
 const ENRICH_TIMEOUT: Duration = Duration::from_millis(1_000);
 
+/// True when both addresses name the same scheme, host and port.
+pub fn same_kodi_host(left: &str, right: &str) -> bool {
+    match (Url::parse(left), Url::parse(right)) {
+        (Ok(left), Ok(right)) => left.origin().is_tuple() && left.origin() == right.origin(),
+        _ => false,
+    }
+}
+
 /// Validate and normalize Kodi connection settings sent by a client. An
-/// omitted or empty password keeps the stored one.
-pub fn sanitize_kodi_config(input: &Value, current_password: &str) -> Result<KodiConfig> {
+/// omitted or empty password keeps the stored one, but only for the Kodi it
+/// was saved for: the stored password is never sent to a different address.
+pub fn sanitize_kodi_config(input: &Value, current: &KodiConfig) -> Result<KodiConfig> {
     let address = input.get("address").filter(|value| !value.is_null()).map(js_string).unwrap_or_default();
     let mut url = Url::parse(address.trim()).map_err(|_| anyhow!("Enter a valid Kodi address."))?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -75,9 +84,10 @@ pub fn sanitize_kodi_config(input: &Value, current_password: &str) -> Result<Kod
         .chars()
         .take(128)
         .collect();
+    let kept = || if same_kodi_host(&current.address, url.as_str()) { current.password.clone() } else { String::new() };
     let password = match input.get("password") {
-        None | Some(Value::Null) => current_password.to_string(),
-        Some(Value::String(text)) if text.is_empty() => current_password.to_string(),
+        None | Some(Value::Null) => kept(),
+        Some(Value::String(text)) if text.is_empty() => kept(),
         Some(value) => js_string(value).chars().take(512).collect(),
     };
     Ok(KodiConfig { address: url.to_string(), username, password })
@@ -745,25 +755,35 @@ mod tests {
 
     #[test]
     fn sanitize_normalizes_and_validates_addresses() {
-        let config = sanitize_kodi_config(&json!({ "address": " http://10.0.0.5:8080 ", "username": "kodi" }), "old")
-            .unwrap();
+        let stored =
+            KodiConfig { address: "http://10.0.0.5:8080/jsonrpc".into(), username: "kodi".into(), password: "old".into() };
+        let config =
+            sanitize_kodi_config(&json!({ "address": " http://10.0.0.5:8080 ", "username": "kodi" }), &stored).unwrap();
         assert_eq!(config.address, "http://10.0.0.5:8080/jsonrpc");
         assert_eq!(config.password, "old");
         let config =
-            sanitize_kodi_config(&json!({ "address": "https://kodi.lan/custom", "password": "new" }), "old").unwrap();
+            sanitize_kodi_config(&json!({ "address": "https://kodi.lan/custom", "password": "new" }), &stored).unwrap();
         assert_eq!(config.address, "https://kodi.lan/custom");
         assert_eq!((config.username.as_str(), config.password.as_str()), ("", "new"));
         assert_eq!(
-            sanitize_kodi_config(&json!({ "address": "http://k", "password": "" }), "old").unwrap().password,
+            sanitize_kodi_config(&json!({ "address": "http://10.0.0.5:8080/other", "password": "" }), &stored)
+                .unwrap()
+                .password,
             "old"
         );
+        // The stored password is for the stored Kodi only: another host or port does not get it.
+        for elsewhere in ["http://10.0.0.66:8080", "http://10.0.0.5:9090", "https://10.0.0.5:8080"] {
+            let config = sanitize_kodi_config(&json!({ "address": elsewhere, "username": "kodi" }), &stored).unwrap();
+            assert_eq!(config.password, "", "{elsewhere}");
+        }
 
-        let error = |input: Value| sanitize_kodi_config(&input, "").unwrap_err().to_string();
+        let none = KodiConfig { address: String::new(), username: String::new(), password: String::new() };
+        let error = |input: Value| sanitize_kodi_config(&input, &none).unwrap_err().to_string();
         assert_eq!(error(json!({})), "Enter a valid Kodi address.");
         assert_eq!(error(json!({ "address": "not a url" })), "Enter a valid Kodi address.");
         assert_eq!(error(json!({ "address": "file:///etc/passwd" })), "Kodi must use an HTTP or HTTPS address.");
         assert!(error(json!({ "address": "http://user:secret@kodi.lan/" })).contains("own fields"));
-        let long = sanitize_kodi_config(&json!({ "address": "http://k", "username": "u".repeat(500) }), "").unwrap();
+        let long = sanitize_kodi_config(&json!({ "address": "http://k", "username": "u".repeat(500) }), &none).unwrap();
         assert_eq!(long.username.len(), 128);
     }
 

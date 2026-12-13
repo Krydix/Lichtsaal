@@ -50,7 +50,10 @@ fn should_keep_cookie_domain(domain: &str) -> bool {
     let normalized = domain.to_lowercase();
     ALLOWED_COOKIE_DOMAINS
         .iter()
-        .any(|allowed| normalized == *allowed || normalized.ends_with(allowed))
+        .any(|allowed| match allowed.strip_prefix('.') {
+            Some(bare) => normalized == bare || normalized.ends_with(allowed),
+            None => normalized == *allowed || normalized.ends_with(&format!(".{allowed}")),
+        })
 }
 
 fn cookie_priority(cookie: &Cookie) -> u8 {
@@ -196,6 +199,8 @@ pub fn parse_cookie_input(raw: &str, max_header_length: usize) -> Result<String>
 
     let mut cookies = Vec::new();
     for line in input.split('\n') {
+        // Browsers export HttpOnly cookies (the sign-in ones) behind a `#HttpOnly_` prefix.
+        let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
         if line.is_empty() || line.starts_with('#') {
             continue;
         }

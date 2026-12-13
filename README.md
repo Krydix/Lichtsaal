@@ -1,136 +1,97 @@
 # KodiYT-Remote
 
-KodiYT-Remote is a self-hosted web remote for browsing YouTube and playing videos on Kodi. It also exposes the Kodi video library, maintains a shared playback queue, and keeps Kodi credentials on the server.
+KodiYT-Remote is a media app for the Mac with a remote for your phone. One native app plays YouTube and your own film and TV library on the big screen; any browser on your network is the remote for it. It can also find, download and file new films and series, and it only ever does that through a VPN it has checked itself.
 
-The application uses `yt-dlp` for anonymous YouTube search and stream resolution. An optional local YouTube session adds personalized Home recommendations, comments, and watch-history synchronization. A Go media backend is being introduced for durable movie and TV requests, download automation, and future MCP access.
+## What it does
 
-## Features
-
-- YouTube Home, search, channels, recommendations, and comments
-- One-time YouTube sign-in through an isolated local Chrome/Chromium profile
-- Direct playback on Kodi through JSON-RPC
-- Kodi movie and TV library browsing
-- Persistent queue and live playback state across connected browsers
-- Kodi discovery over Zeroconf/mDNS with a constrained local-network fallback
-- SponsorBlock segment skipping
-- Server-side storage for Kodi credentials and YouTube session data
-- Guided TMDB setup for movie and TV discovery
+- YouTube Home, search, channels, recommendations and comments, with optional sign-in for your own recommendations and watch history
+- A built-in player (libmpv) in its own window, with SponsorBlock skipping and a shared queue
+- A film and TV library with artwork, seasons and resume positions
+- Requests: look up a film or series, choose a release, and it is downloaded, checked and added to the library
+- A built-in WireGuard VPN (NordVPN token or any WireGuard config). Searching sources and downloading stay blocked until the app has proven that traffic leaves through the VPN and not through your own address
+- Kodi is optional: an existing Kodi on the network can be used as the player instead of the built-in one
+- A phone remote: scan the QR code in the app window, then add the page to your home screen to use it like an app
 
 ## Requirements
 
-- Node.js 22 or newer
-- pnpm 10
-- `yt-dlp` and `ffmpeg` available on `PATH`
-- Kodi with **Allow remote control via HTTP** enabled
-- Chrome or Chromium only if using the guided YouTube sign-in flow
+- macOS with a recent Rust toolchain (edition 2024)
+- `mpv` (for `libmpv`): `brew install mpv`
+- `yt-dlp` on `PATH`: `brew install yt-dlp`
+- Node.js 22 and pnpm 10, only to build the remote's web page
+- A TMDB API token for film and series lookups (added in Settings)
 
-## Local development
-
-Install dependencies:
+## Run it
 
 ```sh
 pnpm install
-```
-
-Start the API server and Vite UI together:
-
-```sh
-make dev
-```
-
-Open <http://localhost:4174>. Vite proxies API and WebSocket requests to the server on port `8095`. The server automatically starts the YouTube session connector on port `8091` when it is not already running. Press Ctrl-C to stop the development UI and server.
-
-To run the processes separately for debugging, use `pnpm start` and `pnpm dev` in two terminals.
-
-For a production-style local run:
-
-```sh
 pnpm build
-pnpm start
+cargo run --release -p app
 ```
 
-Then open <http://localhost:8095>.
+The app window shows a QR code and the address of the remote (port `8095`). Open it on a phone or in any browser on the same network.
 
-## Docker
-
-Copy the environment template, then start both services:
+To run without a window, for example with Kodi as the player:
 
 ```sh
-cp .env.example .env
-mkdir -p .local-data/media-files
-docker compose up --build -d
+cargo run --release -p kodiyt
 ```
 
-Open <http://localhost:8095>. Application state and the YouTube session are stored in named volumes. Downloaded
-and Kodi-ready files are written below `KODIYT_MEDIA_ROOT` from `.env`. `KODIYT_MOVIES_FOLDER` and
-`KODIYT_SERIES_FOLDER` select the existing movie and series folders below that root.
-
-Catalog browsing and request creation work in the base stack. Acquisition deliberately remains at `awaiting_vpn`
-until the isolated Gluetun deployment is started and its application gate is enabled; use `make docker-vpn-up` and
-follow [the VPN setup guide](docs/vpn-setup.md) before selecting releases for download.
-
-The stack also starts Jackett at <http://localhost:9117> and FlareSolverr. Before Jackett starts, its container atomically configures the bundled FlareSolverr URL and adds the public 1337x and TheRARBG indexers when absent, while preserving every existing setting. The media backend reads Jackett's generated API key from its config volume and registers separate Torznab endpoints for both sources, so TheRARBG results are not held up by a slow 1337x request. Only use these sources for content you are authorized to access.
-
-The guided Chrome sign-in must be performed while running `pnpm start` directly on the desktop because a container cannot open a browser on its host. Once imported, that session can be reused by the container deployment.
-
-## Configuration
-
-| Variable                      | Default                       | Purpose                        |
-| ----------------------------- | ----------------------------- | ------------------------------ |
-| `HOST`                        | `0.0.0.0`                     | API listen address             |
-| `PORT`                        | `8095`                        | API listen port                |
-| `KODIYT_REMOTE_DATA_DIR`      | `.local-data/app`             | Application state directory    |
-| `YT_SYNC_BASE_URL`            | `http://127.0.0.1:8091`       | YouTube session connector URL  |
-| `YT_SYNC_ENCRYPTION_KEY`      | generated installation secret | Session encryption key         |
-| `YT_DLP_BIN`                  | `yt-dlp`                      | yt-dlp executable              |
-| `YT_DLP_TIMEOUT_MS`           | `30000`                       | YouTube extraction timeout     |
-| `FFMPEG_BIN`                  | `ffmpeg`                      | ffmpeg executable              |
-| `KODI_REQUEST_TIMEOUT_MS`     | `5000`                        | Kodi JSON-RPC timeout          |
-| `SPONSORBLOCK_API_URL`        | `https://sponsor.ajay.app`    | SponsorBlock server            |
-| `KODIYT_MEDIA_BASE_URL`       | `http://127.0.0.1:8096`       | Go media backend URL           |
-| `KODIYT_MEDIA_DATA_DIR`       | `.local-data/media`           | Media backend state directory  |
-| `KODIYT_MEDIA_ROOT`           | `.local-data/media-files`     | Compose host media mount       |
-| `KODIYT_MOVIES_FOLDER`        | `library/Movies`              | Movie folder below media root  |
-| `KODIYT_SERIES_FOLDER`        | `library/TV Shows`            | Series folder below media root |
-| `KODIYT_KODI_BASE_URL`        | `http://127.0.0.1:8095`       | Kodi gateway used by scanner   |
-| `KODIYT_TORRENT_DATA_DIR`     | media data directory/torrents | Immutable torrent seed root    |
-| `KODIYT_LIBRARY_DATA_DIR`     | media data directory/library  | Kodi hardlink library root     |
-| `KODIYT_MIN_FREE_BYTES`       | `5368709120`                  | Required free-space reserve    |
-| `KODIYT_SEED_DURATION`        | `24h`                         | Completed torrent seed window  |
-| `KODIYT_VPN_SHARED_NAMESPACE` | `false`                       | Attests Gluetun namespace use  |
-| `TMDB_API_TOKEN`              | configured in Settings        | Deployment-managed TMDB token  |
-| `TMDB_LANGUAGE`               | `en-US`                       | TMDB metadata language         |
-| `YOUTUBE_BROWSER_EXECUTABLE`  | auto-detected                 | Chrome/Chromium executable     |
-| `YOUTUBE_BROWSER_PROFILE_DIR` | OS application-data directory | Isolated sign-in profile       |
-
-Set a stable, random `YT_SYNC_ENCRYPTION_KEY` for long-lived Docker installations. Kodi credentials and YouTube cookies are sensitive; do not commit `.env`, `.local-data`, or volume contents.
-
-The torrent, movie, and series directories must remain under the same `KODIYT_MEDIA_ROOT` filesystem because imports
-use hardlinks. Configure the selected movie and series folders as Kodi video sources. For Kodi on another device,
-share the media directory over SMB or NFS and add the equivalent network paths. Successful imports trigger a Kodi library scan and
-remain in `kodi_scanning` until the imported movie, season, or episode is visible through Kodi JSON-RPC.
-Pre-create a custom media root with write access for UID/GID `1000:1000`, which is the non-root identity used by the
-media-backend image.
-
-## Quality checks
+## Working on it
 
 ```sh
+cargo run -p app
+pnpm dev
+```
+
+`pnpm dev` serves the remote on <http://localhost:4174> with live reload and passes API calls on to the app on port `8095`.
+
+Checks:
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets
 pnpm lint
 pnpm format:check
 pnpm build
 ```
 
+The tests use local fixtures only. They never contact trackers, indexers or peers.
+
+## Settings
+
+Everything works without configuration. These environment variables override the defaults:
+
+| Variable            | Default                                       | Purpose                                      |
+| ------------------- | --------------------------------------------- | -------------------------------------------- |
+| `HOST`              | `0.0.0.0`                                     | Address the remote is served on              |
+| `PORT`              | `8095`                                        | Port the remote is served on                 |
+| `KODIYT_DATA_DIR`   | `~/Library/Application Support/KodiYT-Remote` | Settings, database, sign-ins (kept private)  |
+| `KODIYT_MEDIA_ROOT` | `~/Movies/KodiYT`                             | Downloads and the library, on one filesystem |
+| `KODIYT_UI_DIR`     | `dist`                                        | Built remote page to serve                   |
+| `MPV_LIB_DIR`       | Homebrew's library folder                     | Where `libmpv` is found at build time        |
+| `YT_DLP_BIN`        | `yt-dlp`                                      | yt-dlp executable                            |
+
+The remote has no sign-in of its own: anyone on your network who can reach the port can control playback and change settings. Set `HOST=127.0.0.1` to keep it to this Mac, and do not expose the port to the internet.
+
 ## Repository layout
 
 ```text
-src/                 Vue user interface
-server/              Application API, Kodi integration, and WebSocket state
-connector/           YouTube session and page normalization service
-backend/             Go media request and download application core
-contracts/           Stable API contracts shared by adapters
-Dockerfile           Production application image
-compose.yml          Complete local appliance
+crates/app          The Mac app: window, player view, QR code
+crates/player       Built-in player on libmpv
+crates/gateway      Remote API, playback, queue, Kodi and library access
+crates/ytsession    YouTube sign-in, pages and watch history
+crates/media        Requests, release choice, downloads, importing
+crates/releasekit   Release name parsing, scoring and source lookups
+crates/torrent      Download engine
+crates/tunnel       WireGuard tunnel
+crates/vpnnet       Networking that can only go through the tunnel
+crates/server       Ties it together; the `kodiyt` binary without a window
+src/                The remote (Vue)
 ```
+
+`make run` builds the remote and starts the app; `make check` runs every check above.
+
+The two files in `docs/` are design notes from the earlier Go version and are kept for background only.
 
 ## License
 

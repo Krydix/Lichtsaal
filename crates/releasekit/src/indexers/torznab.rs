@@ -243,14 +243,27 @@ impl Client {
             Document::Caps => Err(IndexerError::Parse(
                 "expected rss root, got \"caps\"".into(),
             )),
-            Document::Rss(items) => items
-                .into_iter()
-                .enumerate()
-                .map(|(position, item)| {
-                    self.release(item)
-                        .map_err(|e| IndexerError::Parse(format!("item {}: {e}", position + 1)))
-                })
-                .collect(),
+            Document::Rss(items) => {
+                // One malformed item must not cost the whole answer; only an answer
+                // with nothing usable in it is an error.
+                let total = items.len();
+                let mut first_problem = None;
+                let releases: Vec<Release> = items
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(position, item)| match self.release(item) {
+                        Ok(release) => Some(release),
+                        Err(problem) => {
+                            first_problem.get_or_insert(format!("item {}: {problem}", position + 1));
+                            None
+                        }
+                    })
+                    .collect();
+                match first_problem {
+                    Some(problem) if releases.is_empty() && total > 0 => Err(IndexerError::Parse(problem)),
+                    _ => Ok(releases),
+                }
+            }
         }
     }
 
@@ -329,7 +342,8 @@ impl Client {
         if peers == 0 {
             peers = seeders.saturating_add(parse_i32(first("leechers")));
         }
-        let published_at = parse_time(&item.pub_date)?;
+        // The date is decoration; a format this parser does not know is not a reason to drop the release.
+        let published_at = parse_time(&item.pub_date).unwrap_or(None);
         let mut categories = Vec::new();
         for value in item
             .categories
@@ -341,11 +355,13 @@ impl Client {
                 categories.push(category);
             }
         }
-        let id = [&guid, &info_hash, &download_url]
+        // The id is shown to clients, and a download link can carry a passkey: it only
+        // ever stands in as a fingerprint.
+        let id = [&guid, &info_hash]
             .into_iter()
             .find(|v| !v.is_empty())
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_else(|| if download_url.is_empty() { String::new() } else { fingerprint(&download_url) });
         Ok(Release {
             indexer: self.name.clone(),
             id,
@@ -532,6 +548,12 @@ fn parse_i64(value: &str) -> i64 {
 
 /// Parses an RSS publication date (RFC 822/1123 style, or RFC 3339) into
 /// UTC. Empty input is `None`; anything unparseable is an error.
+/// A stable, non-reversible stand-in for a value that must not be shown (FNV-1a).
+fn fingerprint(value: &str) -> String {
+    let hash = value.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    format!("link-{hash:016x}")
+}
+
 fn parse_time(value: &str) -> Result<Option<OffsetDateTime>, String> {
     let value = value.trim();
     if value.is_empty() {

@@ -77,7 +77,8 @@ static RESOLUTION_RE: LazyLock<Regex> = LazyLock::new(|| {
 static CHANNELS_RE: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?:^|[^0-9])([257])[ ._-]([01])(?:$|[^0-9])"));
 static GROUP_RE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"-([A-Za-z][A-Za-z0-9._]{1,31})(?:\[[^\]]+\])?$"));
+    // No dots: otherwise the tail of a hyphenated title ("X-Men.2000.1080p…") reads as a group.
+    LazyLock::new(|| re(r"-([A-Za-z][A-Za-z0-9_]{1,31})(?:\[[^\]]+\])?$"));
 static LEADING_TAG_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^\[[^\]]+\][ ._-]*"));
 static SOURCE_CUT_RE: LazyLock<Regex> = LazyLock::new(|| {
     re(

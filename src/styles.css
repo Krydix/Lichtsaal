@@ -275,22 +275,6 @@ button {
 .channel-link:not(:disabled):hover {
     color: white;
 }
-.add-button {
-    justify-self: end;
-    flex: none;
-    padding: 6px 8px;
-    border: 1px solid #ffffff18;
-    border-radius: 8px;
-    background: transparent;
-    color: #aeb5bd;
-    font-size: 11px;
-    white-space: nowrap;
-    cursor: pointer;
-}
-.add-button:hover {
-    color: white;
-    background: #ffffff0c;
-}
 .video-meta {
     margin: 4px 0 0;
     color: #737d88;
@@ -1004,17 +988,6 @@ button {
     gap: 18px;
 }
 
-.vpn-deployment-notice {
-    display: grid;
-    gap: 5px;
-}
-
-.vpn-deployment-notice span,
-.vpn-runtime-reason {
-    color: #aab2bb;
-    font-size: 12px;
-}
-
 .vpn-status-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1041,55 +1014,12 @@ button {
     overflow-wrap: anywhere;
 }
 
-.vpn-runtime-reason {
-    margin: -5px 0 0;
-}
-
-.vpn-form {
-    display: grid;
-    gap: 14px;
-}
-
-.vpn-profile-import {
-    display: grid;
-    gap: 12px;
-    padding: 14px;
-    border: 1px dashed #79e6b85c;
-    border-radius: 8px;
-    background: #79e6b808;
-}
-
-.vpn-profile-import h3 {
-    margin: 0;
-    font-size: 14px;
-}
-
-.vpn-profile-import p {
-    margin: 4px 0 0;
-    color: #aab2bb;
-    font-size: 12px;
-}
-
-.vpn-profile-import .button {
-    justify-self: start;
-}
-
 .vpn-env-output {
     min-height: 230px;
     resize: vertical;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-size: 12px;
     line-height: 1.45;
-}
-
-.vpn-enabled {
-    width: fit-content;
-}
-
-.vpn-required {
-    margin: 0;
-    color: #55dd94;
-    font-size: 13px;
 }
 
 @media (max-width: 680px) {
@@ -1774,16 +1704,6 @@ button {
     font-size: 1.8rem;
 }
 
-.request-status {
-    padding: 0.45rem 0.75rem;
-    border-radius: 999px;
-    color: #aab3ba;
-    background: #ffffff0a;
-    font-size: 0.78rem;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-}
-
 .request-success {
     color: #8ee9be;
     border-color: #79e6b83d;
@@ -2223,313 +2143,231 @@ body.request-dialog-open {
 
 .request-activity-item {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
     align-items: center;
-    gap: 14px;
-    padding: 14px;
+    gap: 12px 14px;
+    padding: 16px;
     border: 1px solid #ffffff12;
     border-radius: 13px;
     background: #14181d;
+}
+
+.request-activity-item > * {
+    min-width: 0;
+}
+.request-activity-title {
+    display: grid;
+    gap: 4px;
+}
+.request-activity-title strong {
+    overflow-wrap: anywhere;
+}
+.request-activity-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: end;
+    gap: 8px;
+}
+.request-activity-actions:empty {
+    display: none;
+}
+.request-activity-hint,
+.request-activity-problem {
+    grid-column: 1 / -1;
+    margin: 0;
+    color: #9aa3ae;
+    font-size: 13px;
+    line-height: 1.45;
+}
+.request-activity-problem {
+    padding: 10px 12px;
+    border: 1px solid #ff6b6b2b;
+    border-radius: 10px;
+    background: #ff6b6b0d;
+    color: #ffb1b1;
+    overflow-wrap: anywhere;
+}
+
+.request-download-panel {
+    display: grid;
+    grid-column: 1 / -1;
+    gap: 9px;
+}
+.request-download-heading {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+}
+.request-download-heading strong {
+    font-size: 20px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+}
+.request-download-heading span,
+.request-download-name {
+    color: #91a0ad;
+    font-size: 12px;
+}
+.request-download-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.request-download-progress {
+    height: 8px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: #ffffff0f;
+}
+.request-download-progress > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #388fd4, #79e6b8);
+    transition: width 0.6s ease;
+}
+.request-download-panel[data-state="paused_vpn"] .request-download-progress > span {
+    background: #f2c66d;
 }
 
 .request-release-panel {
     display: grid;
     grid-column: 1 / -1;
     gap: 12px;
-    width: 100%;
-    padding: 16px;
+    padding-top: 14px;
     border-top: 1px solid #ffffff10;
 }
-
-.request-release-summary {
-    display: flex !important;
-    align-items: start;
-    justify-content: space-between;
-    gap: 20px;
-}
-
 .request-release-summary > div {
     display: grid;
     gap: 4px;
 }
-
-.request-release-summary > span,
-.request-release-summary small {
+.request-release-summary small,
+.request-indexer-note {
     color: #87919b;
-    font-size: 11px;
-}
-
-.request-release-summary-actions {
-    display: flex !important;
-    align-items: center;
-    justify-content: end;
-    gap: 12px;
-}
-
-.request-release-summary-actions .text-button {
-    white-space: nowrap;
-}
-
-.request-indexer-error {
-    margin: 0;
-    color: #ff9aa7;
     font-size: 12px;
 }
-
+.request-indexer-note,
+.request-indexer-error {
+    margin: 0;
+    line-height: 1.45;
+}
+.request-indexer-error {
+    color: #f2c66d;
+    font-size: 12px;
+}
 .request-release-list {
     display: grid;
     gap: 8px;
 }
-
 .request-release-candidate {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
     gap: 10px 16px;
-    padding: 13px;
-    border: 1px solid #79e6b826;
-    border-radius: 10px;
-    background: #79e6b807;
+    padding: 13px 14px;
+    border: 1px solid #ffffff12;
+    border-radius: 12px;
+    background: #ffffff05;
 }
-
+.request-release-candidate:first-child:not(.rejected) {
+    border-color: #79e6b83d;
+    background: #79e6b80a;
+}
 .request-release-candidate.rejected {
-    border-color: #ff7b8c1f;
-    background: #ff7b8c06;
+    opacity: 0.72;
 }
-
-.request-release-candidate.selected {
-    border-color: #79e6b87a;
-    box-shadow: inset 0 0 0 1px #79e6b830;
-}
-
 .request-release-title {
     display: grid;
     min-width: 0;
-    gap: 5px;
+    gap: 6px;
 }
-
 .request-release-title strong {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
     overflow-wrap: anywhere;
 }
-
 .request-release-title small {
     color: #8e98a2;
-}
-
-.request-release-score {
-    align-self: start;
-    color: #79e6b8;
-    font-size: 11px;
-    font-weight: 800;
-    text-transform: uppercase;
-}
-
-.request-release-score.rejected {
-    color: #ff8d9b;
-}
-
-.request-release-actions {
-    display: grid;
-    justify-items: end;
-    gap: 9px;
-}
-
-.request-select-release {
-    min-height: 32px;
-    padding: 6px 10px;
-    font-size: 11px;
-}
-
-.request-release-candidate details {
-    grid-column: 1 / -1;
-    color: #aab2bb;
     font-size: 12px;
 }
-
-.request-release-candidate summary {
+.request-release-title .request-release-reason {
+    color: #ff9aa7;
+}
+.request-release-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.request-release-chips:empty {
+    display: none;
+}
+.chip {
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: #ffffff10;
+    color: #c9d0d8;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+.chip.best {
+    background: #79e6b824;
+    color: #79e6b8;
+}
+.request-select-release {
+    min-height: 38px;
+    padding: 0 16px;
+    font-size: 13px;
+}
+.request-release-candidate details {
+    grid-column: 1 / -1;
+    color: #8e98a2;
+    font-size: 12px;
+}
+.request-release-candidate summary,
+.request-technical summary {
+    width: fit-content;
     cursor: pointer;
 }
-
 .request-release-candidate ul {
     display: grid;
     gap: 5px;
     margin: 10px 0 0;
     padding-left: 20px;
 }
-
 .request-release-candidate .reason-rejection {
     color: #ff9aa7;
 }
-
-.request-activity-item > div {
-    display: grid;
-    gap: 4px;
-}
-
-.request-job-panel {
+.request-release-more {
     display: flex;
-    grid-column: 1 / -1;
-    align-items: start;
-    justify-content: space-between;
-    gap: 18px;
-    padding: 12px 14px;
-    border: 1px solid #f2c66d24;
-    border-radius: 10px;
-    background: #f2c66d08;
-}
-
-.request-download-panel {
-    display: grid;
-    grid-column: 1 / -1;
-    gap: 10px;
-    padding: 13px 14px;
-    border: 1px solid #66b8ff26;
-    border-radius: 10px;
-    background: #338fd70a;
-}
-
-.request-download-heading,
-.request-download-metrics {
-    display: flex !important;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-}
-
-.request-download-heading > div {
-    display: grid;
-    min-width: 0;
-    gap: 4px;
-}
-
-.request-download-heading strong {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.request-download-heading > span,
-.request-download-metrics,
-.request-download-panel p {
-    color: #91a8bb;
-    font-size: 12px;
-}
-
-.request-download-progress {
-    height: 7px;
-    overflow: hidden;
-    border-radius: 999px;
-    background: #ffffff0d;
-}
-
-.request-download-progress > span {
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: linear-gradient(90deg, #388fd4, #79e6b8);
-    transition: width 0.35s ease;
-}
-
-.request-download-metrics {
-    justify-content: flex-start;
     flex-wrap: wrap;
+    gap: 6px 18px;
+}
+.request-release-more:empty {
+    display: none;
 }
 
-.request-download-panel p {
-    margin: 0;
-}
-
-.request-download-panel[data-state="completed"] {
-    border-color: #79e6b826;
-    background: #79e6b807;
-}
-
-.request-download-panel[data-state="paused_vpn"] {
-    border-color: #f2c66d24;
-    background: #f2c66d08;
-}
-
-.request-import-panel {
-    display: grid;
+.request-technical {
     grid-column: 1 / -1;
-    gap: 10px;
-    padding: 13px 14px;
-    border: 1px solid #a678ff26;
-    border-radius: 10px;
-    background: #8655df0a;
-}
-
-.request-import-heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-}
-
-.request-import-heading > div {
-    display: grid;
-    gap: 4px;
-}
-
-.request-import-heading small,
-.request-import-heading > span,
-.request-import-panel li small,
-.request-import-panel p {
-    color: #ab9bc7;
+    color: #7f8993;
     font-size: 12px;
 }
-
-.request-import-panel ul {
+.request-technical dl {
     display: grid;
-    gap: 8px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 6px 16px;
+    margin: 10px 0 0;
 }
-
-.request-import-panel li {
+.request-technical dt {
+    color: #6f7883;
+}
+.request-technical dd {
     display: grid;
-    min-width: 0;
     gap: 3px;
-}
-
-.request-import-panel li span {
+    margin: 0;
+    color: #aab2bb;
     overflow-wrap: anywhere;
-    font-size: 12px;
-}
-
-.request-import-panel p {
-    margin: 0;
-}
-
-.request-import-panel[data-state="completed"] {
-    border-color: #79e6b826;
-    background: #79e6b807;
-}
-
-.request-job-panel > div {
-    display: grid;
-    gap: 4px;
-}
-
-.request-job-panel small,
-.request-job-panel p,
-.request-job-reason {
-    color: #b7a883;
-    font-size: 12px;
-}
-
-.request-job-panel p,
-.request-job-reason {
-    margin: 0;
-}
-
-.request-job-reason {
-    grid-column: 2 / -1;
-}
-
-.request-job-panel[data-state="succeeded"] {
-    border-color: #79e6b826;
-    background: #79e6b807;
 }
 
 .request-activity-icon {
@@ -2562,6 +2400,21 @@ body.request-dialog-open {
     background: #ff6b6b14;
 }
 
+.request-state[data-state="seeding"] {
+    color: #79e6b8;
+    background: #79e6b814;
+}
+
+.request-state[data-state="downloading"],
+.request-state[data-state="fetching_metadata"],
+.request-state[data-state="verifying"],
+.request-state[data-state="importing"],
+.request-state[data-state="kodi_scanning"] {
+    color: #8cc8ff;
+    background: #66b8ff14;
+}
+
+.request-state[data-state="searching"],
 .request-state[data-state="release_selected"],
 .request-state[data-state="awaiting_vpn"] {
     color: #f2c66d;
@@ -2591,42 +2444,27 @@ body.request-dialog-open {
         grid-template-columns: auto minmax(0, 1fr) auto;
     }
 
-    .request-cancel {
-        grid-column: 2 / -1;
+    .request-activity-actions {
+        grid-column: 1 / -1;
+        justify-content: stretch;
     }
 
-    .request-release-button {
-        grid-column: 2 / -1;
+    .request-activity-actions .button {
+        flex: 1;
+    }
+
+    .request-select-release {
+        grid-column: 1;
+        justify-self: start;
+    }
+
+    .request-download-heading {
+        flex-direction: column;
+        gap: 2px;
     }
 
     .request-release-candidate {
         grid-template-columns: 1fr;
-    }
-
-    .request-release-actions {
-        justify-items: start;
-    }
-
-    .request-job-panel {
-        align-items: stretch;
-        flex-direction: column;
-        gap: 8px;
-    }
-
-    .request-release-summary {
-        align-items: start;
-        flex-direction: column;
-        gap: 7px;
-    }
-
-    .request-release-summary-actions {
-        align-items: start;
-        justify-content: start;
-    }
-
-    .request-release-score,
-    .request-release-candidate details {
-        grid-column: 1;
     }
 
     .request-dialog-backdrop {
@@ -4129,5 +3967,148 @@ input[type="range"]:focus-visible {
     .request-card .request-button {
         min-height: 36px;
         font-size: 13px;
+    }
+}
+
+/* --- connection, toasts and small fixes ------------------------------------- */
+.offline-banner {
+    position: sticky;
+    top: var(--topbar-h);
+    z-index: 19;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 9px 16px;
+    border-bottom: 1px solid #ffc65c30;
+    background: #2a2213f2;
+    color: #f0d49b;
+    font-size: 13px;
+    backdrop-filter: blur(12px);
+}
+.offline-spinner,
+.play-button.busy::after {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    border: 2px solid currentColor;
+    border-top-color: transparent;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+/* While a video is being looked up the play button shows a ring around it. */
+.play-button {
+    position: relative;
+}
+.play-button.busy::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+    width: auto;
+    height: auto;
+    color: #ffffff8c;
+}
+.toast-enter-active,
+.toast-leave-active {
+    transition:
+        opacity 0.18s var(--ease),
+        translate 0.18s var(--ease);
+}
+.toast-enter-from,
+.toast-leave-to {
+    opacity: 0;
+    translate: 0 8px;
+}
+.toast {
+    text-align: center;
+}
+.media-grid.refreshing {
+    opacity: 0.45;
+    transition: opacity 0.2s;
+}
+input[type="search"]::-webkit-search-cancel-button {
+    filter: invert(0.7);
+    cursor: pointer;
+}
+.vpn-status-grid strong {
+    overflow-wrap: anywhere;
+}
+.remote-art-empty {
+    display: grid;
+    place-items: center;
+    color: var(--text-faint);
+}
+.remote-art-empty .ui-icon {
+    width: 26px;
+    height: 26px;
+}
+
+/* Poster cards: two lines for long titles instead of cutting them off. */
+.request-card-copy strong {
+    display: -webkit-box;
+    overflow: hidden;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+}
+.request-dialog-close {
+    display: grid;
+    place-items: center;
+}
+.request-dialog-close .ui-icon {
+    width: 18px;
+    height: 18px;
+}
+.request-detail-poster.placeholder .ui-icon {
+    width: 34px;
+    height: 34px;
+}
+
+/* --- remote for the built-in player ---------------------------------------- */
+.remote-pad.simple .dpad-dir .ui-icon {
+    width: 24px;
+    height: 24px;
+    opacity: 0.85;
+}
+.remote-pad.simple .dpad-dir.up .ui-icon,
+.remote-pad.simple .dpad-dir.down .ui-icon {
+    left: calc(50% - 12px);
+}
+.remote-pad.simple .dpad-dir.left .ui-icon,
+.remote-pad.simple .dpad-dir.right .ui-icon {
+    top: calc(50% - 12px);
+}
+.dpad-ok .ui-icon {
+    width: 30px;
+    height: 30px;
+    color: #ffffffd9;
+}
+.remote-extras.pair {
+    grid-template-columns: repeat(2, 1fr);
+}
+.remote-extras button:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+@media (max-width: 680px) {
+    .request-tools {
+        grid-template-columns: minmax(0, 1fr) auto auto;
+    }
+    .request-tools input {
+        grid-column: 1 / -1;
+    }
+    .request-tools select {
+        min-width: 0;
+    }
+    .offline-banner {
+        justify-content: start;
+        text-align: left;
     }
 }

@@ -36,7 +36,7 @@ use crate::{
 };
 
 pub const DEFAULT_SEARCH_TIMEOUT: Duration = Duration::from_secs(12);
-pub const DEFAULT_FAST_RESULT_GRACE: Duration = Duration::from_millis(400);
+pub const DEFAULT_FAST_RESULT_GRACE: Duration = Duration::from_millis(1500);
 
 pub struct ReleaseFlow {
     gate: Arc<dyn VpnGate>,
@@ -192,7 +192,11 @@ impl ReleaseSearcher for ReleaseFlow {
                         None => break,
                     };
                     if let Some(configuration) = pending.remove(&id) {
-                        let useful = outcome.as_ref().is_ok_and(|releases| !releases.is_empty());
+                        // Only an answer that has the requested title in it lets the search stop
+                        // waiting for slower sources; a page of unrelated rows does not.
+                        let useful = outcome.as_ref().is_ok_and(|releases| {
+                            releases.iter().any(|release| policy::same_title(&releases::parse(&release.title).title, &query.request.title))
+                        });
                         responses.push(Response { configuration, outcome });
                         if useful && !pending.is_empty() && fast_deadline.is_none() {
                             fast_deadline = Some(Box::pin(tokio::time::sleep(self.fast_result_grace)));
@@ -200,10 +204,7 @@ impl ReleaseSearcher for ReleaseFlow {
                     }
                     None
                 }
-                _ = fast_wait => Some(format!(
-                    "did not respond within the {} fast-result window; returned faster indexer results without waiting",
-                    human(self.fast_result_grace)
-                )),
+                _ = fast_wait => Some("was slower than the other sources and was left out".to_string()),
                 _ = &mut search_deadline => Some(format!("search timed out after {}", human(self.search_timeout))),
             };
             if let Some(reason) = abandoned {

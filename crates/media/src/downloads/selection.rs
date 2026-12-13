@@ -1,6 +1,6 @@
 //! Chooses which files of a torrent belong to a request.
 
-use std::{collections::HashSet, sync::LazyLock};
+use std::collections::HashSet;
 
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -10,8 +10,33 @@ use crate::app::{DownloadFile, MediaRequest, ScopeKind};
 
 const VIDEO_EXTENSIONS: [&str; 7] = ["mkv", "mp4", "avi", "m4v", "ts", "mov", "wmv"];
 
-static UNWANTED_VIDEO_NAME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(^|[._ /-])(sample|trailer|featurette|extras?)([._ /-]|$)").expect("static regex is valid"));
+/// Samples, trailers and bonus material. Only folders inside the torrent and words
+/// after the start of the file name count, so that shows called "Extras" or
+/// "Trailer Park Boys" are not mistaken for bonus material.
+fn is_unwanted(path: &str) -> bool {
+    let mut segments: Vec<&str> = path.split('/').collect();
+    let base = segments.pop().unwrap_or_default();
+    let bonus_folder = |name: &&str| {
+        matches!(name.to_ascii_lowercase().as_str(), "sample" | "samples" | "extra" | "extras" | "featurettes" | "trailers")
+    };
+    if segments.len() > 1 && segments[1..].iter().any(bonus_folder) || segments.len() == 1 && bonus_folder(&segments[0]) && base.to_ascii_lowercase().starts_with("sample") {
+        return true;
+    }
+    let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem).to_ascii_lowercase();
+    let words: Vec<&str> = stem.split(['.', '_', ' ', '-']).filter(|word| !word.is_empty()).collect();
+    let marker = |word: &&str| matches!(*word, "sample" | "trailer" | "featurette");
+    match words.as_slice() {
+        [only] => marker(only),
+        [_, rest @ ..] => rest.iter().any(marker),
+        [] => false,
+    }
+}
+
+/// Season a file belongs to, when its name says so.
+fn file_season(path: &str) -> Option<i32> {
+    let parsed = releasekit::releases::parse(path.rsplit('/').next().unwrap_or(path));
+    (!parsed.episodes.is_empty()).then_some(parsed.season)
+}
 
 fn is_video(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -25,7 +50,7 @@ pub(crate) fn wanted_files(download_id: &str, request: &MediaRequest, files: &[R
         // The path itself is untrusted input; it is not echoed.
         return Err("torrent contains an unsafe file path".to_string());
     }
-    let candidates: Vec<&RuntimeFile> = files.iter().filter(|file| is_video(&file.path) && !UNWANTED_VIDEO_NAME.is_match(&file.path)).collect();
+    let candidates: Vec<&RuntimeFile> = files.iter().filter(|file| is_video(&file.path) && !is_unwanted(&file.path)).collect();
     let mut selected = HashSet::new();
     match request.scope.kind {
         ScopeKind::Movie => {
@@ -44,7 +69,16 @@ pub(crate) fn wanted_files(download_id: &str, request: &MediaRequest, files: &[R
                 selected.insert(file.path.clone());
             }
         }
-        ScopeKind::Season | ScopeKind::Show => selected.extend(candidates.iter().map(|file| file.path.clone())),
+        ScopeKind::Season => {
+            // A pack with several seasons only contributes the requested one.
+            if let Some(season) = request.scope.season {
+                selected.extend(candidates.iter().filter(|file| file_season(&file.path) == Some(season)).map(|file| file.path.clone()));
+            }
+            if selected.is_empty() {
+                selected.extend(candidates.iter().map(|file| file.path.clone()));
+            }
+        }
+        ScopeKind::Show => selected.extend(candidates.iter().map(|file| file.path.clone())),
     }
     if selected.is_empty() {
         return Err("torrent does not contain a selectable media file".to_string());
@@ -147,5 +181,23 @@ mod tests {
         assert!(wanted_files("download", &movie, &[file(0, "mkv", 100)]).is_err());
         assert!(wanted_files("download", &movie, &[file(0, "Movie.Sample.mkv", 100)]).is_err());
         assert!(wanted_files("download", &movie, &[]).is_err());
+    }
+
+    #[test]
+    fn titles_that_sound_like_bonus_material_are_kept() {
+        let season = request(RequestScope::season(1));
+        for path in ["Trailer.Park.Boys.S01/Trailer.Park.Boys.S01E01.mkv", "Extras.S01E01.720p.mkv", "Extras/Extras.S01E02.mkv"] {
+            let (selected, _) = wanted_files("download", &season, &[file(0, path, 100)]).unwrap();
+            assert_eq!(selected.len(), 1, "{path}");
+        }
+        assert!(is_unwanted("Show.S01/Sample/show.s01e01.mkv") && is_unwanted("Show.S01/Extras/Making.Of.mkv"));
+        assert!(is_unwanted("Show.S01E01.sample.mkv") && is_unwanted("sample.mkv"));
+    }
+
+    #[test]
+    fn a_pack_with_several_seasons_only_gives_the_requested_one() {
+        let files = [file(0, "Show/S01/Show.S01E01.mkv", 900), file(1, "Show/S02/Show.S02E01.mkv", 900), file(2, "Show/S02/Show.S02E02.mkv", 900)];
+        let (selected, _) = wanted_files("download", &request(RequestScope::season(2)), &files).unwrap();
+        assert_eq!(selected, HashSet::from(["Show/S02/Show.S02E01.mkv".to_string(), "Show/S02/Show.S02E02.mkv".to_string()]));
     }
 }

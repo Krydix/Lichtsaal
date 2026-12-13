@@ -7,7 +7,10 @@
 
 use std::{
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -83,6 +86,9 @@ struct Inner {
     view: Mutex<View>,
     changed: watch::Sender<u64>,
     kick: Notify,
+    /// Bumped whenever the settings change or a reconnect is asked for, so a
+    /// connection attempt that was already under way cannot open the gate.
+    epoch: AtomicU64,
 }
 
 struct View {
@@ -114,7 +120,11 @@ impl VpnManager {
         let inner = Arc::new(Inner {
             path,
             nord_api,
-            direct: reqwest::Client::builder().timeout(Duration::from_secs(12)).build()?,
+            // IPv4 only: the tunnel exit is IPv4, and an IPv6 answer here could never match it.
+            direct: reqwest::Client::builder()
+                .timeout(Duration::from_secs(12))
+                .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+                .build()?,
             stored: Mutex::new(stored),
             live: Mutex::new(None),
             view: Mutex::new(View {
@@ -127,6 +137,7 @@ impl VpnManager {
             }),
             changed: watch::channel(0).0,
             kick: Notify::new(),
+            epoch: AtomicU64::new(0),
         });
         let manager = Self { inner };
         tokio::spawn(manager.clone().run());
@@ -210,6 +221,7 @@ impl VpnManager {
             },
         }
         *self.inner.stored.lock() = stored;
+        self.inner.epoch.fetch_add(1, Ordering::SeqCst);
         self.close_tunnel();
         self.set(Phase::Connecting, "Applying the new VPN settings.");
         self.inner.kick.notify_one();
@@ -254,6 +266,7 @@ impl VpnManager {
     }
 
     pub fn reconnect(&self) {
+        self.inner.epoch.fetch_add(1, Ordering::SeqCst);
         self.close_tunnel();
         self.set(Phase::Connecting, "Reconnecting the VPN.");
         self.inner.kick.notify_one();
@@ -384,6 +397,7 @@ impl VpnManager {
     async fn run(self) {
         let mut backoff = Duration::from_secs(3);
         loop {
+            let epoch = self.inner.epoch.load(Ordering::SeqCst);
             let Some(stored) = self.inner.stored.lock().clone() else {
                 self.close_tunnel();
                 self.set(Phase::NotConfigured, "No VPN is set up yet, so downloads are blocked.");
@@ -391,7 +405,7 @@ impl VpnManager {
                 continue;
             };
             self.set(Phase::Connecting, "Connecting to the VPN.");
-            match self.connect_and_hold(&stored).await {
+            match self.connect_and_hold(&stored, epoch).await {
                 Ok(()) => backoff = Duration::from_secs(3),
                 Err(error) => {
                     self.close_tunnel();
@@ -408,7 +422,8 @@ impl VpnManager {
 
     /// Returns `Ok` when the settings changed and `Err` when the tunnel could
     /// not be established or kept.
-    async fn connect_and_hold(&self, stored: &Stored) -> Result<()> {
+    async fn connect_and_hold(&self, stored: &Stored, epoch: u64) -> Result<()> {
+        let superseded = || self.inner.epoch.load(Ordering::SeqCst) != epoch;
         let mut last = anyhow!("no VPN server is available");
         let mut connected = None;
         for (label, config) in self.candidates(stored).await? {
@@ -421,12 +436,18 @@ impl VpnManager {
             }
         }
         let Some((label, tunnel)) = connected else { return Err(last) };
+        if superseded() {
+            return Ok(());
+        }
         let net = tunnel.net();
         let mut status = tunnel.watch();
         self.inner.view.lock().server = label.clone();
         *self.inner.live.lock() = Some(Live { tunnel, net: net.clone() });
         self.set(Phase::Verifying, "Checking that the VPN hides your address.");
         self.verify(&net).await?;
+        if superseded() {
+            return Ok(());
+        }
         self.inner.view.lock().verified_at = Some(Instant::now());
         self.set(Phase::Protected, "");
         tracing::info!(server = %label, "VPN protected; download gate open");
@@ -454,12 +475,20 @@ impl VpnManager {
                 }
                 _ = recheck.tick() => {
                     if let Err(error) = self.verify(&net).await {
-                        // One retry: a single failed lookup must not flap the gate.
+                        // Close the gate while the check is repeated: one failed lookup may be a
+                        // hiccup, but downloads must not run on an unproven tunnel meanwhile.
+                        self.set(Phase::Reconnecting, "Checking the VPN again. Downloads are paused until it is confirmed.");
                         tokio::time::sleep(Duration::from_secs(5)).await;
                         self.verify(&net).await.map_err(|_| error)?;
+                        if superseded() {
+                            return Ok(());
+                        }
+                        self.inner.view.lock().verified_at = Some(Instant::now());
+                        self.set(Phase::Protected, "");
+                    } else {
+                        self.inner.view.lock().verified_at = Some(Instant::now());
+                        self.inner.changed.send_modify(|generation| *generation += 1);
                     }
-                    self.inner.view.lock().verified_at = Some(Instant::now());
-                    self.inner.changed.send_modify(|generation| *generation += 1);
                 }
             }
         }

@@ -257,15 +257,19 @@ async fn torrent_without_progress_fails_after_the_stall_timeout() {
 #[test]
 fn initial_progress_time_preserves_zero_byte_start_across_restart() {
     let now = chrono::Utc::now();
-    let started = now - chrono::Duration::minutes(30);
+    let stall = std::time::Duration::from_secs(20 * 60);
+    let started = now - chrono::Duration::minutes(10);
     let mut download = blank_download();
     download.started_at = Some(started);
-    assert_eq!(initial_progress_at(&download, now), started);
+    assert_eq!(initial_progress_at(&download, now, stall), started);
+    // Started long ago (VPN down, app closed): it still gets a quarter of the timeout.
+    download.started_at = Some(now - chrono::Duration::hours(3));
+    assert_eq!(initial_progress_at(&download, now, stall), now - chrono::Duration::minutes(15));
     download.completed_bytes = 1;
-    assert_eq!(initial_progress_at(&download, now), now);
+    assert_eq!(initial_progress_at(&download, now, stall), now);
     download.completed_bytes = 0;
     download.started_at = None;
-    assert_eq!(initial_progress_at(&download, now), now);
+    assert_eq!(initial_progress_at(&download, now, stall), now);
 }
 
 fn blank_download() -> Download {
@@ -354,7 +358,7 @@ async fn insufficient_disk_space_is_reported_before_a_runtime_exists() {
     .await;
     let selection = h.select().await;
     let error = h.supervisor.queue(&selection.request.id, &selection.candidate.id).await.unwrap_err().to_string();
-    assert!(error.starts_with("insufficient torrent disk space: need ") && error.contains("bytes including reserve, have "), "{error}");
+    assert!(error.starts_with("not enough free disk space: this release needs ") && error.contains("GB are free"), "{error}");
     assert!(!error.contains("torrents"), "{error}");
     assert_eq!(h.factory.count(), 0);
 }

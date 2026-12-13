@@ -11,11 +11,13 @@
             <form v-if="section !== 'activity'" class="library-tools request-tools" @submit.prevent="search">
                 <input
                     v-model.trim="query"
+                    type="search"
+                    enterkeyhint="search"
                     :aria-label="`Search requestable ${title.toLowerCase()}`"
                     :placeholder="`Search ${title.toLowerCase()}`"
                     autocomplete="off"
                 />
-                <select v-model="qualityProfile" aria-label="Quality profile">
+                <select v-model="qualityProfile" aria-label="Quality to request" title="Quality to request">
                     <option value="1080p">1080p</option>
                     <option value="4k">4K</option>
                     <option value="any">Any quality</option>
@@ -54,60 +56,73 @@
         <p v-if="message" class="notice request-success" role="status">{{ message }}</p>
 
         <div v-if="section === 'activity' && visibleRequests.length" class="request-activity">
-            <article v-for="item in visibleRequests" :key="item.id" class="request-activity-item">
-                <span class="request-activity-icon" aria-hidden="true">{{
-                    item.media.type === "movie" ? "▰" : "▣"
-                }}</span>
-                <div>
+            <article
+                v-for="item in visibleRequests"
+                :key="item.id"
+                class="request-activity-item"
+                :data-state="item.status"
+            >
+                <span class="request-activity-icon" aria-hidden="true">
+                    <svg class="ui-icon" viewBox="0 0 24 24">
+                        <path :d="item.media.type === 'movie' ? ICON_FILM : ICON_TV" />
+                    </svg>
+                </span>
+                <div class="request-activity-title">
                     <strong>{{ item.title }}</strong>
-                    <small>{{ scopeLabel(item) }} · {{ item.qualityProfile }}</small>
+                    <small>{{ scopeLabel(item) }} · {{ qualityLabel(item.qualityProfile) }}</small>
                 </div>
-                <span class="request-state" :data-state="item.status">{{ statusLabel(item.status) }}</span>
-                <button
-                    v-if="canSearchReleases(item)"
-                    class="button secondary request-release-button"
-                    :disabled="releaseSearching === item.id"
-                    @click="findReleases(item)"
-                >
-                    {{
-                        releaseSearching === item.id
-                            ? "Searching…"
-                            : releaseSearches[item.id]
-                              ? "Search again"
-                              : "Find releases"
-                    }}
-                </button>
-                <button
-                    v-if="canCancel(item)"
-                    class="button secondary request-cancel"
-                    :disabled="cancelling === item.id"
-                    @click="cancel(item)"
-                >
-                    {{ cancelling === item.id ? "Cancelling…" : "Cancel" }}
-                </button>
+                <span class="request-state" :data-state="item.status">{{ requestStateLabel(item) }}</span>
+                <div class="request-activity-actions">
+                    <button
+                        v-if="canSearchReleases(item)"
+                        class="button secondary small"
+                        :disabled="releaseSearching === item.id || !vpnOpen"
+                        :title="vpnOpen ? '' : 'Searching needs the VPN'"
+                        @click="findReleases(item)"
+                    >
+                        {{
+                            releaseSearching === item.id
+                                ? "Searching…"
+                                : releaseSearches[item.id]
+                                  ? "Search again"
+                                  : "Find releases"
+                        }}
+                    </button>
+                    <button
+                        v-if="item.status === 'available' || item.status === 'seeding'"
+                        class="button secondary small"
+                        @click="emit('open-library', item.media.type === 'movie' ? 'movies' : 'tvshows')"
+                    >
+                        Open library
+                    </button>
+                    <button
+                        v-if="canCancel(item)"
+                        class="button secondary small request-cancel"
+                        :disabled="cancelling === item.id"
+                        @click="cancel(item)"
+                    >
+                        {{ cancelling === item.id ? "Cancelling…" : "Cancel" }}
+                    </button>
+                </div>
+
+                <p v-if="requestHint(item)" class="request-activity-hint">{{ requestHint(item) }}</p>
+                <p v-if="requestProblem(item)" class="request-activity-problem" role="alert">
+                    {{ requestProblem(item) }}
+                </p>
+
                 <section
-                    v-if="requestDownload(item)"
+                    v-if="showDownload(item)"
                     class="request-download-panel"
                     :data-state="requestDownload(item).state"
                 >
                     <div class="request-download-heading">
-                        <div>
-                            <strong>{{ requestDownload(item).name || "Torrent metadata" }}</strong>
-                            <small>
-                                {{ statusLabel(requestDownload(item).state) }} ·
-                                {{ formatPercent(requestDownload(item).progress) }}
-                            </small>
-                        </div>
-                        <span v-if="requestDownload(item).totalBytes">
-                            {{ formatBytes(requestDownload(item).completedBytes) }} /
-                            {{ formatBytes(requestDownload(item).totalBytes) }}
-                        </span>
-                        <span v-else>Waiting for metadata</span>
+                        <strong>{{ formatPercent(requestDownload(item).progress) }}</strong>
+                        <span>{{ downloadSummary(requestDownload(item)) }}</span>
                     </div>
                     <div
                         class="request-download-progress"
                         role="progressbar"
-                        aria-label="Torrent download progress"
+                        :aria-label="`Download progress for ${item.title}`"
                         aria-valuemin="0"
                         aria-valuemax="100"
                         :aria-valuenow="Math.round((requestDownload(item).progress || 0) * 100)"
@@ -116,161 +131,145 @@
                             :style="{ width: `${Math.min(100, (requestDownload(item).progress || 0) * 100)}%` }"
                         ></span>
                     </div>
-                    <div class="request-download-metrics">
-                        <span>↓ {{ formatRate(requestDownload(item).downloadRate) }}</span>
-                        <span>↑ {{ formatRate(requestDownload(item).uploadRate) }}</span>
-                        <span>{{ requestDownload(item).peers }} connected peers</span>
-                        <span>{{ requestDownload(item).seeders }} connected seeders</span>
-                    </div>
-                    <p v-if="requestDownload(item).error">{{ requestDownload(item).error }}</p>
+                    <small class="request-download-name">{{
+                        requestDownload(item).name || "Getting file list…"
+                    }}</small>
                 </section>
-                <section
-                    v-if="requestImport(item)"
-                    class="request-import-panel"
-                    :data-state="requestImport(item).state"
-                >
-                    <div class="request-import-heading">
-                        <div>
-                            <strong>Library import</strong>
-                            <small>{{ statusLabel(requestImport(item).state) }} · {{ requestImport(item).mode }}</small>
-                        </div>
-                        <span
-                            >{{ linkedImportFiles(requestImport(item)) }} /
-                            {{ requestImport(item).files.length }} linked</span
-                        >
-                    </div>
-                    <ul v-if="requestImport(item).files.length">
-                        <li v-for="file in requestImport(item).files" :key="file.id">
-                            <span>{{ file.relativePath }}</span>
-                            <small>{{ formatBytes(file.length) }} · SHA-256 {{ file.sha256.slice(0, 12) }}…</small>
-                        </li>
-                    </ul>
-                    <p v-if="requestImport(item).error">{{ requestImport(item).error }}</p>
-                </section>
-                <section
-                    v-if="requestKodiScan(item)"
-                    class="request-job-panel"
-                    :data-state="requestKodiScan(item).state"
-                >
-                    <div>
-                        <strong>Kodi library scan</strong>
-                        <small>
-                            Attempt {{ requestKodiScan(item).attempts }} ·
-                            {{ statusLabel(requestKodiScan(item).state) }}
-                        </small>
-                    </div>
-                    <p v-if="requestKodiScan(item).lastError">{{ requestKodiScan(item).lastError }}</p>
-                </section>
-                <section v-if="requestJob(item)" class="request-job-panel" :data-state="requestJob(item).status">
-                    <div>
-                        <strong>{{ jobLabel(requestJob(item)) }}</strong>
-                        <small>
-                            Attempt {{ requestJob(item).attempts }} of {{ requestJob(item).maxAttempts }} ·
-                            {{ jobStatusLabel(requestJob(item)) }}
-                        </small>
-                    </div>
-                    <p v-if="requestJob(item).lastError">{{ requestJob(item).lastError }}</p>
-                </section>
-                <p v-else-if="item.error" class="request-job-reason">{{ item.error }}</p>
+
                 <section v-if="releaseErrors[item.id]" class="request-release-panel notice error-text">
                     {{ releaseErrors[item.id] }}
                 </section>
-                <section v-else-if="releaseSearches[item.id]" class="request-release-panel">
+                <section v-else-if="showReleases(item)" class="request-release-panel">
                     <div class="request-release-summary">
                         <div>
-                            <strong>{{ item.selectedReleaseId ? "Release selected" : "Release decisions" }}</strong>
-                            <small>
-                                {{
-                                    item.selectedReleaseId
-                                        ? selectedReleaseTitle(item)
-                                        : releaseSummary(releaseSearches[item.id])
-                                }}
-                            </small>
-                        </div>
-                        <div class="request-release-summary-actions">
-                            <span>{{ formatDateTime(releaseSearches[item.id].createdAt) }}</span>
-                            <button
-                                v-if="item.selectedReleaseId"
-                                class="text-button"
-                                type="button"
-                                @click="toggleReleaseDetails(item.id)"
-                            >
-                                {{ isReleaseExpanded(item) ? "Collapse" : "Show decisions" }}
-                            </button>
+                            <strong>{{ releaseHeading(item) }}</strong>
+                            <small>{{ releaseSummary(item) }}</small>
                         </div>
                     </div>
-                    <template v-if="isReleaseExpanded(item)">
-                        <p
-                            v-for="indexer in failedIndexers(releaseSearches[item.id])"
-                            :key="indexer.indexerId"
-                            class="request-indexer-error"
+                    <p v-if="indexerNote(releaseSearches[item.id])" class="request-indexer-note">
+                        {{ indexerNote(releaseSearches[item.id]) }}
+                    </p>
+                    <p
+                        v-for="indexer in failedIndexers(releaseSearches[item.id])"
+                        :key="indexer.indexerId"
+                        class="request-indexer-error"
+                    >
+                        {{ indexer.indexerName }}: {{ indexer.error }}
+                    </p>
+                    <div v-if="releaseRows(item).length" class="request-release-list">
+                        <article
+                            v-for="(candidate, index) in releaseRows(item)"
+                            :key="candidate.id"
+                            class="request-release-candidate"
+                            :class="{ rejected: !candidate.decision.accepted }"
                         >
-                            {{ indexer.indexerName }}: {{ indexer.error }}
-                        </p>
-                        <div v-if="releaseSearches[item.id].items?.length" class="request-release-list">
-                            <article
-                                v-for="candidate in releaseSearches[item.id].items"
-                                :key="candidate.id"
-                                class="request-release-candidate"
-                                :class="{
-                                    rejected: !candidate.decision.accepted,
-                                    selected: item.selectedReleaseId === candidate.id,
-                                }"
+                            <div class="request-release-title">
+                                <div class="request-release-chips">
+                                    <span v-if="index === 0 && candidate.decision.accepted" class="chip best"
+                                        >Best match</span
+                                    >
+                                    <span v-for="chip in releaseChips(candidate)" :key="chip" class="chip">{{
+                                        chip
+                                    }}</span>
+                                </div>
+                                <strong>{{ candidate.title }}</strong>
+                                <small>
+                                    {{ formatBytes(candidate.size) }} · {{ candidate.seeders }}
+                                    {{ candidate.seeders === 1 ? "seeder" : "seeders" }} · {{ candidate.indexerName }}
+                                </small>
+                                <small v-if="rejectionReason(candidate)" class="request-release-reason">
+                                    Not suitable: {{ rejectionReason(candidate) }}
+                                </small>
+                            </div>
+                            <button
+                                v-if="candidate.decision.accepted"
+                                class="button request-select-release"
+                                :class="index === 0 ? 'primary' : 'secondary'"
+                                :disabled="Boolean(selectingRelease) || item.status !== 'searching' || !vpnOpen"
+                                :title="vpnOpen ? '' : 'Downloading needs the VPN'"
+                                @click="selectRelease(item, candidate)"
                             >
-                                <div class="request-release-title">
-                                    <strong>{{ candidate.title }}</strong>
-                                    <small>
-                                        {{ candidate.indexerName }} · {{ formatBytes(candidate.size) }} ·
-                                        {{ candidate.seeders }} seeders
-                                    </small>
-                                </div>
-                                <div class="request-release-actions">
-                                    <span
-                                        class="request-release-score"
-                                        :class="candidate.decision.accepted ? 'accepted' : 'rejected'"
+                                {{ selectingRelease === candidate.id ? "Starting…" : "Download" }}
+                            </button>
+                            <details>
+                                <summary>How it was rated ({{ candidate.decision.score }} points)</summary>
+                                <ul>
+                                    <li
+                                        v-for="reason in candidate.decision.reasons"
+                                        :key="`${reason.code}:${reason.field}:${reason.value}`"
+                                        :class="`reason-${reason.kind}`"
                                     >
-                                        {{ candidate.decision.accepted ? "Accepted" : "Rejected" }} ·
-                                        {{ candidate.decision.score }}
-                                    </span>
-                                    <button
-                                        v-if="candidate.decision.accepted"
-                                        class="button primary request-select-release"
-                                        :disabled="
-                                            selectingRelease === candidate.id ||
-                                            Boolean(item.selectedReleaseId) ||
-                                            item.status !== 'searching'
-                                        "
-                                        @click="selectRelease(item, candidate)"
-                                    >
-                                        {{
-                                            item.selectedReleaseId === candidate.id
-                                                ? "Selected"
-                                                : selectingRelease === candidate.id
-                                                  ? "Selecting…"
-                                                  : "Select release"
-                                        }}
-                                    </button>
-                                </div>
-                                <details>
-                                    <summary>Why this decision?</summary>
-                                    <ul>
-                                        <li
-                                            v-for="reason in candidate.decision.reasons"
-                                            :key="`${reason.code}:${reason.field}:${reason.value}`"
-                                            :class="`reason-${reason.kind}`"
-                                        >
-                                            {{ reason.message
-                                            }}<template v-if="reason.points"> ({{ signed(reason.points) }})</template>
-                                        </li>
-                                    </ul>
-                                </details>
-                            </article>
-                        </div>
-                        <p v-else class="muted">
-                            No candidates were returned. Check the indexer messages above and try again.
-                        </p>
-                    </template>
+                                        {{ reason.message
+                                        }}<template v-if="reason.points"> ({{ signed(reason.points) }})</template>
+                                    </li>
+                                </ul>
+                            </details>
+                        </article>
+                    </div>
+                    <p v-else class="muted">
+                        Nothing suitable was found. Try “Search again” in a while, or request another quality.
+                    </p>
+                    <div class="request-release-more">
+                        <button
+                            v-if="hiddenAcceptedCount(item)"
+                            class="text-button"
+                            type="button"
+                            @click="setReleaseList(item.id, { more: true })"
+                        >
+                            Show {{ hiddenAcceptedCount(item) }} more
+                        </button>
+                        <button
+                            v-if="rejectedReleases(item).length"
+                            class="text-button"
+                            type="button"
+                            @click="setReleaseList(item.id, { rejected: !releaseList(item.id).rejected })"
+                        >
+                            {{
+                                releaseList(item.id).rejected
+                                    ? "Hide unsuitable releases"
+                                    : `Show ${rejectedReleases(item).length} unsuitable`
+                            }}
+                        </button>
+                    </div>
                 </section>
+
+                <details v-if="hasTechnicalDetails(item)" class="request-technical">
+                    <summary>Details</summary>
+                    <dl>
+                        <template v-if="selectedReleaseTitle(item)">
+                            <dt>Release</dt>
+                            <dd>{{ selectedReleaseTitle(item) }}</dd>
+                        </template>
+                        <template v-if="requestDownload(item)">
+                            <dt>Download</dt>
+                            <dd>
+                                {{ statusLabel(requestDownload(item).state) }} ·
+                                {{ formatBytes(requestDownload(item).completedBytes) }} of
+                                {{ formatBytes(requestDownload(item).totalBytes) }}
+                            </dd>
+                        </template>
+                        <template v-if="requestImport(item)">
+                            <dt>Library files</dt>
+                            <dd>
+                                <span v-for="file in requestImport(item).files" :key="file.id" class="request-file">
+                                    {{ file.relativePath }} · {{ formatBytes(file.length) }}
+                                </span>
+                                <span v-if="!requestImport(item).files.length">{{
+                                    statusLabel(requestImport(item).state)
+                                }}</span>
+                            </dd>
+                        </template>
+                        <template v-if="requestJob(item)">
+                            <dt>Start of download</dt>
+                            <dd>
+                                {{ statusLabel(requestJob(item).status) }} · attempt {{ requestJob(item).attempts }} of
+                                {{ requestJob(item).maxAttempts }}
+                            </dd>
+                        </template>
+                        <dt>Requested</dt>
+                        <dd>{{ formatDateTime(item.createdAt) }}</dd>
+                    </dl>
+                </details>
             </article>
         </div>
 
@@ -288,7 +287,10 @@
                 >
                     <span class="poster-art">
                         <img v-if="item.posterUrl" :src="item.posterUrl" :alt="`${item.title} poster`" loading="lazy" />
-                        <span v-else aria-hidden="true">{{ item.media.type === "movie" ? "▰" : "▣" }}</span>
+                        <span v-else aria-hidden="true"
+                            ><svg class="ui-icon" viewBox="0 0 24 24">
+                                <path :d="item.media.type === 'movie' ? ICON_FILM : ICON_TV" /></svg
+                        ></span>
                         <span v-if="item.inLibrary" class="request-availability">Available</span>
                         <span v-else-if="item.requestId" class="request-availability requested">{{
                             item.media.type === "movie" ? "Already requested" : "Has requests"
@@ -297,7 +299,7 @@
                     </span>
                     <span class="request-card-copy">
                         <strong>{{ item.title }}</strong>
-                        <small>{{ item.year || "Year unknown" }}</small>
+                        <small>{{ item.year || "\u00a0" }}</small>
                     </span>
                 </button>
                 <button
@@ -365,7 +367,9 @@
                     :aria-labelledby="detailTitleId"
                     tabindex="-1"
                 >
-                    <button class="request-dialog-close" aria-label="Close details" @click="closeDetails">×</button>
+                    <button class="request-dialog-close" aria-label="Close details" @click="closeDetails">
+                        <svg class="ui-icon" viewBox="0 0 24 24"><path d="M6 6l12 12 M18 6 6 18" /></svg>
+                    </button>
                     <div
                         class="request-detail-hero"
                         :class="{ 'has-backdrop': selected.backdropUrl }"
@@ -379,7 +383,9 @@
                             :alt="`${selected.title} poster`"
                         />
                         <div v-else class="request-detail-poster placeholder" aria-hidden="true">
-                            {{ selected.media.type === "movie" ? "▰" : "▣" }}
+                            <svg class="ui-icon" viewBox="0 0 24 24">
+                                <path :d="selected.media.type === 'movie' ? ICON_FILM : ICON_TV" />
+                            </svg>
                         </div>
                         <div class="request-detail-copy">
                             <p class="eyebrow">{{ selected.media.type === "movie" ? "Movie" : "TV show" }}</p>
@@ -576,10 +582,15 @@ const props = defineProps({
         validator: value => ["movies", "tvshows", "activity"].includes(value),
     },
 });
-const emit = defineEmits(["open-activity", "open-settings"]);
+const emit = defineEmits(["open-activity", "open-library", "open-settings"]);
+
+const ICON_FILM = "M4 5h16v14H4z M8 5v14 M16 5v14 M4 9.5h4 M4 14.5h4 M16 9.5h4 M16 14.5h4";
+const ICON_TV = "M4 7.5h16v11H4z M9 4l3 3.5L15 4";
+/** Accepted releases shown before "Show more". */
+const RELEASE_PREVIEW = 4;
 
 const query = ref("");
-const qualityProfile = ref("1080p");
+const qualityProfile = ref(readQualityProfile());
 const results = ref([]);
 const requests = ref([]);
 const loading = ref(false);
@@ -594,10 +605,12 @@ const downloads = ref([]);
 const imports = ref([]);
 const kodiScans = ref([]);
 const clearedRequestIds = ref(readClearedRequestIds());
-const expandedReleaseIds = ref(new Set());
+const releaseLists = ref({});
 const error = ref("");
 const message = ref("");
 const vpn = ref(null);
+// Until the first status arrives nothing is known, so nothing is disabled.
+const vpnOpen = computed(() => !vpn.value || vpn.value.gateOpen);
 async function refreshVpn() {
     try {
         vpn.value = await api.vpnStatus();
@@ -699,6 +712,15 @@ async function search() {
 async function clearSearch() {
     query.value = "";
     await loadDiscover();
+}
+
+function readQualityProfile() {
+    try {
+        const stored = globalThis.localStorage?.getItem("kodiyt:quality-profile");
+        return ["1080p", "4k", "any"].includes(stored) ? stored : "1080p";
+    } catch {
+        return "1080p";
+    }
 }
 
 function readClearedRequestIds() {
@@ -922,7 +944,7 @@ async function selectRelease(item, candidate) {
         const selection = await api.selectMediaRelease(item.id, candidate.id);
         requests.value = requests.value.map(request => (request.id === item.id ? selection.request : request));
         jobs.value = [selection.job, ...jobs.value.filter(job => job.id !== selection.job.id)];
-        message.value = `${item.title} is queued for acquisition. Nothing downloads unless the VPN is protecting it.`;
+        message.value = `${item.title} is starting to download.`;
         globalThis.setTimeout(() => void refreshActivityItem(item.id), 1200);
     } catch (caught) {
         releaseErrors.value = { ...releaseErrors.value, [item.id]: `Couldn’t select this release. ${caught.message}` };
@@ -1017,33 +1039,193 @@ function requestKodiScan(item) {
     return kodiScans.value.find(scan => scan.requestId === item.id);
 }
 
-function linkedImportFiles(mediaImport) {
-    return mediaImport.files.filter(file => file.linked).length;
-}
-
-function jobLabel(job) {
-    return job.type === "acquire_release" ? "Acquisition job" : statusLabel(job.type);
-}
-
-function jobStatusLabel(job) {
-    if (job.type === "acquire_release" && job.status === "succeeded") return "torrent client accepted it";
-    return statusLabel(job.status);
-}
-
 function selectedReleaseTitle(item) {
-    const candidate = releaseSearches.value[item.id]?.items?.find(value => value.id === item.selectedReleaseId);
-    return candidate?.title ?? "The selected release has been handed to the acquisition queue.";
+    if (!item.selectedReleaseId) return "";
+    return releaseSearches.value[item.id]?.items?.find(value => value.id === item.selectedReleaseId)?.title ?? "";
 }
 
-function isReleaseExpanded(item) {
-    return !item.selectedReleaseId || expandedReleaseIds.value.has(item.id);
+// --- what a request is doing, in plain words --------------------------------
+const REQUEST_STATES = {
+    requested: "Requested",
+    searching: "Choose a release",
+    release_selected: "Starting",
+    awaiting_vpn: "Waiting for VPN",
+    fetching_metadata: "Starting",
+    downloading: "Downloading",
+    verifying: "Checking files",
+    importing: "Adding to library",
+    kodi_scanning: "Adding to library",
+    seeding: "In library",
+    available: "In library",
+    failed: "Failed",
+    cancelled: "Cancelled",
+};
+
+function requestStateLabel(item) {
+    if (item.status === "searching" && !releaseSearches.value[item.id]) return "Requested";
+    return REQUEST_STATES[item.status] ?? statusLabel(item.status);
 }
 
-function toggleReleaseDetails(requestId) {
-    const expanded = new Set(expandedReleaseIds.value);
-    if (expanded.has(requestId)) expanded.delete(requestId);
-    else expanded.add(requestId);
-    expandedReleaseIds.value = expanded;
+function requestHint(item) {
+    const download = requestDownload(item);
+    switch (item.status) {
+        case "requested":
+        case "searching":
+            if (item.scope.kind === "show") return "Request single seasons or episodes to download this show.";
+            if (!vpnOpen.value) return "Set up or reconnect the VPN to look for releases.";
+            return releaseSearches.value[item.id] ? "" : "Press “Find releases” to see what can be downloaded.";
+        case "release_selected":
+        case "fetching_metadata":
+            return "Connecting to other computers that share this release…";
+        case "awaiting_vpn":
+            return "Paused until the VPN is protecting downloads again. It continues by itself.";
+        case "downloading":
+            return download?.state === "paused_vpn" ? "Paused until the VPN is back. It continues by itself." : "";
+        case "verifying":
+            return "Making sure the downloaded files are complete.";
+        case "importing":
+        case "kodi_scanning":
+            return "Almost there: the files are being added to your library.";
+        case "seeding":
+            return "Ready to watch. It keeps sharing for a while, as is polite.";
+        default:
+            return "";
+    }
+}
+
+function requestProblem(item) {
+    if (item.status === "cancelled" || item.status === "available") return "";
+    const job = requestJob(item);
+    return (
+        requestDownload(item)?.error ||
+        requestImport(item)?.error ||
+        (job && job.status !== "succeeded" ? job.lastError : "") ||
+        (item.status === "failed" ? requestKodiScan(item)?.lastError : "") ||
+        item.error ||
+        ""
+    );
+}
+
+function showDownload(item) {
+    return Boolean(requestDownload(item)) && ["fetching_metadata", "downloading", "verifying"].includes(item.status);
+}
+
+function downloadSummary(download) {
+    if (!download.totalBytes) return "Getting file list…";
+    const parts = [`${formatBytes(download.completedBytes)} of ${formatBytes(download.totalBytes)}`];
+    if (download.state === "paused_vpn") parts.push("paused");
+    else if (download.downloadRate > 0) {
+        parts.push(formatRate(download.downloadRate));
+        parts.push(formatRemaining((download.totalBytes - download.completedBytes) / download.downloadRate));
+    } else parts.push(download.peers ? "waiting for data" : "looking for peers");
+    if (download.peers) parts.push(`${download.peers} ${download.peers === 1 ? "peer" : "peers"}`);
+    return parts.join(" · ");
+}
+
+function formatRemaining(seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return "almost done";
+    if (seconds < 60) return "less than a minute left";
+    const minutes = Math.round(seconds / 60);
+    if (minutes < 60) return `about ${minutes} min left`;
+    const hours = Math.floor(minutes / 60);
+    return `about ${hours} h ${minutes % 60} min left`;
+}
+
+function hasTechnicalDetails(item) {
+    return Boolean(item.selectedReleaseId || requestDownload(item) || requestImport(item) || requestJob(item));
+}
+
+function qualityLabel(profile) {
+    return { "1080p": "1080p", "4k": "4K", any: "Any quality" }[profile] ?? profile;
+}
+
+// --- release lists -----------------------------------------------------------
+function showReleases(item) {
+    return Boolean(releaseSearches.value[item.id]) && item.status === "searching" && !item.selectedReleaseId;
+}
+
+function releaseList(requestId) {
+    return releaseLists.value[requestId] ?? { more: false, rejected: false };
+}
+
+function setReleaseList(requestId, change) {
+    releaseLists.value = { ...releaseLists.value, [requestId]: { ...releaseList(requestId), ...change } };
+}
+
+function acceptedReleases(item) {
+    return (releaseSearches.value[item.id]?.items ?? []).filter(candidate => candidate.decision.accepted);
+}
+
+function rejectedReleases(item) {
+    return (releaseSearches.value[item.id]?.items ?? []).filter(candidate => !candidate.decision.accepted);
+}
+
+function hiddenAcceptedCount(item) {
+    return releaseList(item.id).more ? 0 : Math.max(0, acceptedReleases(item).length - RELEASE_PREVIEW);
+}
+
+function releaseRows(item) {
+    const list = releaseList(item.id);
+    const accepted = acceptedReleases(item);
+    return [
+        ...(list.more ? accepted : accepted.slice(0, RELEASE_PREVIEW)),
+        ...(list.rejected ? rejectedReleases(item) : []),
+    ];
+}
+
+function releaseHeading(item) {
+    const count = acceptedReleases(item).length;
+    if (!count) return "No suitable release found";
+    return count === 1 ? "1 release fits" : `${count} releases fit`;
+}
+
+function releaseSummary(item) {
+    const search = releaseSearches.value[item.id];
+    const answered = (search.indexers ?? []).filter(indexer => !indexer.error).length;
+    const when = formatDateTime(search.createdAt);
+    return `Best first · ${answered} of ${(search.indexers ?? []).length} sources answered${when ? ` · ${when}` : ""}`;
+}
+
+const SOURCE_NAMES = {
+    "blu-ray": "Blu-ray",
+    "web-dl": "WEB-DL",
+    webrip: "WEBRip",
+    hdtv: "HDTV",
+    remux: "Remux",
+    dvd: "DVD",
+    cam: "Cam",
+};
+const CODEC_NAMES = { h265: "H.265", h264: "H.264", av1: "AV1" };
+
+/** Resolution, source and codec of a release, from its parsed name. */
+function releaseChips(candidate) {
+    const parsed = candidate.parsed ?? {};
+    const field = name => parsed[name] ?? parsed[name[0].toLowerCase() + name.slice(1)];
+    const source = field("Source");
+    const codec = field("VideoCodec");
+    return [
+        field("Resolution"),
+        source && (SOURCE_NAMES[source] ?? source),
+        codec && (CODEC_NAMES[codec] ?? codec),
+        ...(field("DynamicRange") ?? []).map(value => String(value).toUpperCase()),
+    ].filter(Boolean);
+}
+
+function rejectionReason(candidate) {
+    if (candidate.decision.accepted) return "";
+    return candidate.decision.reasons?.find(reason => reason.kind === "rejection")?.message ?? "";
+}
+
+/** Sources that were merely slower than the rest are a footnote, not an error. */
+function wasSkippedAsSlow(indexer) {
+    return /fast-result window|slower than the other sources/.test(indexer.error ?? "");
+}
+
+function indexerNote(searchResult) {
+    const names = (searchResult.indexers ?? []).filter(wasSkippedAsSlow).map(indexer => indexer.indexerName);
+    if (!names.length) return "";
+    const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+    return `${list} ${names.length > 1 ? "were" : "was"} slower than the other sources and left out. “Search again” includes ${names.length > 1 ? "them" : "it"} if ${names.length > 1 ? "they answer" : "it answers"} in time.`;
 }
 
 function statusLabel(value) {
@@ -1055,13 +1237,7 @@ function canSearchReleases(item) {
 }
 
 function failedIndexers(searchResult) {
-    return (searchResult.indexers ?? []).filter(indexer => indexer.error);
-}
-
-function releaseSummary(searchResult) {
-    const accepted = (searchResult.items ?? []).filter(candidate => candidate.decision.accepted).length;
-    const providers = (searchResult.indexers ?? []).length;
-    return `${searchResult.items?.length ?? 0} candidates · ${accepted} accepted · ${providers} indexers checked`;
+    return (searchResult.indexers ?? []).filter(indexer => indexer.error && !wasSkippedAsSlow(indexer));
 }
 
 function formatBytes(value) {
@@ -1156,6 +1332,14 @@ watch(
     },
     { immediate: true },
 );
+
+watch(qualityProfile, value => {
+    try {
+        globalThis.localStorage?.setItem("kodiyt:quality-profile", value);
+    } catch {
+        // The choice still holds for this visit.
+    }
+});
 
 onBeforeUnmount(() => {
     window.clearInterval(vpnTimer);

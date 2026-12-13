@@ -122,8 +122,9 @@ async fn account_session(State(core): Shared) -> ApiResult {
 }
 
 async fn account_disconnect(State(core): Shared) -> ApiResult {
-    let (upstream_ok, payload) = core.connector.delete_session().await?;
+    // The cookies for lookups go first, so they are gone even if the session service is not answering.
     core.forget_account();
+    let (upstream_ok, payload) = core.connector.delete_session().await?;
     Ok(json_response(if upstream_ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }, &payload))
 }
 
@@ -385,14 +386,16 @@ async fn kodi_input(State(core): Shared, body: Body) -> ApiResult {
             let text = body.get("value").filter(|value| js_truthy(Some(value))).map(js_string).unwrap_or_default();
             core.player.send_text(&text).await?;
         }
-        "stop" => core.player.stop().await?,
-        "next" => core.player.skip(SkipDirection::Next).await?,
-        "previous" => core.player.skip(SkipDirection::Previous).await?,
+        "stop" => core.stop().await?,
+        "next" => core.skip(SkipDirection::Next).await?,
+        "previous" => core.skip(SkipDirection::Previous).await?,
         action => {
             let input = InputAction::parse(action).ok_or_else(|| ApiError::new("Unknown remote command."))?;
             core.player.input(input).await?;
         }
     }
+    // The remote shows the effect right away instead of at the next regular observation.
+    core.poll_now.notify_one();
     Ok(ok())
 }
 
@@ -418,7 +421,7 @@ async fn settings_kodi(State(core): Shared, body: Body) -> ApiResult {
     let body = read_json(body).await?;
     let public = {
         let mut runtime = core.runtime.lock();
-        let config = sanitize_kodi_config(&body, &runtime.app.kodi.password)?;
+        let config = sanitize_kodi_config(&body, &runtime.app.kodi)?;
         core.kodi.set_config(config.clone());
         runtime.app.kodi = config;
         runtime.app.kodi.public()
@@ -430,8 +433,8 @@ async fn settings_kodi(State(core): Shared, body: Body) -> ApiResult {
 
 async fn settings_kodi_test(State(core): Shared, body: Body) -> ApiResult {
     let body = read_json(body).await?;
-    let current_password = core.runtime.lock().app.kodi.password.clone();
-    let config = sanitize_kodi_config(&body, &current_password)?;
+    let current = core.runtime.lock().app.kodi.clone();
+    let config = sanitize_kodi_config(&body, &current)?;
     kodi_rpc(&core.http, &config, core.settings.kodi_timeout, "JSONRPC.Ping", None).await?;
     Ok(ok())
 }

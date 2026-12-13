@@ -3,7 +3,10 @@
         <div class="settings-title">
             <div>
                 <h2>Release sources</h2>
-                <p>Where releases are searched. The built-in sources need no setup and are only reached through the VPN.</p>
+                <p>
+                    Where releases are searched. The built-in sources need no setup and are only reached through the
+                    VPN.
+                </p>
             </div>
             <span class="badge" :class="enabledCount ? 'good' : 'warn'">
                 {{ enabledCount ? `${enabledCount} enabled` : "None enabled" }}

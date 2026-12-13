@@ -1,8 +1,0 @@
-{
-    "name": "@kodiyt-remote/youtube-connector",
-    "private": true,
-    "type": "module",
-    "scripts": {
-        "start": "node ./server.mjs"
-    }
-}

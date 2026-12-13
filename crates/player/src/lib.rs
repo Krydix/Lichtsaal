@@ -336,10 +336,15 @@ impl Player {
             ffi::mpv_render_param { kind: ffi::RENDER_PARAM_INVALID, data: ptr::null_mut() },
         ];
         check(unsafe { ffi::mpv_render_context_render(context.0, params.as_mut_ptr()) }, "render frame")?;
-        for pixel in buffer[..width * height * 4].chunks_exact_mut(4) {
+        for pixel in buffer[..width * height * 4].as_chunks_mut::<4>().0 {
             pixel[3] = 0xFF;
         }
         Ok(true)
+    }
+
+    /// Forgets a pending frame that will not be drawn, such as the last one after a stop.
+    pub fn discard_frame(&self) {
+        self.inner.frame_ready.store(false, Ordering::Release);
     }
 
     pub fn has_new_frame(&self) -> bool {

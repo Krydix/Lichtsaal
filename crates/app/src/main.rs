@@ -38,7 +38,11 @@ fn lan_address() -> String {
 }
 
 fn main() {
-    let file = std::env::args().nth(1);
+    // A file named on the command line may be relative to where the app was started.
+    let file = std::env::args().nth(1).map(|file| match std::fs::canonicalize(&file) {
+        Ok(path) => path.to_string_lossy().into_owned(),
+        Err(_) => file,
+    });
     let player = Player::new().and_then(|player| {
         player.enable_video(|| {})?;
         Ok(player)

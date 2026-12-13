@@ -69,7 +69,7 @@ impl StreamProxy {
     }
 
     async fn piece(&self, url: &str, start: u64, last: u64) -> reqwest::Result<reqwest::Response> {
-        let end = last.min(start + PIECE - 1);
+        let end = last.min(start.saturating_add(PIECE - 1));
         self.http.get(url).header(header::RANGE, format!("bytes={start}-{end}")).send().await?.error_for_status()
     }
 
@@ -84,8 +84,11 @@ impl StreamProxy {
             Err(error) if error.status() == Some(reqwest::StatusCode::RANGE_NOT_SATISFIABLE) => return plain(StatusCode::RANGE_NOT_SATISFIABLE),
             Err(_) => return plain(StatusCode::BAD_GATEWAY),
         };
-        let Some(total) = total_size(&first) else { return plain(StatusCode::BAD_GATEWAY) };
-        let last = wanted_end.unwrap_or(total - 1).min(total.saturating_sub(1));
+        let Some(total) = total_size(&first).filter(|total| *total > 0) else { return plain(StatusCode::BAD_GATEWAY) };
+        if start >= total {
+            return plain(StatusCode::RANGE_NOT_SATISFIABLE);
+        }
+        let last = wanted_end.unwrap_or(total - 1).min(total - 1);
         let content_type = first.headers().get(header::CONTENT_TYPE).cloned().unwrap_or(HeaderValue::from_static("application/octet-stream"));
 
         let mut response = Response::new(if head_only { Body::empty() } else { Body::from_stream(self.clone().pieces(url, first, start, last)) });
@@ -108,9 +111,12 @@ impl StreamProxy {
             url: String,
             position: u64,
             last: u64,
+            /// Bytes the current piece has delivered; a piece with none means upstream has stopped.
+            delivered: u64,
             current: Option<futures::stream::BoxStream<'static, reqwest::Result<Bytes>>>,
         }
-        let state = State { proxy: self, url, position: start, last, current: Some(first.bytes_stream().boxed()) };
+        let state =
+            State { proxy: self, url, position: start, last, delivered: 0, current: Some(first.bytes_stream().boxed()) };
         stream::unfold(state, |mut state| async move {
             loop {
                 if state.position > state.last {
@@ -135,14 +141,23 @@ impl StreamProxy {
                             continue;
                         }
                         state.position += bytes.len() as u64;
+                        state.delivered += bytes.len() as u64;
                         return Some((Ok(bytes), state));
                     }
                     Some(Err(error)) => {
                         state.position = u64::MAX;
                         return Some((Err(std::io::Error::other(error)), state));
                     }
+                    None if state.delivered == 0 => {
+                        // An empty piece would be asked for again and again.
+                        state.position = u64::MAX;
+                        return Some((Err(std::io::Error::other("the video server sent no data")), state));
+                    }
                     // This piece is done; the loop fetches the next one.
-                    None => state.current = None,
+                    None => {
+                        state.current = None;
+                        state.delivered = 0;
+                    }
                 }
             }
         })
