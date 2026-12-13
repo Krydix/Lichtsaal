@@ -529,6 +529,7 @@
             <RequestBrowser
                 v-else-if="view === 'request-browser'"
                 :section="requestSection"
+                :catalog-memory="catalogMemory"
                 @open-activity="openRequests('activity')"
                 @open-library="openLibrary"
                 @open-settings="navigate('settings')"
@@ -791,17 +792,19 @@
         </div>
 
         <nav class="bottom-nav" aria-label="Main navigation">
-            <button :class="{ active: mainTab === 'youtube' }" @click="setMode('youtube')">
-                <span><UiIcon name="play" /></span>YouTube
-            </button>
-            <button :class="{ active: mainTab === 'kodi' }" @click="setMode('kodi')">
-                <span><UiIcon name="library" /></span>Library
-            </button>
-            <button :class="{ active: mainTab === 'requests' }" @click="setMode('requests')">
-                <span><UiIcon name="download" /></span>Requests
-            </button>
-            <button :class="{ active: mainTab === 'remote' }" @click="navigate('remote')">
-                <span><UiIcon name="remote" /></span>Remote
+            <button
+                v-for="tab in mainTabs"
+                :key="tab.id"
+                :class="{ active: mainTab === tab.id }"
+                :aria-current="mainTab === tab.id ? 'page' : undefined"
+                :aria-description="mainTab === tab.id ? repeatHint : undefined"
+                :title="mainTab === tab.id ? repeatHint : undefined"
+                @click="selectMainTab(tab.id)"
+            >
+                <span><UiIcon :name="tab.icon" /></span>{{ tab.label }}
+                <span v-if="mainTab === tab.id && sectionTabs.length" class="section-dots" aria-hidden="true">
+                    <b v-for="section in sectionTabs" :key="section.id" :class="{ current: section.active }" />
+                </span>
             </button>
         </nav>
     </div>
@@ -833,6 +836,7 @@ const searchInput = ref(null);
 const mode = ref(localStorage.getItem("kodiyt-remote:mode") || "youtube");
 const richView = ref(localStorage.getItem("kodiyt-remote:youtube-view") === "rich");
 const requestSection = ref("movies");
+const catalogMemory = new Map();
 const {
     libraryType,
     libraryItems,
@@ -893,6 +897,7 @@ const padDirections = ["up", "right", "down", "left"].map(id => ({
 function updatePlayer(result) {
     if (result.player !== playerInfo.value.player) {
         invalidate();
+        catalogMemory.clear();
         detailsGeneration++;
         if (view.value === "kodi-library") void loadKodiLibrary();
         else if (view.value === "kodi-detail") void openKodiItem({ id: detailId.value });
@@ -906,6 +911,7 @@ async function choosePlayer(player) {
         statusGeneration++;
         playerInfo.value = await api.setPlayer(player);
         invalidate();
+        catalogMemory.clear();
         selectedItem.value = null;
         settingsReturn.value = "remote";
         await refreshStatus();
@@ -932,6 +938,12 @@ let homeObserver;
 let pendingVolume = null;
 let volumeRequest = null;
 let volumeInteraction = 0;
+const mainTabs = [
+    { id: "youtube", icon: "play", label: "YouTube" },
+    { id: "kodi", icon: "library", label: "Library" },
+    { id: "requests", icon: "download", label: "Requests" },
+    { id: "remote", icon: "remote", label: "Remote" },
+];
 const mainTab = computed(() => (view.value === "remote" ? "remote" : view.value === "settings" ? "" : mode.value));
 const sectionTabs = computed(() => {
     if (view.value === "remote" || view.value === "settings") return [];
@@ -1317,7 +1329,7 @@ function applyRoute(hash) {
         } else navigate(["search", "queue"].includes(section) ? section : "home");
     }
 }
-const back = useHistory(routeHash, applyRoute, goToModeHome);
+const { back, switchTab } = useHistory(routeHash, applyRoute, goToModeHome);
 function goBack(fallback) {
     back(() => (fallback === "kodi-library" ? void openLibrary() : navigate(fallback)));
 }
@@ -1347,12 +1359,27 @@ function openNowPlaying() {
     rememberMode("youtube");
     navigate("queue");
 }
+// Follow the same order and actions as the top bar. On detail pages the
+// first tap returns to the list, where the next tap advances the section.
+const repeatTarget = computed(() => {
+    const sections = sectionTabs.value;
+    if (!sections.length) return null;
+    const index = sections.findIndex(section => section.active);
+    if (view.value === "kodi-detail" || view.value === "channel") return sections[index];
+    return sections[(index + 1) % sections.length];
+});
+const repeatHint = computed(() => (repeatTarget.value ? `Tap again for ${repeatTarget.value.label}` : undefined));
+function selectMainTab(next) {
+    if (next === "remote") return navigate("remote");
+    switchTab(() => {
+        if (mainTab.value === next && repeatTarget.value) return repeatTarget.value.go();
+        setMode(next);
+    });
+}
 function setMode(next) {
-    // Tapping the tab you are already in goes to its first page.
-    const reselected = mode.value === next && view.value !== "remote" && view.value !== "settings";
+    if (next === "kodi") return openLibrary();
     rememberMode(next);
-    if (next === "youtube") navigate(reselected ? "home" : lastYoutubeView.value);
-    else if (next === "kodi") void openLibrary(libraryType.value);
+    if (next === "youtube") navigate(lastYoutubeView.value);
     else openRequests(requestSection.value);
 }
 function openRequests(section) {

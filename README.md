@@ -32,6 +32,7 @@ Scan the QR code in the idle Mac window, or open the displayed address on port `
 
 For settings, press **P** while the Mac player is idle. Enter the ten-digit administrator code under **Settings** on the phone. Press **P** again to hide it. The headless server prints both codes in the terminal.
 
+- Tap the active bottom tab again to cycle through its sections in the order shown at the top. On a library detail or channel page, the first tap returns to the list. Switching back to a tab restores your last section and scroll position.
 - Tap **+** on a video to queue it. Drag the numbered handle to reorder, swipe left to remove, or use the arrow and remove buttons.
 - The built-in remote offers speed, audio and subtitle controls when tracks are available. Kodi keeps its navigation pad. Choose a YouTube resolution limit under **Settings → Player**. The default is 1080p.
 - The built-in library uses watch progress and file timestamps for Continue watching, Next episode and Recently added. Kodi shelves depend on the metadata Kodi returns.

@@ -105,3 +105,35 @@ test("pairing removes the QR secret before any request", async t => {
     assert.equal(JSON.parse(calls[1].body).code, "00123456");
     assert.equal(identity.value.paired, true);
 });
+
+test("each library section keeps its own query and filter until both caches are invalidated", async t => {
+    const scope = effectScope();
+    t.after(() => scope.stop());
+    const store = scope.run(useLibrary);
+    const calls = [];
+    t.mock.method(globalThis, "fetch", async path => {
+        calls.push(path);
+        return Response.json({
+            items: [path.endsWith("movies") ? { title: "Film", watched: true } : { title: "Series", watched: false }],
+        });
+    });
+    await store.loadKodiLibrary();
+    store.libraryFilter.value = "watched";
+    store.libraryQuery.value = "film";
+    store.libraryType.value = "tvshows";
+    await store.loadKodiLibrary();
+    assert.equal(store.libraryFilter.value, "all");
+    assert.equal(store.libraryQuery.value, "");
+    assert.equal(store.filteredLibrary.value[0].title, "Series");
+    store.libraryType.value = "movies";
+    await store.loadKodiLibrary();
+    assert.equal(store.libraryFilter.value, "watched");
+    assert.equal(store.libraryQuery.value, "film");
+    assert.equal(store.filteredLibrary.value[0].title, "Film");
+    assert.equal(calls.length, 2);
+    store.invalidate();
+    await store.loadKodiLibrary();
+    store.libraryType.value = "tvshows";
+    await store.loadKodiLibrary();
+    assert.equal(calls.length, 4);
+});

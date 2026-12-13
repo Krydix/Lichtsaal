@@ -5,7 +5,11 @@
                 <p class="eyebrow">{{ section === "activity" ? "Request queue" : "Request something new" }}</p>
                 <h1>{{ title }}</h1>
                 <p v-if="section !== 'activity'" class="request-heading-copy">
-                    {{ query && !loading ? `Results for “${query}”` : `Popular ${title.toLowerCase()} to discover` }}
+                    {{
+                        submitted && !loading
+                            ? `Results for “${submitted}”`
+                            : `Popular ${title.toLowerCase()} to discover`
+                    }}
                 </p>
             </div>
             <form v-if="section !== 'activity'" class="library-tools request-tools" @submit.prevent="search">
@@ -576,6 +580,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { api } from "../api.js";
 
 const props = defineProps({
+    catalogMemory: { type: Map, required: true },
     section: {
         type: String,
         default: "movies",
@@ -589,7 +594,16 @@ const ICON_TV = "M4 7.5h16v11H4z M9 4l3 3.5L15 4";
 /** Accepted releases shown before "Show more". */
 const RELEASE_PREVIEW = 4;
 
+// Keep at most one result set per catalog for the current paired session.
+// Drafts are separate from submitted terms so cycling never submits a search.
+function catalogPage(section) {
+    if (!props.catalogMemory.has(section)) {
+        props.catalogMemory.set(section, { draft: "", term: "", items: [], expires: 0 });
+    }
+    return props.catalogMemory.get(section);
+}
 const query = ref("");
+const submitted = ref("");
 const qualityProfile = ref(readQualityProfile());
 const results = ref([]);
 const requests = ref([]);
@@ -684,7 +698,7 @@ const clearedPastCount = computed(
 );
 const emptyTitle = computed(() => {
     if (props.section === "activity") return clearedPastCount.value ? "Past requests cleared" : "No requests yet";
-    return query.value ? "No matching titles" : `No ${title.value.toLowerCase()} to show`;
+    return submitted.value ? "No matching titles" : `No ${title.value.toLowerCase()} to show`;
 });
 const emptyMessage = computed(() => {
     if (props.section === "activity") {
@@ -692,7 +706,7 @@ const emptyMessage = computed(() => {
             ? "Use Show cleared above to restore them to this view."
             : "Requested, downloading, and recently available media will appear here.";
     }
-    if (query.value) return "Try another title or clear the search to return to Discover.";
+    if (submitted.value) return "Try another title or clear the search to return to Discover.";
     return "The catalog did not return any titles. Try refreshing in a moment.";
 });
 const detailTitleId = computed(() => `request-detail-${selected.value?.media?.id ?? "title"}`);
@@ -716,6 +730,13 @@ let pendingCatalog;
 async function catalog(term = "") {
     if (disposed || props.section === "activity") return;
     pendingCatalog?.abort();
+    const page = catalogPage(props.section);
+    submitted.value = term;
+    if (page.term !== term) {
+        page.term = term;
+        page.items = [];
+        page.expires = 0;
+    }
     const { signal } = (pendingCatalog = new AbortController());
     loading.value = true;
     error.value = "";
@@ -724,7 +745,10 @@ async function catalog(term = "") {
         const payload = await (term
             ? api.mediaCatalog(term, mediaType.value, signal)
             : api.discoverMedia(mediaType.value, 24, signal));
-        if (!signal.aborted) results.value = payload.items ?? [];
+        if (signal.aborted) return;
+        page.items = payload.items ?? [];
+        page.expires = Date.now() + 10000;
+        results.value = page.items;
     } catch (caught) {
         if (!signal.aborted) {
             error.value = `Couldn’t load ${title.value.toLowerCase()}. ${caught.message}`;
@@ -894,6 +918,7 @@ async function loadSeason(number, force = false) {
 
 async function requestMedia(item, scope) {
     if (requesting.value || (item.media.type === "movie" && (item.inLibrary || item.requestId))) return;
+    const page = catalogPage(props.section);
     requesting.value = scopeKey(item, scope);
     error.value = "";
     message.value = "";
@@ -909,9 +934,10 @@ async function requestMedia(item, scope) {
             requestKey(),
         );
         const requestId = created.id ?? "requested";
-        results.value = results.value.map(candidate =>
+        page.items = page.items.map(candidate =>
             sameMedia(candidate, item) ? { ...candidate, requestId } : candidate,
         );
+        if (props.catalogMemory.get(props.section) === page) results.value = page.items;
         if (selected.value && sameMedia(selected.value, item)) selected.value = { ...selected.value, requestId };
         message.value = `${item.title} (${scopeDescription(scope)}) was added to Activity.`;
     } catch (caught) {
@@ -1042,7 +1068,7 @@ async function findReleases(item) {
 
 function retry() {
     if (props.section === "activity") return loadActivity();
-    return query.value ? search() : loadDiscover();
+    return catalog(submitted.value);
 }
 
 function canCancel(item) {
@@ -1349,7 +1375,8 @@ function requestKey() {
 
 watch(
     () => props.section,
-    section => {
+    (section, previous) => {
+        if (previous && previous !== "activity") catalogPage(previous).draft = query.value;
         pendingCatalog?.abort();
         stopActivity();
         loading.value = false;
@@ -1358,8 +1385,12 @@ watch(
         results.value = [];
         error.value = "";
         message.value = "";
-        if (section === "activity") startActivity();
-        else void loadDiscover();
+        if (section === "activity") return startActivity();
+        const page = catalogPage(section);
+        query.value = page.draft;
+        submitted.value = page.term;
+        if (Date.now() < page.expires) results.value = page.items;
+        else void catalog(page.term);
     },
     { immediate: true },
 );
@@ -1373,6 +1404,7 @@ watch(qualityProfile, value => {
 });
 
 onBeforeUnmount(() => {
+    if (props.section !== "activity") catalogPage(props.section).draft = query.value;
     disposed = true;
     pendingCatalog?.abort();
     stopActivity();

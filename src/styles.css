@@ -3002,6 +3002,35 @@ input[type="range"]:focus-visible {
     color: #ff6b7e;
 }
 
+.bottom-nav button > .section-dots {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    height: 4px;
+    display: flex;
+    gap: 3px;
+    pointer-events: none;
+}
+.section-dots b {
+    width: 4px;
+    height: 4px;
+    background: #ffffff52;
+    border-radius: 50%;
+}
+.section-dots .current {
+    background: currentColor;
+}
+.bottom-nav button:active {
+    background: #ffffff20;
+}
+@media (max-width: 370px) {
+    .bottom-nav button > .section-dots {
+        top: 5px;
+        right: 5px;
+        gap: 2px;
+    }
+}
+
 .mini-player {
     position: fixed;
     z-index: 29;

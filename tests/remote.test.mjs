@@ -10,6 +10,7 @@ const noop = () => {};
 function element(tag) {
     return {
         tag,
+        getRootNode: () => document,
         options: [],
         children: [],
         props: {},
@@ -76,7 +77,7 @@ async function component() {
 function all(node) {
     return [node, ...node.children.flatMap(all)];
 }
-test("a late Play keeps Remote open, local media skips YouTube, leaving Activity aborts the request", async t => {
+async function withRemote(t, run) {
     const App = await component();
     const calls = [],
         play = Promise.withResolvers(),
@@ -110,6 +111,7 @@ test("a late Play keeps Remote open, local media skips YouTube, leaving Activity
     });
     const env = {
         window: win,
+        Document: EventTarget,
         document: Object.assign(new EventTarget(), { body: element("body"), createElement: element }),
         location: { hash: "#/youtube", href: "http://localhost/" },
         history: { replaceState: noop, pushState: (_, __, hash) => (location.hash = hash) },
@@ -131,10 +133,6 @@ test("a late Play keeps Remote open, local media skips YouTube, leaving Activity
     try {
         app.mount(root);
         await flush();
-        assert.equal(
-            calls.some(c => c.path.includes("/watch/")),
-            false,
-        );
         const button = label =>
             all(root).find(
                 n =>
@@ -143,6 +141,18 @@ test("a late Play keeps Remote open, local media skips YouTube, leaving Activity
                         n.text?.trim() === label ||
                         n.children.some(ch => String(ch.tag).trim() === label)),
             );
+        await run({ root, button, win, pages, calls, play, video, activity });
+    } finally {
+        app.unmount();
+    }
+}
+
+test("a late Play keeps Remote open, local media skips YouTube, leaving Activity aborts the request", t =>
+    withRemote(t, async ({ root, button, win, pages, calls, play, video, activity }) => {
+        assert.equal(
+            calls.some(c => c.path.includes("/watch/")),
+            false,
+        );
         win.scrollY = 680;
         win.dispatchEvent(new Event("scroll"));
         button("Play Test").props.onClick();
@@ -217,7 +227,64 @@ test("a late Play keeps Remote open, local media skips YouTube, leaving Activity
         button("Remote").props.onClick();
         await flush();
         assert.ok(all(root).some(n => n.props.class === "remote-pad"));
-    } finally {
-        app.unmount();
-    }
-});
+    }));
+
+test("bottom tabs cycle the visible sections, preserve scroll and restore the last selection on return", t =>
+    withRemote(t, async ({ root, button, win, pages, calls, activity }) => {
+        const tab = label =>
+            all(root).find(
+                n =>
+                    n.tag === "button" &&
+                    n.parent?.props.class === "bottom-nav" &&
+                    n.children.some(ch => String(ch.tag).trim() === label),
+            );
+        const tap = async (label, expected) => {
+            tab(label).props.onClick();
+            await flush();
+            assert.equal(location.hash, "#/" + expected);
+            assert.equal(tab(label).props["aria-current"], "page");
+        };
+        pages["/api/kodi/library/movies"] = { items: [] };
+        pages["/api/kodi/library/tvshows"] = { items: [] };
+        await tap("Library", "library/movies");
+        assert.equal(tab("Library").props["aria-description"], "Tap again for TV Shows");
+        win.scrollY = 420;
+        await tap("Library", "library/tvshows");
+        assert.equal(win.scrollY, 0);
+        win.scrollY = 160;
+        await tap("Library", "library/movies");
+        assert.equal(win.scrollY, 420);
+        await tap("Library", "library/tvshows");
+        assert.equal(win.scrollY, 160);
+        assert.equal(calls.filter(c => c.path.startsWith("/api/kodi/library/")).length, 2);
+        await tap("Requests", "requests/movies");
+        const requestSearch = () => all(root).find(n => n.tag === "input" && n.props.type === "search");
+        requestSearch().props["onUpdate:modelValue"]("Arrival");
+        await flush();
+        await tap("Requests", "requests/tvshows");
+        assert.equal(requestSearch().value, "");
+        await tap("Requests", "requests/activity");
+        assert.ok(calls.some(c => c.path.endsWith("/activity")));
+        await tap("Requests", "requests/movies");
+        assert.equal(requestSearch().value, "Arrival");
+        assert.equal(calls.filter(c => c.path.includes("/catalog/search")).length, 0);
+        assert.equal(calls.find(c => c.path.endsWith("/activity")).options.signal.aborted, true);
+        activity.resolve(Response.json({ requests: [] }));
+        assert.equal(calls.filter(c => c.path.includes("/catalog/discover")).length, 2);
+        await tap("Library", "library/tvshows");
+        await tap("YouTube", "youtube");
+        await tap("YouTube", "youtube/search");
+        await tap("YouTube", "youtube/queue");
+        await tap("YouTube", "youtube");
+        button("Search").props.onClick();
+        await flush();
+        await tap("YouTube", "youtube/queue");
+        await tap("Remote", "remote");
+        await tap("Remote", "remote");
+        await tap("YouTube", "youtube/queue");
+        await tap("YouTube", "youtube");
+        assert.equal(
+            all(root).filter(n => n.props["aria-current"] === "page" && n.parent?.props.class === "bottom-nav").length,
+            1,
+        );
+    }));
