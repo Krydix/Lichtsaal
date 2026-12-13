@@ -1,6 +1,12 @@
 <template>
     <div class="app-shell">
         <header class="topbar">
+            <ScreenControl
+                v-if="playerInfo.screenAttached"
+                :page="screenPage"
+                :playing="!kodiRemote && Boolean(state.nowPlaying)"
+                @notify="showToast"
+            />
             <button class="brand" aria-label="KodiYT-Remote" @click="goToModeHome">
                 <span class="brand-mark" :class="{ kodi: mode === 'kodi', requests: mode === 'requests' }"
                     ><UiIcon :name="mode === 'kodi' ? 'tv' : mode === 'requests' ? 'discover' : 'play'" /></span
@@ -258,7 +264,12 @@
                         </div>
                         <div v-if="contextLoading" class="context-loading"><span /><span /><span /></div>
                         <div v-else-if="watchContext.recommendations.length" class="recommendation-list">
-                            <article v-for="item in watchContext.recommendations.slice(0, 12)" :key="item.id">
+                            <article
+                                v-for="(item, index) in watchContext.recommendations.slice(0, 12)"
+                                :key="item.id"
+                                :data-tv-index="index"
+                                data-tv-row="recommended"
+                            >
                                 <button class="recommendation-main" @click="play(item)">
                                     <img :src="item.thumbnail" alt="" loading="lazy" /><span
                                         ><strong>{{ item.title }}</strong
@@ -422,6 +433,7 @@
                 </div>
                 <LibraryGrid
                     v-else
+                    ref="libraryGrid"
                     :items="filteredLibrary"
                     :show-shelves="!libraryQuery && libraryFilter === 'all'"
                     @open="openKodiItem"
@@ -497,7 +509,13 @@
                                     ><b>{{ expandedSeasons.has(season.number) ? "−" : "+" }}</b>
                                 </button>
                                 <div v-if="expandedSeasons.has(season.number)" class="episode-list">
-                                    <article v-for="episode in season.episodes" :key="episode.id">
+                                    <article
+                                        v-for="(episode, index) in season.episodes"
+                                        :key="episode.id"
+                                        :data-tv-index="index"
+                                        data-tv-row="episodes"
+                                        :data-tv-season="season.number"
+                                    >
                                         <button
                                             class="episode-main"
                                             @click="playKodiItem(episode, episode.progress > 0)"
@@ -528,6 +546,7 @@
 
             <RequestBrowser
                 v-else-if="view === 'request-browser'"
+                ref="requestBrowser"
                 :section="requestSection"
                 :catalog-memory="catalogMemory"
                 @open-activity="openRequests('activity')"
@@ -812,6 +831,8 @@
 
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import ScreenControl from "./components/ScreenControl.vue";
+import { browse, card, details } from "./screen.js";
 import UiIcon from "./components/UiIcon.js";
 import MediaGrid from "./components/MediaGrid.js";
 import QueueList from "./components/QueueList.vue";
@@ -969,6 +990,54 @@ const sectionTabs = computed(() => {
         { id: "queue", label: "Queue", active: view.value === "queue", badge: state.value.queue.length },
     ].map(tab => ({ ...tab, go: () => navigate(tab.id) }));
 });
+const requestBrowser = ref(null),
+    libraryGrid = ref(null);
+function screenPage(anchor) {
+    const { index, row } = anchor;
+    const section = sectionTabs.value.find(t => t.active)?.label;
+    switch (view.value) {
+        case "kodi-library": {
+            const shelf = libraryGrid.value?.shelves.find(s => s.title === row);
+            if (shelf)
+                return browse("Library · " + shelf.title, shelf.entries, index, true, ({ item, episode }) =>
+                    card(
+                        { ...item, poster: item.fanart || item.poster },
+                        episode ? `S${episode.season} E${episode.episode} · ${episode.title}` : "",
+                    ),
+                );
+            return browse("Library · " + section, filteredLibrary.value, index);
+        }
+        case "kodi-detail": {
+            const season =
+                groupedSeasons.value.find(s => s.number === anchor.season && expandedSeasons.value.has(s.number)) ||
+                groupedSeasons.value.find(s => expandedSeasons.value.has(s.number));
+            return details(
+                "Library · " + section + (season ? " · Season " + season.number : ""),
+                detailLoading.value ? null : selectedItem.value,
+                season?.episodes || [],
+                anchor,
+            );
+        }
+        case "request-browser":
+            return requestBrowser.value?.screenPage(anchor) || { section: "Requests" };
+        case "home":
+            return browse("YouTube · Home", home.value.items, index, true);
+        case "search":
+            return browse("YouTube · Search", searchResults.value, index, true);
+        case "channel":
+            return browse("YouTube · " + (channel.value.title || "Channel"), channel.value.items, index, true);
+        case "queue":
+            return row === "recommended"
+                ? browse("YouTube · Recommended", watchContext.value.recommendations, index, true)
+                : browse("YouTube · Queue", state.value.queue, index, true);
+        case "remote":
+            return state.value.nowPlaying
+                ? browse("Now playing", [state.value.nowPlaying], 0, activeSource.value === "youtube")
+                : { section: "Choose a title on your phone" };
+        default:
+            return { section: "Browsing paused" };
+    }
+}
 const showMiniPlayer = computed(() => Boolean(state.value.nowPlaying) && !["queue", "remote"].includes(view.value));
 const nowPlayingKicker = computed(() => {
     if (activeSource.value !== "kodi") return "YouTube";

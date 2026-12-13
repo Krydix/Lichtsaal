@@ -19,6 +19,8 @@ function element(tag) {
         addEventListener: noop,
         removeEventListener: noop,
         focus: noop,
+        showModal: noop,
+        close: noop,
         appendChild: noop,
         pause: noop,
         load: noop,
@@ -77,7 +79,7 @@ async function component() {
 function all(node) {
     return [node, ...node.children.flatMap(all)];
 }
-async function withRemote(t, run) {
+async function withRemote(t, run, screenAttached = false) {
     const App = await component();
     const calls = [],
         play = Promise.withResolvers(),
@@ -90,7 +92,8 @@ async function withRemote(t, run) {
     };
     const pages = {
         "/api/status": initial,
-        "/api/player": { player: "builtin" },
+        "/api/player": { player: "builtin", screenAttached },
+        "/api/screen": { phones: 1, mine: false, claimed: false, revision: 0 },
         "/api/catalog/home": { items: [video] },
         "/api/player/options": { tracks: [], speed: 1 },
     };
@@ -98,7 +101,7 @@ async function withRemote(t, run) {
         calls.push({ path, options });
         if (path === "/api/playback/play") return play.promise;
         if (path === "/api/media/v1/activity") return activity.promise;
-        return Response.json(pages[path] ?? {});
+        return Promise.resolve(Response.json(pages[path] ?? {}));
     });
     const win = Object.assign(new EventTarget(), {
         scrollY: 0,
@@ -112,7 +115,11 @@ async function withRemote(t, run) {
     const env = {
         window: win,
         Document: EventTarget,
-        document: Object.assign(new EventTarget(), { body: element("body"), createElement: element }),
+        document: Object.assign(new EventTarget(), {
+            body: element("body"),
+            createElement: element,
+            getElementById: () => null,
+        }),
         location: { hash: "#/youtube", href: "http://localhost/" },
         history: { replaceState: noop, pushState: (_, __, hash) => (location.hash = hash) },
         localStorage: { getItem: () => null, setItem: noop },
@@ -288,3 +295,65 @@ test("bottom tabs cycle the visible sections, preserve scroll and restore the la
             1,
         );
     }));
+
+test("TV browsing is opt-in, follows navigation and stops publishing after a takeover", t =>
+    withRemote(
+        t,
+        async ({ button, pages, calls, win }) => {
+            const messages = () => calls.filter(c => c.path === "/api/screen").map(c => JSON.parse(c.options.body));
+            assert.deepEqual(
+                messages().map(m => m.action),
+                ["presence"],
+            );
+            assert.equal(messages()[0].browse, undefined);
+            button("Watch together").props.onClick();
+            await flush();
+            pages["/api/screen"] = { mine: true, claimed: true, revision: 1, phones: 1 };
+            button("Show on TV").props.onClick();
+            await flush();
+            assert.equal(messages().at(-1).action, "claim");
+            assert.equal(messages().at(-1).browse.cards[0].title, "Test");
+            pages["/api/kodi/library/movies"] = {
+                items: [
+                    { title: "Film", id: 2, file: "/private/file.mkv", plot: "Summary", year: 2026 },
+                    { title: "Next title", id: 3 },
+                ],
+            };
+            button("Library").props.onClick();
+            await flush();
+            const sync = async () => {
+                document.dispatchEvent(new Event("visibilitychange"));
+                await flush();
+            };
+            await sync();
+            assert.equal(messages().at(-1).action, "update");
+            assert.equal(messages().at(-1).revision, 1);
+            assert.equal(messages().at(-1).browse.cards[0].description, "Summary");
+            assert.ok(!JSON.stringify(messages()).includes("/private/"));
+            document.elementFromPoint = () => ({ closest: () => ({ dataset: { tvIndex: "1" } }) });
+            win.dispatchEvent(new Event("scroll"));
+            await new Promise(resolve => setTimeout(resolve, 240));
+            assert.equal(messages().at(-1).browse.cards[0].title, "Next title");
+            delete document.elementFromPoint;
+            button("Requests").props.onClick();
+            await flush();
+            await sync();
+            assert.equal(messages().at(-1).browse.section, "Requests · Movies");
+            button("Settings (Player ready)").props.onClick();
+            await flush();
+            await sync();
+            assert.deepEqual(messages().at(-1).browse, { section: "Browsing paused" });
+            pages["/api/screen"] = { mine: false, claimed: true, revision: 2, phones: 2 };
+            await sync();
+            assert.ok(button("Take over TV"));
+            button("Remote").props.onClick();
+            win.dispatchEvent(new Event("scroll"));
+            await sync();
+            assert.equal(messages().at(-1).browse, undefined);
+            button("Show QR code to invite someone").props.onClick();
+            await flush();
+            assert.equal(messages().at(-1).action, "invite");
+            assert.equal(messages().at(-1).browse, undefined);
+        },
+        true,
+    ));

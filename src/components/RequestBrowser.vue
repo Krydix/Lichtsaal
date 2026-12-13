@@ -61,8 +61,9 @@
 
         <div v-if="section === 'activity' && visibleRequests.length" class="request-activity">
             <article
-                v-for="item in visibleRequests"
+                v-for="(item, activityIndex) in visibleRequests"
                 :key="item.id"
+                :data-tv-index="activityIndex"
                 class="request-activity-item"
                 :data-state="item.status"
             >
@@ -279,8 +280,9 @@
 
         <div v-else-if="section !== 'activity' && results.length" class="poster-grid request-grid" aria-live="polite">
             <article
-                v-for="item in results"
+                v-for="(item, index) in results"
                 :key="`${item.media.source}:${item.media.id}`"
+                :data-tv-index="index"
                 class="request-card"
                 :class="{ 'is-available': item.inLibrary && item.media.type === 'movie' }"
             >
@@ -513,9 +515,11 @@
                                         </button>
                                     </div>
                                     <article
-                                        v-for="episode in seasonData[season.number]?.episodes ?? []"
+                                        v-for="(episode, index) in seasonData[season.number]?.episodes ?? []"
                                         v-else
                                         :key="episode.number"
+                                        :data-tv-index="index"
+                                        data-tv-row="episodes"
                                         class="request-episode"
                                     >
                                         <img v-if="episode.stillUrl" :src="episode.stillUrl" alt="" loading="lazy" />
@@ -577,6 +581,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { browse, card, details } from "../screen.js";
 import { api } from "../api.js";
 
 const props = defineProps({
@@ -725,6 +730,25 @@ const detailMetadata = computed(() => {
     if (selected.value.releaseDate) parts.push(formatDate(selected.value.releaseDate));
     return parts.join(" · ") || "Details unavailable";
 });
+
+function screenPage(anchor) {
+    const section = "Requests · " + title.value;
+    if (selected.value) {
+        const season = openSeason.value;
+        return details(
+            section + (season != null ? " · Season " + season : ""),
+            selected.value,
+            seasonData.value[season]?.episodes || [],
+            anchor,
+        );
+    }
+    if (props.section === "activity")
+        return browse(section, visibleRequests.value, anchor.index, false, item =>
+            card({ title: item.title }, requestStateLabel(item)),
+        );
+    return browse(section, results.value, anchor.index);
+}
+defineExpose({ screenPage });
 
 let pendingCatalog;
 async function catalog(term = "") {

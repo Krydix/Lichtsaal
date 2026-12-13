@@ -4208,3 +4208,18 @@ input[type="search"]::-webkit-search-cancel-button {
         animation-iteration-count: 1 !important;
     }
 }
+
+@media (max-width: 800px) {
+    .topbar:has(.screen-trigger) .brand {
+        display: none;
+    }
+}
+@media (max-width: 390px) {
+    .topbar:has(.screen-trigger) {
+        gap: 4px;
+        padding-inline: 6px;
+    }
+    .topbar:has(.screen-trigger) .section-tabs button {
+        padding-inline: 7px;
+    }
+}

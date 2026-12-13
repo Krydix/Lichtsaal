@@ -26,8 +26,8 @@ export default defineComponent({
                               h("div", { class: "line short" }),
                           ]),
                       )
-                    : props.items.map(item =>
-                          h("article", { class: "media-card", key: item.id }, [
+                    : props.items.map((item, index) =>
+                          h("article", { class: "media-card", key: item.id, "data-tv-index": index }, [
                               h(
                                   "button",
                                   {

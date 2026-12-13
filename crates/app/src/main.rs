@@ -1,5 +1,6 @@
 //! Native app: the built-in player window with the whole backend running inside it.
 
+mod browse;
 mod frames;
 mod output;
 mod player_view;
@@ -76,6 +77,7 @@ fn main() {
         }
     }
 
+    let scene = backend.as_ref().map(|(runtime, server)| browse::start(runtime, server));
     application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1120.0), px(680.0)), cx);
         let (player, notice, address) = (player.clone(), notice.clone(), address.clone());
@@ -83,7 +85,7 @@ fn main() {
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
             move |window, cx| {
                 window.set_window_title("KodiYT");
-                let view = cx.new(|cx| player_view::PlayerView::new(player, notice, address, codes, cx));
+                let view = cx.new(|cx| player_view::PlayerView::new(player, notice, address, codes, scene, cx));
                 window.focus(&view.read(cx).focus.clone(), cx);
                 view
             },

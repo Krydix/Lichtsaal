@@ -3,6 +3,7 @@
 
 mod engine;
 pub mod pairing;
+pub mod screen;
 pub mod vpn;
 
 use std::{
@@ -173,6 +174,10 @@ pub struct Server {
 }
 
 impl Server {
+    pub fn artwork_player(&self) -> Arc<dyn Player> {
+        self.gateway.player()
+    }
+
     pub async fn start(config: Config) -> Result<Self> {
         private_dir(&config.data_dir)?;
         std::fs::create_dir_all(&config.media_root).with_context(|| format!("create {}", config.media_root.display()))?;
@@ -226,12 +231,16 @@ impl Server {
 
         let media_routes = media.router_with_library(Some(Arc::new(CatalogLibrary(gateway.clone()))));
         let pairing = pairing::Pairing::new(config.data_dir.join("devices.json"))?;
-        let mut app = pairing.protect(Router::new().merge(media_routes).merge(vpn.router()).merge(gateway.router()));
+        let mut routes = Router::new().merge(media_routes).merge(vpn.router()).merge(gateway.router());
+        if config.output.is_some() {
+            routes = routes.merge(screen::router(pairing.clone()));
+        }
+        let mut app = pairing.protect(routes);
         if let Some(ui) = &config.ui_dir {
             app = app.fallback_service(ServeDir::new(ui).fallback(ServeFile::new(ui.join("index.html"))));
         }
 
-        let tasks = vec![
+        let mut tasks = vec![
             tokio::spawn({
                 let wait = until_stopped();
                 async move {
@@ -239,6 +248,9 @@ impl Server {
                 }
             }),
         ];
+        if config.output.is_some() {
+            tasks.push(tokio::spawn(pairing.screen.clone().run()));
+        }
         Ok(Self { addr, pairing, vpn, media, gateway, stop, tasks })
     }
 

@@ -6,6 +6,7 @@
             class="queue-item"
             :class="{ over: target === item.queueId }"
             :data-queue-id="item.queueId"
+            :data-tv-index="index"
             @pointerdown="down($event, item)"
             @pointermove="drag"
             @pointerup="up"

@@ -28,6 +28,7 @@ struct Device {
 
 #[derive(Clone)]
 pub struct Pairing {
+    pub screen: crate::screen::Screen,
     pub remote: String,
     pub admin: String,
     devices: Arc<Mutex<BTreeMap<String, Device>>>,
@@ -61,12 +62,23 @@ impl Pairing {
             Err(e) => return Err(e.into()),
         };
         Ok(Self {
+            screen: Default::default(),
             remote: format!("{:08}", rand::random_range(0..100_000_000u32)),
             admin: format!("{:010}", rand::random_range(0..10_000_000_000u64)),
             devices: Arc::new(Mutex::new(devices)),
             attempts: Default::default(),
             path,
         })
+    }
+
+    // Serialize screen claims with credential revocation.
+    pub(crate) async fn with_device<T>(&self, headers: &HeaderMap, f: impl FnOnce(String) -> T) -> Result<T, StatusCode> {
+        let key = credential(headers);
+        let devices = self.devices.lock().await;
+        if !devices.get(&key).is_some_and(|d| d.expiry > now()) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        Ok(f(key))
     }
 
     pub fn protect(&self, router: Router) -> Router {
@@ -118,8 +130,7 @@ async fn authorize(State(pairing): State<Pairing>, req: Request, next: Next) -> 
 async fn identity(State(pairing): State<Pairing>, headers: HeaderMap) -> Response {
     let devices = pairing.devices.lock().await;
     let device = devices.get(&credential(&headers)).filter(|d| d.expiry > now());
-    ([(header::CACHE_CONTROL, "no-store")], Json(json!({"paired":device.is_some(),"admin":device.is_some_and(|d|d.admin)})))
-        .into_response()
+    ([(header::CACHE_CONTROL, "no-store")], Json(json!({"paired":device.is_some(),"admin":device.is_some_and(|d|d.admin)}))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -152,7 +163,11 @@ async fn pair(State(pairing): State<Pairing>, headers: HeaderMap, Json(input): J
     if pairing.persist(&next).await.is_err() {
         return denied(StatusCode::INTERNAL_SERVER_ERROR, "Could not save this device.");
     }
+    pairing.screen.retain(|key| next.contains_key(key));
     *devices = next;
+    if !admin {
+        pairing.screen.joined();
+    }
     let cookie = format!("kodiyt_device={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={LIFETIME}");
     ([(header::SET_COOKIE, cookie)], Json(json!({"paired":true,"admin":admin}))).into_response()
 }
@@ -176,6 +191,7 @@ async fn forget(
     if pairing.persist(&next).await.is_err() {
         return denied(StatusCode::INTERNAL_SERVER_ERROR, "Could not remove devices.");
     }
+    pairing.screen.retain(|key| next.contains_key(key));
     *devices = next;
     Json(json!({"ok":true})).into_response()
 }
@@ -270,8 +286,7 @@ mod tests {
         };
         assert_eq!(read(app.clone(), "/api/account/session").await, info);
         assert_eq!(read(app.clone(), "/api/status").await["playerInfo"]["player"], "builtin");
-        let change =
-            Request::put("/api/settings/quality").header("cookie", cookie).body(Body::from(r#"{"maxHeight":1440}"#)).unwrap();
+        let change = Request::put("/api/settings/quality").header("cookie", cookie).body(Body::from(r#"{"maxHeight":1440}"#)).unwrap();
         assert_eq!(app.oneshot(change).await.unwrap().status(), 200);
         gateway.shutdown();
         drop(gateway);

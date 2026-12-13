@@ -190,9 +190,11 @@ dependencies = [
  "objc2-core-video",
  "player",
  "qrcode",
+ "reqwest",
  "serde_json",
  "smallvec",
  "tokio",
+ "url",
 ]
 
 [[package]]

@@ -28,6 +28,8 @@ pub struct PlayerView {
     address: Option<String>,
     codes: Option<(String, String)>,
     show_admin: bool,
+    scene: crate::browse::Scene,
+    painted_art: Vec<Arc<RenderImage>>,
     /// QR code of `address`, for opening the remote on a phone.
     code: Option<Arc<RenderImage>>,
     latest: Update,
@@ -46,14 +48,14 @@ pub struct PlayerView {
     pub focus: FocusHandle,
 }
 
-/// Renders `text` as a QR code: light modules on the dark surface, with a quiet border.
+/// Renders `text` as a QR code: dark modules on a light surface, with a quiet border.
 fn qr_image(text: &str) -> Option<Arc<RenderImage>> {
     const SCALE: usize = 8;
-    const BORDER: usize = 3;
+    const BORDER: usize = 4;
     let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
     let modules = code.width();
     let side = (modules + BORDER * 2) * SCALE;
-    let mut pixels: Vec<u8> = [0x00, 0x00, 0x00, 0xFF].repeat(side * side);
+    let mut pixels: Vec<u8> = [0xFF, 0xFF, 0xFF, 0xFF].repeat(side * side);
     for (index, colour) in code.to_colors().into_iter().enumerate() {
         if colour != qrcode::Color::Dark {
             continue;
@@ -62,7 +64,7 @@ fn qr_image(text: &str) -> Option<Arc<RenderImage>> {
         for y in row..row + SCALE {
             for x in column..column + SCALE {
                 let offset = (y * side + x) * 4;
-                pixels[offset..offset + 3].fill(0xF2);
+                pixels[offset..offset + 3].fill(0);
             }
         }
     }
@@ -82,9 +84,27 @@ impl PlayerView {
         error: Option<String>,
         address: Option<String>,
         codes: Option<(String, String)>,
+        scene: Option<tokio::sync::watch::Receiver<crate::browse::Scene>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let code = address.as_ref().zip(codes.as_ref()).and_then(|(url, (remote, _))| qr_image(&format!("{url}/#pair={remote}")));
+        if let Some(mut updates) = scene {
+            cx.spawn(async move |view, cx| {
+                while updates.changed().await.is_ok() {
+                    let scene = updates.borrow_and_update().clone();
+                    if view
+                        .update(cx, |v: &mut Self, cx| {
+                            v.scene = scene;
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         let mut error = error;
         if let Some(output) = player.clone() {
             match frames::start(output) {
@@ -116,6 +136,8 @@ impl PlayerView {
             address,
             codes,
             show_admin: false,
+            scene: Default::default(),
+            painted_art: Vec::new(),
             code,
             latest: Update::default(),
             painted: None,
@@ -259,6 +281,15 @@ impl PlayerView {
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Minimized windows may skip many scene updates. Retain only artwork
+        // from the last render, not every intermediate thumbnail.
+        self.painted_art.retain(|image| {
+            let present = self.scene.images.values().any(|next| Arc::ptr_eq(next, image));
+            if !present {
+                cx.drop_image(image.clone(), Some(window));
+            }
+            present
+        });
         let state = self.latest.state.clone();
         // Retire only images that actually reached GPUI. Several worker
         // notifications may have been coalesced before this render.
@@ -312,6 +343,10 @@ impl Render for PlayerView {
                     .child(div().text_color(rgb(0x8a8f98)).child(if state.paused { "Paused" } else { "Playing" })),
             ),
             (None, None) if state.active => stage.child(div().text_color(rgb(0x8a8f98)).child("Loading…")),
+            (None, None) if !self.show_admin && self.scene.display.phones > 0 && !self.scene.display.invite => {
+                self.painted_art = self.scene.images.values().cloned().collect();
+                stage.child(self.scene.render(window))
+            }
             (None, None) => stage.child(
                 div()
                     .flex()
@@ -320,9 +355,7 @@ impl Render for PlayerView {
                     .gap_2()
                     .child(div().text_3xl().text_color(rgb(0xe6e8ec)).child("KodiYT"))
                     .child(div().text_color(rgb(0x8a8f98)).child("Scan to browse and control from your phone"))
-                    .children(
-                        self.code.clone().map(|code| div().mt_4().rounded_xl().overflow_hidden().child(img(code).size(px(220.0)))),
-                    )
+                    .children(self.code.clone().map(|code| div().mt_4().rounded_xl().overflow_hidden().child(img(code).size(px(220.0)))))
                     .children(self.codes.as_ref().map(|(remote, admin)| {
                         div().text_color(rgb(0xd0d5dd)).child(if self.show_admin {
                             format!("Admin code {admin} · P to hide")
@@ -360,17 +393,31 @@ impl Render for PlayerView {
                     .child(if state.paused || !state.active { "▶" } else { "❚❚" }),
             )
             .child(
-                div().flex_1().h(px(6.0)).rounded_full().bg(rgba(0xffffff26)).child(div().h_full().rounded_full().bg(rgb(0xff4d4f)).w(gpui::relative(progress))),
+                div()
+                    .flex_1()
+                    .h(px(6.0))
+                    .rounded_full()
+                    .bg(rgba(0xffffff26))
+                    .child(div().h_full().rounded_full().bg(rgb(0xff4d4f)).w(gpui::relative(progress))),
             )
-            .child(div().w(px(TIME_WIDTH)).flex().justify_end().text_sm().child(format!("{} / {}", clock(state.position), clock(state.duration))));
+            .child(div().w(px(TIME_WIDTH)).flex().justify_end().text_sm().child(format!(
+                "{} / {}",
+                clock(state.position),
+                clock(state.duration)
+            )));
 
         if self.notice.as_ref().is_some_and(|(_, at)| at.elapsed() >= NOTICE_LINGER) {
             self.notice = None;
         }
         let notice = self.notice.as_ref().map(|(text, _)| {
-            div().absolute().top_4().left_0().w_full().flex().justify_center().child(
-                div().px_4().py_2().rounded_lg().bg(rgba(0x15171ce6)).text_color(rgb(0xe6e8ec)).child(text.clone()),
-            )
+            div()
+                .absolute()
+                .top_4()
+                .left_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(div().px_4().py_2().rounded_lg().bg(rgba(0x15171ce6)).text_color(rgb(0xe6e8ec)).child(text.clone()))
         });
 
         div()
@@ -382,6 +429,20 @@ impl Render for PlayerView {
             .on_mouse_move(cx.listener(Self::pointer_moved))
             .child(stage)
             .children(notice)
-            .children(self.bar_visible.then_some(bar))
+            .children((state.active && self.bar_visible).then_some(bar))
+            .children((state.active && self.scene.display.invite).then(|| {
+                div()
+                    .absolute()
+                    .top_4()
+                    .right_4()
+                    .rounded_lg()
+                    .bg(rgb(0x101217))
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .children(self.code.clone().map(|code| img(code).size(px(200.0))))
+                    .child(div().text_color(rgb(0xffffff)).child("Scan to join"))
+            }))
     }
 }

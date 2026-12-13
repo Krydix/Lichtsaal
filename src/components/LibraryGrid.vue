@@ -4,8 +4,10 @@
             <h2>{{ row.title }}</h2>
             <div class="rail">
                 <button
-                    v-for="{ item, episode } in row.entries"
+                    v-for="({ item, episode }, index) in row.entries"
                     :key="item.id"
+                    :data-tv-index="index"
+                    :data-tv-row="row.title"
                     class="feature"
                     @click="
                         row.recent && !episode
@@ -29,7 +31,13 @@
         <h2 v-if="shelves.length">All titles</h2>
     </div>
     <div class="poster-grid">
-        <button v-for="item in items" :key="item.id" class="poster-card" @click="emit('open', item)">
+        <button
+            v-for="(item, index) in items"
+            :key="item.id"
+            :data-tv-index="index"
+            class="poster-card"
+            @click="emit('open', item)"
+        >
             <span class="poster-art"
                 ><img v-if="item.poster" :src="item.poster" alt="" loading="lazy" /><span v-else
                     ><UiIcon name="film" /></span
@@ -72,6 +80,7 @@ const shelves = computed(() => {
         },
     ].filter(row => row.entries.length);
 });
+defineExpose({ shelves });
 </script>
 <style scoped>
 h2 {
