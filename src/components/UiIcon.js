@@ -35,8 +35,8 @@ const iconPaths = {
     minus: "M5 12h14",
     check: "M5 12.5l4.5 4.5L19 7.5",
     grid: "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z",
-    rows: "M4 5h16v6H4z M4 14h16v6H4z",
-    refresh: "M19 12a7 7 0 1 1-2.2-5.1 M19 4v4h-4",
+    rows: "M4 4h16v6H4z M4 14h16v6H4z",
+    refresh: "M20 12a8 8 0 1 1-2.34-5.66L20 8.68 M20 4v4.68h-4.68",
     replay: "M9 6h3a7 7 0 1 1-7 7 M12 3 9 6l3 3",
     skip: "M15 6h-3a7 7 0 1 0 7 7 M12 3l3 3-3 3",
 };

@@ -108,6 +108,10 @@ button {
     gap: 8px;
 }
 .view-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
     min-height: 42px;
     padding: 0 13px;
     border: 1px solid #ffffff18;
@@ -118,9 +122,9 @@ button {
     font-weight: 700;
     cursor: pointer;
 }
-.view-toggle span {
-    margin-right: 6px;
-    font-size: 16px;
+.view-toggle .ui-icon {
+    width: 20px;
+    height: 20px;
 }
 .view-toggle:hover {
     background: #22272e;
@@ -2546,14 +2550,13 @@ body.request-dialog-open {
         align-self: end;
     }
     .view-toggle {
-        width: 42px;
+        width: 44px;
+        height: 44px;
         padding: 0;
-        overflow: hidden;
-        font-size: 0;
+        gap: 0;
     }
     .view-toggle span {
-        margin: 0;
-        font-size: 16px;
+        display: none;
     }
     .rich-grid .media-copy h3 {
         font-size: 16px;
@@ -3128,17 +3131,6 @@ input[type="range"]:focus-visible {
 }
 .button {
     font-weight: 650;
-}
-.view-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    min-width: 42px;
-}
-.view-toggle span {
-    margin: 0;
-    font-size: inherit;
 }
 .back-link {
     display: inline-flex;
@@ -3828,9 +3820,6 @@ input[type="range"]:focus-visible {
     }
     .page-heading h1 {
         font-size: 26px;
-    }
-    .view-toggle span {
-        display: none;
     }
     .bottom-nav {
         width: calc(100% - 20px);
