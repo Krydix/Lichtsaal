@@ -40,6 +40,7 @@ const CORRELATION_HEADER: &str = "x-correlation-id";
 
 /// Everything the handlers need.
 pub struct HttpState {
+    pub library: Option<Arc<dyn crate::CatalogLibrary>>,
     pub service: Service,
     /// TMDB token management; `None` answers like an unconfigured backend.
     pub tmdb: Option<Arc<tmdb::Provider>>,
@@ -63,6 +64,7 @@ pub fn router(state: HttpState) -> Router {
         .route("/settings/indexers/builtin/{id}/test", post(settings::test_builtin_indexer))
         .route("/settings/indexers/{id}", put(settings::update_indexer).delete(settings::delete_indexer))
         .route("/settings/indexers/{id}/test", post(settings::test_indexer))
+        .route("/activity", get(activity::snapshot))
         .route("/jobs", get(activity::list_jobs))
         .route("/jobs/{id}", get(activity::get_job))
         .route("/downloads", get(activity::list_downloads))

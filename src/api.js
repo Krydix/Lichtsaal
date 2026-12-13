@@ -1,12 +1,4 @@
-async function request(path, options = {}) {
-    const response = await fetch(path, {
-        ...options,
-        headers: { "Content-Type": "application/json", ...(options.headers ?? {}) },
-    });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(payload.error?.message ?? payload.error ?? `Request failed (${response.status})`);
-    return payload;
-}
+import { request } from "./http.ts";
 
 export const api = {
     downloadUrl: video =>
@@ -22,14 +14,9 @@ export const api = {
             method: "POST",
             body: JSON.stringify({ continuation, replies }),
         }),
-    queue: () => request("/api/queue"),
+    activity: signal => request("/api/media/v1/activity", { signal }),
     play: video => request("/api/playback/play", { method: "POST", body: JSON.stringify(video) }),
-    enqueue: video => request("/api/queue", { method: "POST", body: JSON.stringify(video) }),
-    removeQueueItem: id => request(`/api/queue/${encodeURIComponent(id)}`, { method: "DELETE" }),
-    moveQueueItem: (id, direction) =>
-        request(`/api/queue/${encodeURIComponent(id)}/move`, { method: "POST", body: JSON.stringify({ direction }) }),
     control: payload => request("/api/playback/control", { method: "POST", body: JSON.stringify(payload) }),
-    kodiLibrary: type => request(`/api/kodi/library/${type}`),
     kodiDetails: (type, id) => request(`/api/kodi/library/${type}/${id}`),
     kodiPlay: (type, id, resume = false) =>
         request("/api/kodi/play", { method: "POST", body: JSON.stringify({ type, id, resume }) }),
@@ -42,14 +29,17 @@ export const api = {
     saveKodi: config => request("/api/settings/kodi", { method: "PUT", body: JSON.stringify(config) }),
     testKodi: config => request("/api/settings/kodi/test", { method: "POST", body: JSON.stringify(config) }),
     discoverKodi: () => request("/api/devices/discover"),
-    mediaCatalog: (query, type = "movie") =>
-        request(`/api/media/v1/catalog/search?q=${encodeURIComponent(query)}&type=${encodeURIComponent(type)}`),
-    discoverMedia: (type = "movie", limit = 24) =>
-        request(`/api/media/v1/catalog/discover?type=${encodeURIComponent(type)}&limit=${encodeURIComponent(limit)}`),
+    mediaCatalog: (query, type = "movie", signal) =>
+        request(`/api/media/v1/catalog/search?q=${encodeURIComponent(query)}&type=${encodeURIComponent(type)}`, {
+            signal,
+        }),
+    discoverMedia: (type = "movie", limit = 24, signal) =>
+        request(`/api/media/v1/catalog/discover?type=${encodeURIComponent(type)}&limit=${encodeURIComponent(limit)}`, {
+            signal,
+        }),
     mediaDetails: (type, id) => request(`/api/media/v1/catalog/${encodeURIComponent(type)}/${encodeURIComponent(id)}`),
     mediaSeason: (id, season) =>
         request(`/api/media/v1/catalog/tv/${encodeURIComponent(id)}/seasons/${encodeURIComponent(season)}`),
-    mediaRequests: () => request("/api/media/v1/requests"),
     mediaRequest: id => request(`/api/media/v1/requests/${encodeURIComponent(id)}`),
     createMediaRequest: (payload, idempotencyKey = "") =>
         request("/api/media/v1/requests", {
@@ -66,17 +56,9 @@ export const api = {
             `/api/media/v1/requests/${encodeURIComponent(requestId)}/releases/${encodeURIComponent(candidateId)}/select`,
             { method: "POST" },
         ),
-    mediaJobs: (requestId = "") =>
-        request(`/api/media/v1/jobs${requestId ? `?requestId=${encodeURIComponent(requestId)}` : ""}`),
     mediaJob: id => request(`/api/media/v1/jobs/${encodeURIComponent(id)}`),
-    mediaDownloads: (requestId = "") =>
-        request(`/api/media/v1/downloads${requestId ? `?requestId=${encodeURIComponent(requestId)}` : ""}`),
     mediaDownload: id => request(`/api/media/v1/downloads/${encodeURIComponent(id)}`),
-    mediaImports: (requestId = "") =>
-        request(`/api/media/v1/imports${requestId ? `?requestId=${encodeURIComponent(requestId)}` : ""}`),
     mediaImport: id => request(`/api/media/v1/imports/${encodeURIComponent(id)}`),
-    kodiScans: (requestId = "") =>
-        request(`/api/media/v1/kodi-scans${requestId ? `?requestId=${encodeURIComponent(requestId)}` : ""}`),
     tmdbSettings: () => request("/api/media/v1/settings/tmdb"),
     saveTmdbSettings: token =>
         request("/api/media/v1/settings/tmdb", { method: "PUT", body: JSON.stringify({ token }) }),

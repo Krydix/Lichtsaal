@@ -45,9 +45,9 @@ fn plays_a_local_file_and_renders_frames() {
         }
     }
     assert!(drawn, "no frame was rendered");
-    let distinct: std::collections::HashSet<&[u8]> = buffer.chunks_exact(4).collect();
+    let distinct: std::collections::HashSet<_> = buffer.as_chunks::<4>().0.iter().collect();
     assert!(distinct.len() > 8, "the test pattern has many colours, got {}", distinct.len());
-    assert!(buffer.chunks_exact(4).all(|pixel| pixel[3] == 0xFF));
+    assert!(buffer.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0xFF));
 
     let state = player.state();
     assert!(state.active);
@@ -56,6 +56,10 @@ fn plays_a_local_file_and_renders_frames() {
     assert!((state.duration - 3.0).abs() < 0.2, "duration {}", state.duration);
     assert!(state.position >= 0.9, "start offset was ignored: {}", state.position);
 
+    assert!(player.set_speed(f64::NAN).is_err());
+    player.set_speed(1.5).unwrap();
+    assert_eq!(player.speed(), 1.5);
+    assert!(player.render_strided(&mut buffer, 320, 180, 3072).is_err());
     player.set_paused(true).unwrap();
     assert!(player.state().paused);
     player.set_paused(false).unwrap();

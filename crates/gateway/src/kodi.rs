@@ -18,8 +18,21 @@ use crate::player::{
 };
 use crate::state::KodiConfig;
 
-const ARTWORK_PROPERTIES: [&str; 11] =
-    ["title", "year", "genre", "plot", "runtime", "rating", "playcount", "resume", "art", "thumbnail", "premiered"];
+const ARTWORK_PROPERTIES: [&str; 13] = [
+    "title",
+    "year",
+    "genre",
+    "plot",
+    "runtime",
+    "rating",
+    "playcount",
+    "resume",
+    "art",
+    "thumbnail",
+    "premiered",
+    "dateadded",
+    "lastplayed",
+];
 const EPISODE_PROPERTIES: [&str; 12] = [
     "title",
     "plot",
@@ -34,7 +47,9 @@ const EPISODE_PROPERTIES: [&str; 12] = [
     "showtitle",
     "firstaired",
 ];
-const TVSHOW_PROPERTIES: [&str; 11] = [
+const TVSHOW_PROPERTIES: [&str; 13] = [
+    "dateadded",
+    "lastplayed",
     "title",
     "year",
     "genre",

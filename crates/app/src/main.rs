@@ -1,7 +1,10 @@
 //! Native app: the built-in player window with the whole backend running inside it.
 
+mod frames;
 mod output;
 mod player_view;
+#[cfg(target_os = "macos")]
+mod surface;
 
 use std::sync::Arc;
 
@@ -11,16 +14,12 @@ use kodiyt_server::{Config, Server};
 use player::Player;
 
 /// Runs the backend on its own threads for the lifetime of the app.
-fn start_backend(player: Player) -> anyhow::Result<u16> {
+fn start_backend(player: Player) -> anyhow::Result<(tokio::runtime::Runtime, Server)> {
     let mut config = Config::from_env()?;
     config.output = Some(Arc::new(output::Screen(player)));
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().thread_name("backend").build()?;
     let server = runtime.block_on(Server::start(config))?;
-    let port = server.addr.port();
-    // Both live until the process exits.
-    std::mem::forget(server);
-    std::mem::forget(runtime);
-    Ok(port)
+    Ok((runtime, server))
 }
 
 /// This computer's address on the local network, so a phone can reach it.
@@ -51,10 +50,23 @@ fn main() {
         Ok(player) => (Some(player), None),
         Err(problem) => (None, Some(format!("The player could not start: {problem}"))),
     };
+    let mut backend = None;
     let mut address = None;
+    let mut codes = None;
     if let Some(player) = &player {
         match start_backend(player.clone()) {
-            Ok(port) => address = Some(format!("http://{}:{port}", lan_address())),
+            Ok((runtime, server)) => {
+                let host = if server.addr.ip().is_unspecified() {
+                    lan_address()
+                } else if server.addr.is_ipv6() {
+                    format!("[{}]", server.addr.ip())
+                } else {
+                    server.addr.ip().to_string()
+                };
+                address = Some(format!("http://{host}:{}", server.addr.port()));
+                codes = Some((server.pairing.remote.clone(), server.pairing.admin.clone()));
+                backend = Some((runtime, server));
+            }
             Err(problem) => notice = Some(format!("{problem:#}")),
         }
         if let Some(file) = &file
@@ -67,13 +79,34 @@ fn main() {
     application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1120.0), px(680.0)), cx);
         let (player, notice, address) = (player.clone(), notice.clone(), address.clone());
-        cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, move |window, cx| {
-            window.set_window_title("KodiYT");
-            let view = cx.new(|cx| player_view::PlayerView::new(player, notice, address, cx));
-            window.focus(&view.read(cx).focus.clone(), cx);
-            view
-        })
+        cx.open_window(
+            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+            move |window, cx| {
+                window.set_window_title("KodiYT");
+                let view = cx.new(|cx| player_view::PlayerView::new(player, notice, address, codes, cx));
+                window.focus(&view.read(cx).focus.clone(), cx);
+                view
+            },
+        )
         .detach_and_log_err(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        cx.on_app_quit(move |_| {
+            if let Some((runtime, server)) = backend.take() {
+                runtime.block_on(async {
+                    if tokio::time::timeout(std::time::Duration::from_secs(5), server.shutdown()).await.is_err() {
+                        eprintln!("Timed out while stopping the backend");
+                    }
+                });
+                runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+            }
+            async {}
+        })
+        .detach();
         cx.activate(true);
     });
 }

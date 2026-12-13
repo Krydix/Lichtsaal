@@ -6,6 +6,13 @@ use serde_json::json;
 use super::*;
 use crate::catalog::is_imdb_id;
 
+async fn catalog_response(state: &SharedState, payload: serde_json::Value) -> ApiResult {
+    match &state.library {
+        Some(library) => ok(&library.annotate(payload).await),
+        None => ok(&payload),
+    }
+}
+
 pub(super) async fn search(State(state): State<SharedState>, axum::extract::Query(query): QueryMap) -> ApiResult {
     let media_type = match query.get("type").map(String::as_str).unwrap_or_default() {
         "" => MediaType::Movie,
@@ -13,12 +20,13 @@ pub(super) async fn search(State(state): State<SharedState>, axum::extract::Quer
     };
     let text = query.get("q").map(String::as_str).unwrap_or_default();
     let limit = parse_limit(&query, 24) as usize;
-    items(&state.service.search_catalog(text, media_type, limit).await?)
+    catalog_response(&state, json!({"items": state.service.search_catalog(text, media_type, limit).await?})).await
 }
 
 pub(super) async fn discover(State(state): State<SharedState>, axum::extract::Query(query): QueryMap) -> ApiResult {
     let media_type = required_media_type(query.get("type").map(String::as_str).unwrap_or_default())?;
-    items(&state.service.discover_catalog(media_type, parse_limit(&query, 24) as usize).await?)
+    catalog_response(&state, json!({"items": state.service.discover_catalog(media_type, parse_limit(&query, 24) as usize).await?}))
+        .await
 }
 
 /// Which catalog search and discover results come from.
@@ -41,11 +49,16 @@ fn catalog_id(value: &str) -> Result<String, ApiError> {
 
 pub(super) async fn details(State(state): State<SharedState>, Path((media_type, id)): Path<(String, String)>) -> ApiResult {
     let media_type = required_media_type(&media_type)?;
-    ok(&state.service.catalog_details(media_type, &catalog_id(&id)?).await?)
+    catalog_response(&state, json!(state.service.catalog_details(media_type, &catalog_id(&id)?).await?)).await
 }
 
 pub(super) async fn season(State(state): State<SharedState>, Path((id, number)): Path<(String, String)>) -> ApiResult {
     let id = catalog_id(&id)?;
-    let season = number.trim().parse::<i32>().ok().filter(|season| *season >= 0).ok_or_else(|| ApiError(AppError::invalid("season must be a non-negative integer")))?;
-    ok(&state.service.catalog_season(&id, season).await?)
+    let season = number
+        .trim()
+        .parse::<i32>()
+        .ok()
+        .filter(|season| *season >= 0)
+        .ok_or_else(|| ApiError(AppError::invalid("season must be a non-negative integer")))?;
+    catalog_response(&state, json!(state.service.catalog_season(&id, season).await?)).await
 }

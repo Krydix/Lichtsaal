@@ -10,7 +10,9 @@
         "preview": "vite preview",
         "format": "prettier --write .",
         "format:check": "prettier --check .",
-        "lint": "eslint ."
+        "lint": "eslint .",
+        "typecheck": "tsc --noEmit",
+        "test": "node --experimental-strip-types --test tests/*.test.mjs"
     },
     "dependencies": {
         "vue": "3.5.32"
@@ -25,7 +27,8 @@
         "globals": "17.5.0",
         "prettier": "3.8.2",
         "vite": "8.0.8",
-        "vue-eslint-parser": "10.4.0"
+        "vue-eslint-parser": "10.4.0",
+        "typescript": "6.0.3"
     },
     "engines": {
         "node": ">=22"

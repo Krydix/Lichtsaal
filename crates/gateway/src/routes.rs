@@ -85,6 +85,8 @@ pub(crate) fn router(core: Arc<Core>) -> Router {
         .route("/api/kodi/play", api(post(kodi_play)))
         .route("/api/kodi/watched", api(post(kodi_watched)))
         .route("/api/kodi/input", api(post(kodi_input)))
+        .route("/api/settings/quality", api(put(update_quality)))
+        .route("/api/player/options", api(get(player_options).put(update_options)))
         .route("/api/player", api(get(player_get).put(player_put)))
         .route("/api/settings/kodi", api(put(settings_kodi)))
         .route("/api/settings/kodi/test", api(post(settings_kodi_test)))
@@ -97,6 +99,9 @@ pub(crate) fn router(core: Arc<Core>) -> Router {
 // --- status / account -------------------------------------------------------
 
 async fn media_backend_health(core: &Core) -> bool {
+    if core.connector.embedded.get().is_some() {
+        return true;
+    }
     core.http
         .get(format!("{}/healthz", core.settings.media_base_url))
         .timeout(std::time::Duration::from_secs(1))
@@ -106,8 +111,7 @@ async fn media_backend_health(core: &Core) -> bool {
 }
 
 async fn status(State(core): Shared) -> Response {
-    let (account, kodi, media) =
-        tokio::join!(core.connector.get("/api/ytsync/session"), core.player.ping(), media_backend_health(&core));
+    let (account, kodi, media) = tokio::join!(core.connector.session(), core.player.ping(), media_backend_health(&core));
     let mut payload = core.snapshot();
     payload["account"] = account.unwrap_or_else(|_| json!({ "connected": false }));
     // "The active player answers": the UI reads this as "player ready".
@@ -118,7 +122,7 @@ async fn status(State(core): Shared) -> Response {
 }
 
 async fn account_session(State(core): Shared) -> ApiResult {
-    Ok(ok_json(&core.connector.get("/api/ytsync/session").await?))
+    Ok(ok_json(&core.connector.session().await?))
 }
 
 async fn account_disconnect(State(core): Shared) -> ApiResult {
@@ -129,7 +133,7 @@ async fn account_disconnect(State(core): Shared) -> ApiResult {
 }
 
 async fn browser_status(State(core): Shared) -> Response {
-    let (mut payload, account) = tokio::join!(core.browser.status(), core.connector.get("/api/ytsync/session"));
+    let (mut payload, account) = tokio::join!(core.browser.status(), core.connector.session());
     payload["account"] = account.unwrap_or_else(|_| json!({ "connected": false }));
     ok_json(&payload)
 }
@@ -171,12 +175,7 @@ async fn browser_stop(State(core): Shared) -> Response {
 
 async fn catalog_home(State(core): Shared, uri: Uri) -> ApiResult {
     let continuation = query_param(&uri, "continuation").unwrap_or_default();
-    let path = if continuation.is_empty() {
-        "/api/ytsync/home".to_string()
-    } else {
-        format!("/api/ytsync/home?continuation={}", encode_uri_component(&continuation))
-    };
-    match core.connector.get(&path).await {
+    match core.connector.home(&continuation).await {
         Ok(home) => Ok(ok_json(&json!({
             "personalized": true,
             "items": normalize_connector_items(home.get("items")),
@@ -223,8 +222,7 @@ async fn watch_context(State(core): Shared, Path(video_id): Path<String>) -> Api
     if !is_video_id(&video_id) {
         return Err(ApiError::new("Invalid video id."));
     }
-    let mut context =
-        core.connector.get(&format!("/api/ytsync/watch-context?id={}", encode_uri_component(&video_id))).await?;
+    let mut context = core.connector.context(&video_id).await?;
     let recommendations = normalize_connector_items(context.get("recommendations"));
     if !context.is_object() {
         context = json!({});
@@ -240,7 +238,7 @@ async fn watch_continuation(State(core): Shared, Path(video_id): Path<String>, b
         return Err(ApiError::new("Invalid comments continuation."));
     }
     let request = json!({ "videoId": video_id, "continuation": continuation, "replies": body["replies"] == true });
-    Ok(ok_json(&core.connector.post("/api/ytsync/watch-context/continuation", &request).await?))
+    Ok(ok_json(&core.connector.comments(&request).await?))
 }
 
 // --- queue ------------------------------------------------------------------
@@ -264,13 +262,19 @@ async fn queue_add(State(core): Shared, body: Body) -> ApiResult {
 
 async fn queue_remove(State(core): Shared, Path(id): Path<String>) -> ApiResult {
     crate::queue::remove(&mut core.runtime.lock().app.queue, &id);
+    core.prepare_next();
     queue_changed(&core, StatusCode::OK).await
 }
 
 async fn queue_move(State(core): Shared, Path(id): Path<String>, body: Body) -> ApiResult {
     let body = read_json(body).await?;
     let direction = body["direction"].as_str().unwrap_or("");
-    crate::queue::move_item(&mut core.runtime.lock().app.queue, &id, direction);
+    if let Some(target) = body["target"].as_str() {
+        crate::queue::move_to(&mut core.runtime.lock().app.queue, &id, target);
+    } else {
+        crate::queue::move_item(&mut core.runtime.lock().app.queue, &id, direction);
+    }
+    core.prepare_next();
     queue_changed(&core, StatusCode::OK).await
 }
 
@@ -284,7 +288,6 @@ async fn silent_audio(method: Method, uri: Uri, headers: HeaderMap) -> Response 
 async fn playback_play(State(core): Shared, body: Body) -> ApiResult {
     let video = read_json(body).await?;
     let started = core.play_video(video).await?;
-    core.prepare_next();
     Ok(ok_json(&started))
 }
 
@@ -367,7 +370,7 @@ fn library_target(body: &Value) -> ApiResult<(LibraryKind, i64)> {
 async fn kodi_play(State(core): Shared, body: Body) -> ApiResult {
     let body = read_json(body).await?;
     let (kind, id) = library_target(&body)?;
-    core.player.play_library_item(kind, id, js_truthy(body.get("resume"))).await?;
+    core.play_library(kind, id, js_truthy(body.get("resume"))).await?;
     core.poll_now.notify_one();
     Ok(ok())
 }
@@ -400,6 +403,34 @@ async fn kodi_input(State(core): Shared, body: Body) -> ApiResult {
 }
 
 // --- player choice ------------------------------------------------------------
+
+async fn player_options(State(core): Shared) -> ApiResult {
+    let mut options = json!({"tracks": [], "speed": 1.0});
+    if let Some(switch) = &core.switch
+        && switch.choice() == PlayerChoice::Builtin
+        && switch.local().screen_attached()
+    {
+        options = switch.local().options()?;
+    }
+    options["maxHeight"] = json!(core.ytdlp.max_height());
+    Ok(ok_json(&options))
+}
+
+async fn update_quality(State(core): Shared, body: Body) -> ApiResult {
+    let body = read_json(body).await?;
+    let height = body["maxHeight"].as_u64().and_then(|v| u32::try_from(v).ok()).ok_or_else(|| ApiError::new("Invalid quality"))?;
+    core.ytdlp.set_max_height(height)?;
+    core.runtime.lock().app.extra.insert("maxHeight".into(), json!(height));
+    core.persist().await?;
+    core.prepare_next();
+    player_options(State(core)).await
+}
+
+async fn update_options(State(core): Shared, body: Body) -> ApiResult {
+    let option = serde_json::from_value(read_json(body).await?).map_err(|_| ApiError::new("Invalid player option"))?;
+    core.set_option(option).await?;
+    player_options(State(core)).await
+}
 
 async fn player_get(State(core): Shared) -> Response {
     ok_json(&core.player_info())

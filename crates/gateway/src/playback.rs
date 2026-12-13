@@ -12,7 +12,6 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 
-use crate::GatewayConfig;
 use crate::browser::BrowserAuth;
 use crate::config::Settings;
 use crate::connector::Connector;
@@ -25,6 +24,8 @@ use crate::sponsorblock::{SponsorBlock, next_skip};
 use crate::state::{self, AppState, PlayerChoice};
 use crate::tracking::{Tracking, WatchEvent, watch_payload};
 use crate::youtube::{YtDlp, normalize_video};
+use crate::{GatewayConfig, LibraryKind};
+use tokio_util::sync::CancellationToken;
 
 /// The connected YouTube account's cookies for stream lookups, in the data folder.
 pub(crate) const COOKIES_FILE: &str = "youtube-cookies.txt";
@@ -33,10 +34,12 @@ pub(crate) struct Runtime {
     pub app: AppState,
     tracking: Tracking,
     skipped_segments: HashSet<usize>,
+    skip_timer: Option<tokio::task::JoinHandle<()>>,
     /// The last observation saw a video the gateway itself started (not a library item).
     had_active_player: bool,
     /// Counts every start and stop, so a slow lookup can tell it was overtaken.
     play_generation: u64,
+    cancel: CancellationToken,
     /// A video is being looked up and handed to the player. Until that is done the
     /// player still shows the previous item, which must not be taken for the new one.
     switching: bool,
@@ -45,7 +48,25 @@ pub(crate) struct Runtime {
     stopped: bool,
 }
 
+impl Runtime {
+    fn supersede(&mut self) {
+        if let Some(timer) = self.skip_timer.take() {
+            timer.abort()
+        }
+        self.cancel.cancel();
+        self.cancel = CancellationToken::new();
+        self.play_generation += 1;
+        self.switching = false;
+        self.app.playback.buffering = false;
+        self.app.sponsor_segments.clear();
+        self.skipped_segments.clear();
+    }
+}
+
 pub(crate) struct Core {
+    // Serialize output transitions, never network resolution.
+    commands: tokio::sync::Mutex<()>,
+    observing: tokio::sync::Mutex<()>,
     pub config: GatewayConfig,
     pub settings: Settings,
     pub http: reqwest::Client,
@@ -107,15 +128,19 @@ impl Core {
         let watch_connector = connector.clone();
         tokio::spawn(async move {
             while let Some(payload) = watch_receiver.recv().await {
-                if let Err(error) = watch_connector.post("/api/ytsync/watch", &payload).await {
+                if let Err(error) = watch_connector.watch(&payload).await {
                     let kind = payload["eventType"].as_str().unwrap_or("watch");
                     tracing::warn!("Unable to send YouTube {kind} event: {error}");
                 }
             }
         });
+        let ytdlp = YtDlp::new(settings.yt_dlp_bin.clone(), settings.ffmpeg_bin.clone(), settings.resolve_timeout)
+            .with_cookies_file(config.data_dir.join(COOKIES_FILE));
+        if let Some(height) = app.extra.get("maxHeight").and_then(Value::as_u64) {
+            let _ = ytdlp.set_max_height(height as u32);
+        }
         Arc::new(Self {
-            ytdlp: YtDlp::new(settings.yt_dlp_bin.clone(), settings.ffmpeg_bin.clone(), settings.resolve_timeout)
-                .with_cookies_file(config.data_dir.join(COOKIES_FILE)),
+            ytdlp,
             sponsorblock: SponsorBlock::new(http.clone(), settings.sponsorblock_api_url.clone()),
             streams: Arc::new(crate::stream_proxy::StreamProxy::new()),
             browser: BrowserAuth::new(
@@ -128,11 +153,15 @@ impl Core {
                 app,
                 tracking: Tracking::default(),
                 skipped_segments: HashSet::new(),
+                skip_timer: None,
                 had_active_player: false,
                 play_generation: 0,
+                cancel: CancellationToken::new(),
                 switching: false,
                 stopped: false,
             }),
+            commands: Default::default(),
+            observing: Default::default(),
             events: Events::new(),
             poll_now: Arc::new(Notify::new()),
             advancing_queue: AtomicBool::new(false),
@@ -163,9 +192,7 @@ impl Core {
                     _ = notify.notified() => {}
                 }
                 let Some(core) = weak.upgrade() else { break };
-                // Polls may overlap (a slow player must not stall the UI
-                // clock); all shared state is updated under short locks.
-                tokio::spawn(async move { core.poll().await });
+                core.poll().await;
             }
         });
     }
@@ -201,8 +228,19 @@ impl Core {
         });
     }
 
+    fn builtin_speed(&self) -> Option<f64> {
+        self.switch.as_ref().filter(|s| s.choice() == PlayerChoice::Builtin).map(|s| s.local().speed().clamp(0.25, 3.0))
+    }
+
     pub fn snapshot(&self) -> Value {
-        self.runtime.lock().app.snapshot()
+        let mut state = self.runtime.lock().app.snapshot();
+        if self.switch.is_some() {
+            state["playerInfo"] = self.player_info();
+        }
+        if let Some(speed) = self.builtin_speed() {
+            state["playback"]["speed"] = json!(speed);
+        }
+        state
     }
 
     /// The player commands currently go to. Without a built-in player
@@ -220,15 +258,32 @@ impl Core {
         })
     }
 
+    pub async fn set_option(&self, option: crate::OutputOption) -> Result<()> {
+        let _command = self.commands.lock().await;
+        let switch = self
+            .switch
+            .as_ref()
+            .filter(|s| s.choice() == PlayerChoice::Builtin)
+            .ok_or_else(|| anyhow!("Select the built-in player first."))?;
+        switch.local().set_option(option)?;
+        self.poll_now.notify_one();
+        Ok(())
+    }
+
     /// `PUT /api/player`
     pub async fn choose_player(&self, choice: PlayerChoice) -> Result<()> {
         if choice == PlayerChoice::Builtin && self.switch.is_none() {
             bail!("The built-in player is not available on this server.");
         }
+        let _command = self.commands.lock().await;
         let changed = self.player_choice() != choice;
         if changed {
             // The queue must not start on the new player just because the old one went quiet.
-            self.runtime.lock().had_active_player = false;
+            let mut rt = self.runtime.lock();
+            rt.supersede();
+            rt.had_active_player = false;
+            rt.app.now_playing = None;
+            rt.app.playback = Default::default();
         }
         if changed && let Some(switch) = &self.switch {
             if choice == PlayerChoice::Kodi {
@@ -240,12 +295,6 @@ impl Core {
         {
             let mut runtime = self.runtime.lock();
             runtime.app.player = Some(choice);
-            let library_item =
-                runtime.app.now_playing.as_ref().is_some_and(|now_playing| now_playing["source"] == self.player.name());
-            if changed && library_item {
-                runtime.app.now_playing = None;
-                runtime.app.sponsor_segments.clear();
-            }
         }
         self.persist().await?;
         if changed {
@@ -261,7 +310,10 @@ impl Core {
     }
 
     fn broadcast_playback(&self) {
-        let playback = self.runtime.lock().app.playback_value();
+        let mut playback = self.runtime.lock().app.playback_value();
+        if let Some(speed) = self.builtin_speed() {
+            playback["speed"] = json!(speed);
+        }
         self.events.broadcast("playback", &playback);
     }
 
@@ -291,20 +343,44 @@ impl Core {
             return;
         };
         let playback = &runtime.app.playback;
-        let duration =
-            if playback.duration != 0.0 { playback.duration } else { js_number_or_zero(now_playing.get("duration")) };
+        let duration = if playback.duration != 0.0 { playback.duration } else { js_number_or_zero(now_playing.get("duration")) };
         let (current_time, paused) = (playback.current_time, playback.paused);
         let events = runtime.tracking.sync(now_ms(), &video_id, current_time, duration, paused, player_active);
         self.queue_watch_events(runtime, &events);
     }
 
+    pub async fn play_library(&self, kind: LibraryKind, id: i64, resume: bool) -> Result<()> {
+        let _command = self.commands.lock().await;
+        {
+            let mut rt = self.runtime.lock();
+            rt.supersede();
+            rt.had_active_player = false;
+            rt.stopped = false;
+            rt.app.now_playing = None;
+            rt.app.playback.error = Some(None);
+        }
+        let result = self.player.play_library_item(kind, id, resume).await;
+        self.poll_now.notify_one();
+        self.broadcast_state();
+        self.persist().await?;
+        result
+    }
+
     /// Resolve a YouTube video and start it on the player.
-    pub async fn play_video(&self, video: Value) -> Result<Value> {
+    pub async fn play_video(self: &Arc<Self>, video: Value) -> Result<Value> {
+        self.start_video(video, None).await
+    }
+
+    async fn start_video(self: &Arc<Self>, video: Value, expected: Option<u64>) -> Result<Value> {
         let normalized = normalize_video(&video).ok_or_else(|| anyhow!("A valid YouTube video is required."))?;
         let video_id = normalized["id"].as_str().unwrap_or_default().to_string();
-        let generation = {
+        let (generation, cancel, separate_audio) = {
+            let _command = self.commands.lock().await;
             let mut runtime = self.runtime.lock();
-            runtime.play_generation += 1;
+            if expected.is_some_and(|id| id != runtime.play_generation) {
+                return Ok(runtime.app.snapshot());
+            }
+            runtime.supersede();
             runtime.switching = true;
             runtime.stopped = false;
             crate::queue::take_for_playback(&mut runtime.app.queue, &video);
@@ -318,22 +394,51 @@ impl Core {
             runtime.app.sponsor_segments.clear();
             runtime.skipped_segments.clear();
             runtime.tracking = Tracking::for_video(&video_id);
-            runtime.play_generation
+            (runtime.play_generation, runtime.cancel.clone(), self.player.separate_audio())
         };
-        let current = || self.runtime.lock().play_generation == generation;
         self.broadcast_state();
+        // Keep resolving after a client disconnects, including Next and replay.
+        // Register the intent above before dispatching any background work.
+        let core = self.clone();
+        tokio::spawn(async move { core.resolve_video(video_id, generation, cancel, separate_audio).await }).await?
+    }
 
+    async fn resolve_video(
+        self: &Arc<Self>,
+        video_id: String,
+        generation: u64,
+        cancel: CancellationToken,
+        separate_audio: bool,
+    ) -> Result<Value> {
+        let current = || self.runtime.lock().play_generation == generation;
+
+        // Optional metadata never holds up the first frame.
+        let weak = Arc::downgrade(self);
+        let sponsor = self.sponsorblock.clone();
+        let id = video_id.clone();
+        let cancelled = cancel.clone();
+        tokio::spawn(async move {
+            let segments = tokio::select! {
+                _ = cancelled.cancelled() => return,
+                result = sponsor.fetch(&id) => match result { Ok(items) if !items.is_empty() => items, _ => return },
+            };
+            let Some(core) = weak.upgrade() else { return };
+            {
+                let mut rt = core.runtime.lock();
+                if rt.play_generation != generation || rt.app.now_playing.as_ref().is_none_or(|v| v["id"] != id) {
+                    return;
+                }
+                rt.app.sponsor_segments = segments;
+            }
+            core.broadcast_state();
+            core.poll_now.notify_one();
+        });
         let started: Result<bool> = async {
-            let (stream_url, segments) =
-                tokio::join!(
-                self.ytdlp.resolve_streams(&video_id, self.player.separate_audio()),
-                self.sponsorblock.fetch(&video_id)
-            );
-            let (stream_url, audio_url) = stream_url?;
-            let segments = segments.unwrap_or_else(|error| {
-                tracing::warn!("Unable to fetch SponsorBlock segments: {error}");
-                Vec::new()
-            });
+            let (stream_url, audio_url) = tokio::select! {
+                _ = cancel.cancelled() => return Ok(false),
+                result = self.ytdlp.resolve_streams(&video_id, separate_audio) => result?,
+            };
+            let _command = self.commands.lock().await;
             // Another video was started, or Stop was pressed, while this one was looked up.
             if !current() {
                 return Ok(false);
@@ -353,7 +458,6 @@ impl Core {
                     return Ok(false);
                 }
                 // Only now is the player on this video, so only now do its segments apply.
-                runtime.app.sponsor_segments = segments;
                 runtime.skipped_segments.clear();
                 runtime.app.playback.buffering = false;
                 runtime.switching = false;
@@ -365,6 +469,7 @@ impl Core {
 
         match started {
             Ok(true) => {
+                self.prepare_next();
                 self.poll_now.notify_one();
                 self.broadcast_state();
                 Ok(self.snapshot())
@@ -372,8 +477,11 @@ impl Core {
             // Overtaken: whatever replaced this video reports its own state.
             Ok(false) => Ok(self.snapshot()),
             Err(error) => {
-                if current() {
+                {
                     let mut runtime = self.runtime.lock();
+                    if runtime.play_generation != generation {
+                        return Ok(runtime.app.snapshot());
+                    }
                     runtime.switching = false;
                     let playback = &mut runtime.app.playback;
                     playback.buffering = false;
@@ -389,11 +497,11 @@ impl Core {
 
     /// Stops playback for good: nothing is left "now playing" and the queue stays put.
     pub async fn stop(&self) -> Result<()> {
-        let stopped = self.player.stop().await;
+        let _command = self.commands.lock().await;
         {
             let mut runtime = self.runtime.lock();
             // Also cancels a lookup that is still on its way to the player.
-            runtime.play_generation += 1;
+            runtime.supersede();
             runtime.switching = false;
             runtime.had_active_player = false;
             runtime.stopped = true;
@@ -408,6 +516,7 @@ impl Core {
             playback.duration = 0.0;
             playback.error = Some(None);
         }
+        let stopped = self.player.stop().await;
         self.broadcast_state();
         self.persist().await?;
         stopped
@@ -415,7 +524,7 @@ impl Core {
 
     /// Next and Previous. For a YouTube video Next starts the first queued video and
     /// Previous starts the video over; library items are left to the player.
-    pub async fn skip(&self, direction: crate::player::SkipDirection) -> Result<()> {
+    pub async fn skip(self: &Arc<Self>, direction: crate::player::SkipDirection) -> Result<()> {
         let (youtube, next) = {
             let runtime = self.runtime.lock();
             let youtube = runtime.app.now_playing.as_ref().is_some_and(|now_playing| now_playing["source"] == "youtube");
@@ -432,7 +541,7 @@ impl Core {
     }
 
     /// Play/pause. A YouTube video that has ended starts over instead of doing nothing.
-    async fn play_pause(&self) -> Result<()> {
+    async fn play_pause(self: &Arc<Self>) -> Result<()> {
         let replay = {
             let runtime = self.runtime.lock();
             let ended = !runtime.had_active_player && !runtime.switching;
@@ -445,25 +554,28 @@ impl Core {
     }
 
     /// One observation of the player. Errors land in `playback.error`.
-    pub async fn poll(&self) {
+    pub async fn poll(self: &Arc<Self>) {
+        let _observe = self.observing.lock().await;
         if let Err(error) = self.poll_inner().await {
             self.runtime.lock().app.playback.error = Some(Some(error.to_string()));
         }
         self.broadcast_playback();
     }
 
-    async fn poll_inner(&self) -> Result<()> {
-        let status = self.player.playback_state().await?;
-        {
-            let mut runtime = self.runtime.lock();
+    async fn poll_inner(self: &Arc<Self>) -> Result<()> {
+        let generation = {
+            let runtime = self.runtime.lock();
             if runtime.switching {
-                // The player is between two videos; what it shows belongs to neither.
-                if let Some(volume) = status.volume {
-                    runtime.app.playback.volume = volume;
-                }
                 return Ok(());
             }
+            runtime.play_generation
+        };
+        let observed = self.player.playback_state().await;
+        let command = self.commands.lock().await;
+        if self.runtime.lock().play_generation != generation {
+            return Ok(());
         }
+        let status = observed?;
         let Some(active) = status.active else {
             let next = {
                 let mut runtime = self.runtime.lock();
@@ -475,8 +587,7 @@ impl Core {
                 }
                 runtime.stopped = false;
                 let wants_next = runtime.had_active_player && !runtime.app.queue.is_empty();
-                if wants_next && self.advancing_queue.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err()
-                {
+                if wants_next && self.advancing_queue.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                     // Another observation is already starting the next video.
                     return Ok(());
                 }
@@ -486,7 +597,13 @@ impl Core {
                 // The player went idle after playing something: advance.
                 // On failure `had_active_player` stays set, so the next
                 // poll tries the following queue item.
-                let result = self.play_video(next).await;
+                drop(command);
+                let result = self.start_video(next, Some(generation)).await;
+                let _command = self.commands.lock().await;
+                if self.runtime.lock().play_generation != generation + 1 {
+                    self.advancing_queue.store(false, Ordering::SeqCst);
+                    return Ok(());
+                }
                 if result.is_ok() {
                     // Cleared before releasing the guard so an overlapping
                     // poll cannot advance a second time.
@@ -494,16 +611,14 @@ impl Core {
                 }
                 self.advancing_queue.store(false, Ordering::SeqCst);
                 result?;
+                return Ok(());
             }
             let state_changed = {
                 let mut runtime = self.runtime.lock();
                 runtime.had_active_player = false;
                 self.sync_tracking(&mut runtime, false);
-                let library_item_ended = runtime
-                    .app
-                    .now_playing
-                    .as_ref()
-                    .is_some_and(|now_playing| now_playing["source"] == self.player.name());
+                let library_item_ended =
+                    runtime.app.now_playing.as_ref().is_some_and(|now_playing| now_playing["source"] == self.player.name());
                 if library_item_ended {
                     runtime.app.now_playing = None;
                     runtime.app.sponsor_segments.clear();
@@ -536,31 +651,27 @@ impl Core {
             }
             let runtime = &mut *runtime;
             let skip_to = next_skip(&runtime.app.sponsor_segments, &mut runtime.skipped_segments, active.position);
-            // A segment that starts before the next observation is skipped right on time
-            // instead of up to a second late.
-            let upcoming = match skip_to {
-                None if !active.paused => crate::sponsorblock::upcoming_skip(
+            // Schedule another observation at the boundary. All seeks still
+            // pass through the same command lock and generation check.
+            if let Some(timer) = runtime.skip_timer.take() {
+                timer.abort()
+            }
+            let rate = self.builtin_speed().unwrap_or(1.);
+            if skip_to.is_none()
+                && !active.paused
+                && let Some(start) = crate::sponsorblock::upcoming_skip(
                     &runtime.app.sponsor_segments,
-                    &mut runtime.skipped_segments,
+                    &runtime.skipped_segments,
                     active.position,
-                    self.settings.poll_interval.as_secs_f64() + 0.2,
-                ),
-                _ => None,
-            };
-            if let Some((start, end)) = upcoming {
-                let player = self.player.clone();
-                let wait = std::time::Duration::from_secs_f64((start - active.position).max(0.0));
-                tokio::spawn(async move {
+                    (self.settings.poll_interval.as_secs_f64() + 0.2) * rate,
+                )
+            {
+                let notify = self.poll_now.clone();
+                let wait = std::time::Duration::from_secs_f64(((start - active.position) / rate).max(0.05));
+                runtime.skip_timer = Some(tokio::spawn(async move {
                     tokio::time::sleep(wait).await;
-                    // Skip only if playback really arrived at the segment: the viewer may have
-                    // paused, moved elsewhere or started another video in the meantime.
-                    let arrived = player.playback_state().await.ok().and_then(|state| state.active).is_some_and(|now| {
-                        !now.paused && now.library_item.is_none() && now.position >= start - 1.0 && now.position < end
-                    });
-                    if arrived && let Err(error) = player.seek(end).await {
-                        tracing::warn!("Unable to skip a sponsor segment: {error}");
-                    }
-                });
+                    notify.notify_one();
+                }));
             }
             (media_changed, skip_to)
         };
@@ -573,7 +684,7 @@ impl Core {
             let mut runtime = self.runtime.lock();
             let playback = &mut runtime.app.playback;
             playback.paused = active.paused;
-            playback.buffering = false;
+            playback.buffering = self.switch.as_ref().is_some_and(|s| s.choice() == PlayerChoice::Builtin && s.local().buffering());
             playback.current_time = current_time;
             if active.duration != 0.0 {
                 playback.duration = active.duration;
@@ -591,7 +702,7 @@ impl Core {
     }
 
     /// `/api/playback/control`
-    pub async fn control(&self, body: &Value) -> Result<()> {
+    pub async fn control(self: &Arc<Self>, body: &Value) -> Result<()> {
         let seconds = || body.get("seconds").map(js_number).unwrap_or(f64::NAN);
         let or_zero = |value: f64| if value.is_finite() { value } else { 0.0 };
         match body["action"].as_str().unwrap_or("") {
@@ -608,7 +719,11 @@ impl Core {
             }
             _ => bail!("Unknown playback command."),
         }
-        self.poll().await;
+        if self.observing.try_lock().is_err() {
+            self.poll_now.notify_one();
+        } else {
+            self.poll().await;
+        }
         Ok(())
     }
 }

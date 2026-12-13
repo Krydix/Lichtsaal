@@ -4,7 +4,7 @@ import vue from "eslint-plugin-vue";
 import globals from "globals";
 
 export default [
-    { ignores: ["dist/**", "node_modules/**", ".local-data/**"] },
+    { ignores: ["dist/**", "node_modules/**", ".local-data/**", "target/**"] },
     {
         files: ["**/*.{js,mjs,vue}"],
         languageOptions: {

@@ -238,31 +238,15 @@
                             <h2>Up next</h2>
                             <span v-if="state.queue.length">{{ state.queue.length }}</span>
                         </div>
-                        <div v-if="state.queue.length" class="queue-list">
-                            <article v-for="(item, index) in state.queue" :key="item.queueId" class="queue-item">
-                                <button class="queue-main" @click="play(item)">
-                                    <span>{{ index + 1 }}</span
-                                    ><img :src="item.thumbnail" alt="" /><span
-                                        ><strong>{{ item.title }}</strong
-                                        ><small>{{ item.channelName }}</small></span
-                                    >
-                                </button>
-                                <div class="queue-actions">
-                                    <button :disabled="index === 0" aria-label="Move up" @click="move(item, 'up')">
-                                        <UiIcon name="chevron-up" /></button
-                                    ><button
-                                        :disabled="index === state.queue.length - 1"
-                                        aria-label="Move down"
-                                        @click="move(item, 'down')"
-                                    >
-                                        <UiIcon name="chevron-down" /></button
-                                    ><button aria-label="Remove" @click="remove(item)"><UiIcon name="close" /></button>
-                                </div>
-                            </article>
-                        </div>
-                        <p v-else class="queue-empty">
-                            Nothing queued. Choose “Add to queue” from any video’s menu and it plays when this one ends.
-                        </p>
+                        <QueueList
+                            v-if="state.queue.length"
+                            :items="state.queue"
+                            @play="play"
+                            @move="move"
+                            @remove="remove"
+                            @drop-item="moveTo"
+                        />
+                        <p v-else class="queue-empty">Tap + next to any video to play it after this one.</p>
                     </div>
 
                     <aside v-if="activeSource === 'youtube'" class="recommendations-panel">
@@ -436,22 +420,13 @@
                         <button class="button primary" @click="setMode('requests')">Browse requests</button>
                     </template>
                 </div>
-                <div v-else class="poster-grid">
-                    <button
-                        v-for="item in filteredLibrary"
-                        :key="item.id"
-                        class="poster-card"
-                        @click="openKodiItem(item)"
-                    >
-                        <span class="poster-art"
-                            ><img v-if="item.poster" :src="item.poster" alt="" loading="lazy" /><span v-else
-                                ><UiIcon name="film" /></span
-                            ><i v-if="item.watched"><UiIcon name="check" /></i
-                            ><b v-if="item.progress" :style="{ width: item.progress * 100 + '%' }" /></span
-                        ><strong>{{ item.title }}</strong
-                        ><small>{{ item.year || (item.episode ? `${item.episode} episodes` : "") }}</small>
-                    </button>
-                </div>
+                <LibraryGrid
+                    v-else
+                    :items="filteredLibrary"
+                    :show-shelves="!libraryQuery && libraryFilter === 'all'"
+                    @open="openKodiItem"
+                    @play="playKodiItem"
+                />
             </section>
 
             <section v-else-if="view === 'kodi-detail'" class="detail-page">
@@ -559,7 +534,7 @@
                 @open-settings="navigate('settings')"
             />
 
-            <section v-else-if="view === 'remote'" class="remote">
+            <section v-else-if="view === 'remote'" class="remote" :class="{ native: !kodiRemote }">
                 <img
                     v-if="state.nowPlaying && (state.nowPlaying.poster || state.nowPlaying.thumbnail)"
                     class="remote-backdrop"
@@ -614,29 +589,23 @@
                     </template>
                 </div>
 
-                <div class="remote-pad" :class="{ simple: !kodiRemote }">
-                    <template v-if="kodiRemote">
-                        <button class="pad-corner tl" @click="tap('info')">
-                            <UiIcon name="info" /><small>Info</small>
-                        </button>
-                        <button class="pad-corner tr" @click="tap('context')">
-                            <UiIcon name="menu" /><small>Menu</small>
-                        </button>
-                        <button class="pad-corner bl" @click="tap('back')">
-                            <UiIcon name="back" /><small>Back</small>
-                        </button>
-                        <button class="pad-corner br" @click="tap('home')">
-                            <UiIcon name="home" /><small>Home</small>
-                        </button>
-                    </template>
+                <div v-if="kodiRemote" class="remote-pad">
+                    <button class="pad-corner tl" @click="tap('info')">
+                        <UiIcon name="info" /><small>Info</small>
+                    </button>
+                    <button class="pad-corner tr" @click="tap('context')">
+                        <UiIcon name="menu" /><small>Menu</small>
+                    </button>
+                    <button class="pad-corner bl" @click="tap('back')">
+                        <UiIcon name="back" /><small>Back</small>
+                    </button>
+                    <button class="pad-corner br" @click="tap('home')">
+                        <UiIcon name="home" /><small>Home</small>
+                    </button>
                     <div
                         class="dpad"
                         role="group"
-                        :aria-label="
-                            kodiRemote
-                                ? 'Navigation pad. Press, hold or swipe.'
-                                : 'Playback pad. Up and down change the volume, left and right skip ten seconds.'
-                        "
+                        aria-label="Navigation pad. Press, hold or swipe."
                         @pointerdown="padDown"
                         @pointermove="padMove"
                         @pointerup="padUp"
@@ -656,28 +625,29 @@
                         >
                             <UiIcon :name="direction.icon" :label="direction.text" />
                         </button>
-                        <button
-                            class="dpad-ok"
-                            :aria-label="kodiRemote ? 'Select' : state.playback.paused ? 'Play' : 'Pause'"
-                            @click="kodiRemote ? tap('select') : control({ action: 'playpause' })"
-                        >
-                            <template v-if="kodiRemote">OK</template>
-                            <UiIcon v-else :name="state.playback.paused ? 'play' : 'pause'" class="solid" />
-                        </button>
+                        <button class="dpad-ok" aria-label="Select" @click="tap('select')">OK</button>
                     </div>
                 </div>
 
+                <p v-if="state.playback.error" class="error-text">{{ state.playback.error }}</p>
                 <div class="transport">
-                    <button class="icon-button" aria-label="Previous" @click="remote('previous')">
+                    <button
+                        class="icon-button"
+                        :disabled="!kodiRemote && (!state.nowPlaying || state.nowPlaying.mediaType === 'movie')"
+                        aria-label="Previous"
+                        @click="remote('previous')"
+                    >
                         <UiIcon name="previous" /></button
                     ><button
                         class="icon-button"
+                        :disabled="!kodiRemote && !state.nowPlaying"
                         aria-label="Back ten seconds"
                         @click="control({ action: 'seekBy', seconds: -10 })"
                     >
                         <UiIcon name="replay" label="10" /></button
                     ><button
                         class="play-button"
+                        :disabled="!kodiRemote && !state.nowPlaying"
                         :class="{ busy: state.playback.buffering }"
                         :aria-label="state.playback.paused ? 'Play' : 'Pause'"
                         @click="control({ action: 'playpause' })"
@@ -685,23 +655,40 @@
                         <UiIcon :name="state.playback.paused ? 'play' : 'pause'" class="solid" /></button
                     ><button
                         class="icon-button"
+                        :disabled="!kodiRemote && !state.nowPlaying"
                         aria-label="Forward ten seconds"
                         @click="control({ action: 'seekBy', seconds: 10 })"
                     >
                         <UiIcon name="skip" label="10" /></button
-                    ><button class="icon-button" aria-label="Next" @click="remote('next')">
+                    ><button
+                        class="icon-button"
+                        :disabled="
+                            !kodiRemote &&
+                            (!state.nowPlaying ||
+                                state.nowPlaying.mediaType === 'movie' ||
+                                (activeSource === 'youtube' && !state.queue.length))
+                        "
+                        aria-label="Next"
+                        @click="remote('next')"
+                    >
                         <UiIcon name="next" />
                     </button>
                 </div>
 
+                <PlayerOptions
+                    v-if="!kodiRemote && state.nowPlaying"
+                    :media-key="String(state.nowPlaying.id)"
+                    :loading="!!state.playback.buffering"
+                />
                 <div class="remote-extras" :class="{ pair: !kodiRemote }">
                     <template v-if="kodiRemote">
                         <button @click="openTextSheet"><UiIcon name="keyboard" />Keyboard</button
                         ><button @click="tap('osd')"><UiIcon name="osd" />Controls</button>
                     </template>
-                    <button v-else :disabled="!state.nowPlaying" @click="openNowPlaying">
-                        <UiIcon name="queue" />{{ activeSource === "youtube" ? "Queue" : "Now playing" }}
+                    <button v-else-if="activeSource === 'youtube'" @click="openNowPlaying">
+                        <UiIcon name="queue" />Queue
                     </button>
+                    <button v-else @click="setMode('kodi')"><UiIcon name="library" />Library</button>
                     <button :disabled="!state.nowPlaying" @click="remote('stop')"><UiIcon name="stop" />Stop</button>
                 </div>
 
@@ -723,285 +710,22 @@
             </section>
 
             <section v-else-if="view === 'settings'" class="page narrow-page">
-                <VPNSettings />
-                <div class="settings-card">
-                    <div class="settings-title">
-                        <div>
-                            <h2>Player</h2>
-                            <p>Where videos play. The built-in player needs no setup.</p>
-                        </div>
-                        <span class="badge" :class="status?.kodiConnected ? 'good' : 'warn'">{{
-                            status?.kodiConnected ? "Ready" : "Not ready"
-                        }}</span>
-                    </div>
-                    <div class="segmented" role="tablist" aria-label="Player">
-                        <button
-                            type="button"
-                            role="tab"
-                            :aria-selected="playerInfo.player === 'builtin'"
-                            :class="{ active: playerInfo.player === 'builtin' }"
-                            :disabled="!playerInfo.builtinAvailable"
-                            @click="choosePlayer('builtin')"
-                        >
-                            Built-in player
-                        </button>
-                        <button
-                            type="button"
-                            role="tab"
-                            :aria-selected="playerInfo.player === 'kodi'"
-                            :class="{ active: playerInfo.player === 'kodi' }"
-                            @click="choosePlayer('kodi')"
-                        >
-                            Kodi
-                        </button>
-                    </div>
-                    <p v-if="playerInfo.player === 'builtin'" class="muted player-hint">
-                        {{
-                            playerInfo.screenAttached
-                                ? "Videos play in the KodiYT window on this computer."
-                                : "Open the KodiYT app on this computer to play videos. The library and downloads work without it."
-                        }}
-                    </p>
-                    <p v-if="playerError" class="error-text">{{ playerError }}</p>
-                    <template v-if="playerInfo.player === 'kodi'">
-                        <div class="discovery-row">
-                            <div>
-                                <strong>Find Kodi automatically</strong
-                                ><span
-                                    >Uses Kodi Zeroconf announcements, then checks known LAN devices on standard
-                                    ports.</span
-                                >
-                            </div>
-                            <button class="button secondary" :disabled="discovering" @click="discoverKodi">
-                                {{ discovering ? "Searching…" : "Find devices" }}
-                            </button>
-                        </div>
-                        <div v-if="discoveredDevices.length" class="device-list">
-                            <button
-                                v-for="device in discoveredDevices"
-                                :key="device.address"
-                                @click="selectKodi(device)"
-                            >
-                                <span class="device-icon"><UiIcon name="tv" /></span
-                                ><span
-                                    ><strong>{{ device.name || device.host }}</strong
-                                    ><small
-                                        >{{ device.address }} · {{ device.source
-                                        }}<template v-if="device.requiresAuth"> · password required</template></small
-                                    ></span
-                                ><span>Use</span>
-                            </button>
-                        </div>
-                        <p v-else-if="discoveryComplete" class="muted">
-                            No Kodi device answered. Make sure HTTP control and Zeroconf announcements are enabled in
-                            Kodi, then try again.
-                        </p>
-                        <label class="field"
-                            ><span>Address</span
-                            ><input v-model="kodiForm.address" placeholder="http://192.168.1.50:8080/jsonrpc"
-                        /></label>
-                        <div class="field-row">
-                            <label class="field"
-                                ><span>Username</span
-                                ><input v-model="kodiForm.username" autocomplete="username" /></label
-                            ><label class="field"
-                                ><span>Password</span
-                                ><input
-                                    v-model="kodiForm.password"
-                                    type="password"
-                                    autocomplete="current-password"
-                                    :placeholder="
-                                        status?.kodi?.passwordConfigured ? 'Saved — leave blank to keep' : ''
-                                    "
-                            /></label>
-                        </div>
-                        <div class="button-row">
-                            <button class="button secondary" :disabled="saving" @click="testKodi">
-                                Test connection</button
-                            ><button class="button primary" :disabled="saving" @click="saveKodi">Save Kodi</button>
-                        </div>
-                        <p v-if="settingsMessage" :class="settingsError ? 'error-text' : 'success-text'">
-                            {{ settingsMessage }}
-                        </p>
-                        <details>
-                            <summary>Kodi not found?</summary>
-                            <p>
-                                On Kodi, open Settings → Services → Control, enable HTTP control, and enter the address
-                                shown by Kodi. This is the only Kodi-side setup required.
-                            </p>
-                        </details>
-                    </template>
-                </div>
-                <div class="settings-card">
-                    <div class="settings-title">
-                        <div>
-                            <h2>YouTube account</h2>
-                            <p>Loads videos as you and personalizes Home.</p>
-                        </div>
-                        <span class="badge" :class="status?.account?.connected ? 'good' : ''">{{
-                            status?.account?.connected ? "Connected" : "Optional"
-                        }}</span>
-                    </div>
-                    <template v-if="status?.account?.connected">
-                        <p class="muted">
-                            Connected as {{ status.account.label || "local YouTube session" }}. Your session remains on
-                            this computer.
-                        </p>
-                        <div class="button-row">
-                            <button class="button secondary" :disabled="accountBusy" @click="disconnectAccount">
-                                Disconnect YouTube
-                            </button>
-                        </div>
-                    </template>
-                    <template v-else>
-                        <template v-if="importBrowsers.length">
-                            <p class="muted">
-                                Use the YouTube sign-in of a browser on this computer. Videos then load as your account,
-                                which avoids YouTube's "not a bot" refusals, and Home becomes personal.
-                            </p>
-                            <div class="button-row">
-                                <button
-                                    v-for="browser in importBrowsers"
-                                    :key="browser.id"
-                                    class="button primary"
-                                    :disabled="accountBusy"
-                                    @click="importAccount(browser)"
-                                >
-                                    {{ accountBusy ? "Connecting…" : `Use my ${browser.name} sign-in` }}
-                                </button>
-                            </div>
-                            <p class="muted small">
-                                Only YouTube and Google cookies are read and they stay on this computer. Chrome asks for
-                                your Mac password once to unlock them; Firefox does not.
-                            </p>
-                        </template>
-                        <p class="muted">
-                            {{ importBrowsers.length ? "Or sign in" : "Sign in" }} in a separate Chrome window on this
-                            computer, then return here and finish connecting.
-                        </p>
-                        <div v-if="browserAuth.ready" class="browser-instructions">
-                            <strong>Chrome is open</strong
-                            ><span>Complete the YouTube sign-in in that window, then select Finish connecting.</span>
-                        </div>
-                        <p v-else-if="!browserAuth.supported && browserChecked" class="error-text">
-                            Chrome or Chromium was not found on the KodiYT-Remote computer. Install it or set
-                            <code>YOUTUBE_BROWSER_EXECUTABLE</code>.
-                        </p>
-                        <div class="button-row">
-                            <button
-                                v-if="browserAuth.ready"
-                                class="button secondary"
-                                :disabled="accountBusy"
-                                @click="stopAccountBrowser"
-                            >
-                                Close Chrome
-                            </button>
-                            <button
-                                v-if="!browserAuth.ready"
-                                class="button primary"
-                                :disabled="accountBusy || (!browserAuth.supported && browserChecked)"
-                                @click="startAccountBrowser"
-                            >
-                                {{ accountBusy ? "Opening…" : "Open YouTube sign-in" }}
-                            </button>
-                            <button
-                                v-else
-                                class="button primary"
-                                :disabled="accountBusy"
-                                @click="completeAccountBrowser"
-                            >
-                                {{ accountBusy ? "Connecting…" : "Finish connecting" }}
-                            </button>
-                        </div>
-                    </template>
-                    <p v-if="accountMessage" :class="accountError ? 'error-text' : 'success-text'">
-                        {{ accountMessage }}
-                    </p>
-                </div>
-                <IndexerSettings />
-                <div class="settings-card">
-                    <div class="settings-title">
-                        <div>
-                            <h2>TMDB catalog</h2>
-                            <p>
-                                Movie and TV search already works without setup. Adding a free TMDB token gives richer
-                                descriptions and artwork.
-                            </p>
-                        </div>
-                        <span class="badge" :class="tmdbSettings.configured ? 'good' : ''">{{
-                            tmdbSettings.configured ? (tmdbSettings.managed ? "Managed" : "Connected") : "Optional"
-                        }}</span>
-                    </div>
-                    <details class="setup-guide">
-                        <summary>How to get a free API Read Access Token</summary>
-                        <ol>
-                            <li>
-                                Open
-                                <a
-                                    href="https://www.themoviedb.org/settings/api"
-                                    target="_blank"
-                                    rel="noreferrer noopener"
-                                    >TMDB API settings ↗</a
-                                >
-                                and sign in or create an account.
-                            </li>
-                            <li>
-                                Request a developer API key. For the application URL any address works, for example
-                                <code>http://localhost</code>; describe it as a personal media library.
-                            </li>
-                            <li>Copy the long <strong>API Read Access Token</strong>, not the shorter v3 API key.</li>
-                        </ol>
-                    </details>
-                    <template v-if="tmdbSettings.managed">
-                        <p class="muted">
-                            TMDB is configured by <code>TMDB_API_TOKEN</code>. Change that variable and restart KodiYT
-                            to replace it.
-                        </p>
-                    </template>
-                    <template v-else>
-                        <label class="field"
-                            ><span>API Read Access Token</span
-                            ><input
-                                v-model.trim="tmdbToken"
-                                type="password"
-                                autocomplete="new-password"
-                                :placeholder="
-                                    tmdbSettings.configured ? 'Saved — paste a new token to replace' : 'eyJ…'
-                                "
-                        /></label>
-                    </template>
-                    <div class="button-row">
-                        <button
-                            v-if="tmdbSettings.configured"
-                            class="button secondary"
-                            :disabled="tmdbBusy"
-                            @click="testTmdb"
-                        >
-                            Test connection
-                        </button>
-                        <button
-                            v-if="tmdbSettings.configured && !tmdbSettings.managed"
-                            class="button secondary danger-button"
-                            :disabled="tmdbBusy"
-                            @click="removeTmdb"
-                        >
-                            Remove
-                        </button>
-                        <button
-                            v-if="!tmdbSettings.managed"
-                            class="button primary"
-                            :disabled="tmdbBusy || !tmdbToken"
-                            @click="saveTmdb"
-                        >
-                            {{ tmdbBusy ? "Checking…" : "Save and verify" }}
-                        </button>
-                    </div>
-                    <p v-if="tmdbMessage" :class="tmdbError ? 'error-text' : 'success-text'">{{ tmdbMessage }}</p>
-                    <p class="settings-footnote">
-                        The token stays on this computer, is never shown again, and is used only for TMDB requests. TMDB
-                        is free for non-commercial use with attribution.
-                    </p>
-                </div>
+                <PairDevice v-if="!identity.admin" admin />
+                <SettingsView
+                    v-else
+                    :status="status"
+                    :player-info="playerInfo"
+                    :player-label="playerLabel"
+                    :player-ready="playerReady"
+                    :offline="offline"
+                    :kodi-remote="kodiRemote"
+                    :player-error="playerError"
+                    :focus-vpn="settingsReturn === 'request-browser'"
+                    @choose-player="choosePlayer"
+                    @notify="showToast"
+                    @refresh="refreshStatus"
+                    @reload-home="loadHome"
+                />
             </section>
         </main>
 
@@ -1012,11 +736,20 @@
                     :src="state.nowPlaying.poster || state.nowPlaying.thumbnail"
                     alt=""
                 /><span
-                    ><strong>{{ state.nowPlaying.title }}</strong
+                    ><strong>{{ state.playback.buffering ? "Loading… " : "" }}{{ state.nowPlaying.title }}</strong
                     ><small>{{ state.nowPlaying.channelName || nowPlayingKicker }}</small></span
                 >
             </button>
             <button
+                v-if="state.playback.buffering"
+                class="mini-toggle"
+                aria-label="Cancel loading"
+                @click="remote('stop')"
+            >
+                <UiIcon name="stop" />
+            </button>
+            <button
+                v-else
                 class="mini-toggle"
                 :aria-label="state.playback.paused ? 'Play' : 'Pause'"
                 @click="control({ action: 'playpause' })"
@@ -1075,170 +808,42 @@
 </template>
 
 <script setup>
-import { computed, defineComponent, h, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import UiIcon from "./components/UiIcon.js";
+import MediaGrid from "./components/MediaGrid.js";
+import QueueList from "./components/QueueList.vue";
+import LibraryGrid from "./components/LibraryGrid.vue";
+import PlayerOptions from "./components/PlayerOptions.vue";
+import PairDevice from "./components/PairDevice.vue";
+import { identity } from "./stores/pairing.ts";
+import { usePlayback } from "./stores/playback.ts";
+import { useQueue } from "./stores/queue.ts";
+import { useConnection } from "./stores/connection.ts";
+import { useLibrary } from "./stores/library.ts";
+import { parseRoute, useHistory } from "./router.ts";
+import { formatTime, formatRuntime } from "./format.js";
 import { api } from "./api.js";
 import { createNowPlayingSession } from "./nowPlayingSession.js";
 import RequestBrowser from "./components/RequestBrowser.vue";
-import IndexerSettings from "./components/IndexerSettings.vue";
-import VPNSettings from "./components/VPNSettings.vue";
-
-const iconPaths = {
-    tv: "M4 7.5h16v11H4z M9 4l3 3.5L15 4",
-    play: "M9 6l8 6-8 6z",
-    discover: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M15.5 8.5l-2 5-5 2 2-5z",
-    pause: "M9 7v10 M15 7v10",
-    settings:
-        "M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M12 3v2 M12 19v2 M3 12h2 M19 12h2 M5.6 5.6 7 7 M17 17l1.4 1.4 M18.4 5.6 17 7 M7 17l-1.4 1.4",
-    "chevron-up": "M6 15l6-6 6 6",
-    "chevron-down": "M6 9l6 6 6-6",
-    "chevron-left": "M15 6l-6 6 6 6",
-    "chevron-right": "M9 6l6 6-6 6",
-    previous: "M7 6v12 M18 7l-8 5 8 5z",
-    next: "M17 6v12 M6 7l8 5-8 5z",
-    rewind: "M11 8l-6 4 6 4z M19 8l-6 4 6 4z",
-    forward: "M13 8l6 4-6 4z M5 8l6 4-6 4z",
-    home: "M4 11l8-7 8 7v9h-6v-6h-4v6H4z",
-    back: "M9 7l-5 5 5 5 M5 12h9a5 5 0 0 1 5 5",
-    info: "M12 11v6 M12 7.5v.1 M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
-    osd: "M4 5h16v14H4z M7 9h10 M7 13h6 M7 16h4",
-    keyboard: "M3 7h18v11H3z M6 10h.1 M9 10h.1 M12 10h.1 M15 10h.1 M18 10h.1 M7 14h10",
-    search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M16.5 16.5 20 20",
-    queue: "M4 7h11 M4 12h11 M4 17h7 M16 14l5 3-5 3z",
-    add: "M12 5v14 M5 12h14",
-    remote: "M8 3h8v18H8z M12 7.5v.1 M12 12v.1 M12 16v.1",
-    download: "M12 4v11 M7 11l5 5 5-5 M5 20h14",
-    film: "M4 5h16v14H4z M8 5v14 M16 5v14 M4 9.5h4 M4 14.5h4 M16 9.5h4 M16 14.5h4",
-    library: "M5 4v16 M9.5 4v16 M13.5 5.5l5 13.5",
-    volume: "M4 10v4h4l5 4V6L8 10z M16 9a4 4 0 0 1 0 6 M18 6a8 8 0 0 1 0 12",
-    mute: "M4 10v4h4l5 4V6L8 10z M16.5 9.5l5 5 M21.5 9.5l-5 5",
-    menu: "M4 7h16 M4 12h16 M4 17h16",
-    close: "M6 6l12 12 M18 6 6 18",
-    stop: "M7 7h10v10H7z",
-    more: "M12 5.5v.1 M12 12v.1 M12 18.5v.1",
-    minus: "M5 12h14",
-    check: "M5 12.5l4.5 4.5L19 7.5",
-    grid: "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z",
-    rows: "M4 5h16v6H4z M4 14h16v6H4z",
-    refresh: "M19 12a7 7 0 1 1-2.2-5.1 M19 4v4h-4",
-    replay: "M9 6h3a7 7 0 1 1-7 7 M12 3 9 6l3 3",
-    skip: "M15 6h-3a7 7 0 1 0 7 7 M12 3l3 3-3 3",
-};
-const UiIcon = defineComponent({
-    props: { name: { type: String, required: true }, label: { type: String, default: "" } },
-    setup(props) {
-        return () =>
-            h("svg", { class: "ui-icon", viewBox: "0 0 24 24", "aria-hidden": "true" }, [
-                h("path", { d: iconPaths[props.name] || iconPaths.info }),
-                props.label ? h("text", { x: 12, y: 15.4, "text-anchor": "middle" }, props.label) : null,
-            ]);
-    },
-});
-
-const MediaGrid = defineComponent({
-    props: { items: { type: Array, default: () => [] }, loading: Boolean, rich: Boolean },
-    emits: ["play", "queue", "download", "channel"],
-    setup(props, { emit }) {
-        const openMenu = ref(null);
-        const closeMenus = () => (openMenu.value = null);
-        onMounted(() => document.addEventListener("click", closeMenus));
-        onUnmounted(() => document.removeEventListener("click", closeMenus));
-        const action = (event, name, item) => {
-            event.stopPropagation();
-            openMenu.value = null;
-            emit(name, item);
-        };
-        return () =>
-            h(
-                "div",
-                { class: ["media-grid", { "rich-grid": props.rich }] },
-                props.loading && !props.items.length
-                    ? Array.from({ length: 8 }, (_, i) =>
-                          h("div", { class: "media-card skeleton", key: i }, [
-                              h("div", { class: "thumb" }),
-                              h("div", { class: "line" }),
-                              h("div", { class: "line short" }),
-                          ]),
-                      )
-                    : props.items.map(item =>
-                          h("article", { class: "media-card", key: item.id }, [
-                              h(
-                                  "button",
-                                  {
-                                      class: "thumbnail-button",
-                                      onClick: () => emit("play", item),
-                                      "aria-label": `Play ${item.title}`,
-                                  },
-                                  [
-                                      h("img", { src: item.thumbnail, alt: "", loading: "lazy" }),
-                                      h("span", { class: "play-overlay" }, h(UiIcon, { name: "play", class: "solid" })),
-                                      item.duration ? h("small", formatTime(item.duration)) : null,
-                                  ],
-                              ),
-                              h("div", { class: "media-copy" }, [
-                                  h("div", { class: "media-details" }, [
-                                      h("h3", item.title),
-                                      h(
-                                          "button",
-                                          {
-                                              class: "channel-link",
-                                              disabled: !item.channelId,
-                                              onClick: () => emit("channel", item),
-                                          },
-                                          item.channelName || "YouTube",
-                                      ),
-                                      props.rich ? h("p", { class: "video-meta" }, formatVideoMeta(item)) : null,
-                                  ]),
-                                  h("div", { class: "card-menu" }, [
-                                      h(
-                                          "button",
-                                          {
-                                              class: "menu-trigger",
-                                              "aria-label": `More actions for ${item.title}`,
-                                              "aria-expanded": openMenu.value === item.id,
-                                              onClick: event => {
-                                                  event.stopPropagation();
-                                                  openMenu.value = openMenu.value === item.id ? null : item.id;
-                                              },
-                                          },
-                                          h(UiIcon, { name: "more" }),
-                                      ),
-                                      openMenu.value === item.id
-                                          ? h(
-                                                "div",
-                                                { class: "action-menu", onClick: event => event.stopPropagation() },
-                                                [
-                                                    h("button", { onClick: event => action(event, "queue", item) }, [
-                                                        h(UiIcon, { name: "queue" }),
-                                                        "Add to queue",
-                                                    ]),
-                                                    h("button", { onClick: event => action(event, "download", item) }, [
-                                                        h(UiIcon, { name: "download" }),
-                                                        "Download to phone",
-                                                    ]),
-                                                ],
-                                            )
-                                          : null,
-                                  ]),
-                              ]),
-                          ]),
-                      ),
-            );
-    },
-});
-
+import SettingsView from "./components/SettingsView.vue";
 const view = ref("home");
 const previousView = ref("home");
 const query = ref(loadLastSearch());
 const searchInput = ref(null);
 const mode = ref(localStorage.getItem("kodiyt-remote:mode") || "youtube");
 const richView = ref(localStorage.getItem("kodiyt-remote:youtube-view") === "rich");
-const libraryType = ref("movies");
 const requestSection = ref("movies");
-const libraryItems = ref([]);
-const libraryQuery = ref("");
-const libraryFilter = ref("all");
-const libraryLoading = ref(false);
-const libraryError = ref("");
+const {
+    libraryType,
+    libraryItems,
+    libraryQuery,
+    libraryFilter,
+    libraryLoading,
+    libraryError,
+    filteredLibrary,
+    loadKodiLibrary,
+    invalidate,
+} = useLibrary();
 const selectedItem = ref(null);
 const detailLoading = ref(false);
 const expandedSeasons = ref(new Set());
@@ -1261,19 +866,11 @@ const channel = ref({ items: [] });
 const channelId = ref("");
 const channelLoading = ref(false);
 const detailId = ref("");
-const offline = ref(false);
 const status = ref(null);
-const state = ref({
-    queue: [],
-    nowPlaying: null,
-    sponsorSegments: [],
-    playback: { paused: true, currentTime: 0, duration: 0, volume: 50 },
-});
-const scrubberPosition = ref(0);
-const scrubbing = ref(false);
-const volumePosition = ref(50);
-const adjustingVolume = ref(false);
-const kodiForm = ref({ address: "", username: "", password: "" });
+const offline = useConnection(applyState, refreshStatus);
+const { state, progress, activeSource, scrubberPosition, scrubbing, volumePosition, adjustingVolume, merge } =
+    usePlayback();
+const { enqueue, remove, move, moveTo } = useQueue(applyState, showToast);
 const playerInfo = ref({ player: "builtin", builtinAvailable: true, screenAttached: false });
 const playerError = ref("");
 const kodiRemote = computed(() => playerInfo.value.player === "kodi");
@@ -1287,81 +884,54 @@ const playerLabel = computed(() => {
     if (playerReady.value) return "Player ready";
     return kodiRemote.value ? "Kodi offline" : "App not open";
 });
-// With Kodi the pad moves through its menus; the built-in player has no menus, so the
-// same pad changes the volume and skips instead.
-const padDirections = computed(() =>
-    kodiRemote.value
-        ? ["up", "right", "down", "left"].map(id => ({
-              id,
-              icon: `chevron-${id}`,
-              label: id[0].toUpperCase() + id.slice(1),
-              text: "",
-          }))
-        : [
-              { id: "up", icon: "add", label: "Volume up", text: "" },
-              { id: "right", icon: "skip", label: "Forward ten seconds", text: "10" },
-              { id: "down", icon: "minus", label: "Volume down", text: "" },
-              { id: "left", icon: "replay", label: "Back ten seconds", text: "10" },
-          ],
-);
-async function loadPlayer() {
-    try {
-        playerInfo.value = await api.playerInfo();
-    } catch {
-        // Older servers have no player choice; the defaults describe them well enough.
+const padDirections = ["up", "right", "down", "left"].map(id => ({
+    id,
+    icon: `chevron-${id}`,
+    label: id[0].toUpperCase() + id.slice(1),
+    text: "",
+}));
+function updatePlayer(result) {
+    if (result.player !== playerInfo.value.player) {
+        invalidate();
+        detailsGeneration++;
+        if (view.value === "kodi-library") void loadKodiLibrary();
+        else if (view.value === "kodi-detail") void openKodiItem({ id: detailId.value });
     }
+    playerInfo.value = result;
 }
 async function choosePlayer(player) {
     playerError.value = "";
     try {
+        intent++;
+        statusGeneration++;
         playerInfo.value = await api.setPlayer(player);
+        invalidate();
+        selectedItem.value = null;
+        settingsReturn.value = "remote";
+        await refreshStatus();
     } catch (error) {
         playerError.value = error.message;
     }
 }
-const settingsMessage = ref("");
-const settingsError = ref(false);
-const saving = ref(false);
-const tmdbSettings = ref({ configured: false, managed: false, source: "none" });
-const tmdbToken = ref("");
-const tmdbBusy = ref(false);
-const tmdbMessage = ref("");
-const tmdbError = ref(false);
 const toast = ref(null);
-const discovering = ref(false);
-const discoveryComplete = ref(false);
-const discoveredDevices = ref([]);
-const browserAuth = ref({ supported: true, ready: false });
-const browserChecked = ref(false);
-const importBrowsers = ref([]);
-const accountBusy = ref(false);
-const accountMessage = ref("");
-const accountError = ref(false);
 const watchContext = ref({ source: "", recommendations: [], comments: [], commentsDisabled: false });
 const contextLoading = ref(false);
 const contextError = ref("");
 const commentsLoadingMore = ref(false);
 let contextRequest = 0;
 let toastTimer;
-let socket;
-let reconnectTimer;
-let reconnectDelay = 1000;
-let statusTimer;
-let unmounted = false;
+let intent = 0,
+    navigation = 0,
+    searchGeneration = 0,
+    detailsGeneration = 0;
+let homeGeneration = 0,
+    statusGeneration = 0,
+    liveRevision = 0;
 let nowPlayingSession;
 let homeObserver;
 let pendingVolume = null;
 let volumeRequest = null;
 let volumeInteraction = 0;
-const progress = computed(() =>
-    state.value.playback.duration ? Math.min(100, (scrubberPosition.value / state.value.playback.duration) * 100) : 0,
-);
-const activeSource = computed(() =>
-    !state.value.nowPlaying
-        ? null
-        : state.value.nowPlaying.source ||
-          (/^[\w-]{11}$/.test(String(state.value.nowPlaying.id || "")) ? "youtube" : "kodi"),
-);
 const mainTab = computed(() => (view.value === "remote" ? "remote" : view.value === "settings" ? "" : mode.value));
 const sectionTabs = computed(() => {
     if (view.value === "remote" || view.value === "settings") return [];
@@ -1402,14 +972,6 @@ const segmentGradient = computed(() => {
     });
     return `linear-gradient(to right, ${stops.join(", ")})`;
 });
-const filteredLibrary = computed(() => {
-    const term = libraryQuery.value.trim().toLowerCase();
-    return libraryItems.value.filter(item => {
-        if (libraryFilter.value === "watched" && !item.watched) return false;
-        if (libraryFilter.value === "unwatched" && item.watched) return false;
-        return !term || [item.title, ...(item.genre || [])].join(" ").toLowerCase().includes(term);
-    });
-});
 const groupedSeasons = computed(() => {
     const groups = new Map();
     for (const episode of selectedItem.value?.episodes || []) {
@@ -1430,40 +992,6 @@ const groupedSeasons = computed(() => {
         });
 });
 
-function formatTime(value) {
-    const total = Math.max(0, Math.floor(Number(value) || 0));
-    const hours = Math.floor(total / 3600);
-    const minutes = Math.floor((total % 3600) / 60);
-    const seconds = total % 60;
-    return hours
-        ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
-        : `${minutes}:${String(seconds).padStart(2, "0")}`;
-}
-function formatRuntime(seconds) {
-    const minutes = Math.round((Number(seconds) || 0) / 60);
-    return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
-}
-function formatVideoMeta(item) {
-    const parts = [];
-    if (item.viewCount)
-        parts.push(
-            `${new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(item.viewCount)} views`,
-        );
-    if (item.publishedText) parts.push(formatPublished(item.publishedText));
-    return parts.join(" · ");
-}
-function formatPublished(value) {
-    const text = String(value);
-    if (!/^\d{8}$/.test(text)) return text;
-    const date = new Date(`${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}T00:00:00`);
-    const days = Math.max(0, Math.floor((Date.now() - date.getTime()) / 86400000));
-    if (days < 1) return "Today";
-    if (days < 30) return `${days} day${days === 1 ? "" : "s"} ago`;
-    const months = Math.floor(days / 30);
-    if (months < 12) return `${months} month${months === 1 ? "" : "s"} ago`;
-    const years = Math.floor(months / 12);
-    return `${years} year${years === 1 ? "" : "s"} ago`;
-}
 function toggleRichView() {
     richView.value = !richView.value;
     localStorage.setItem("kodiyt-remote:youtube-view", richView.value ? "rich" : "compact");
@@ -1497,42 +1025,48 @@ function showToast(message, error = false) {
     toastTimer = setTimeout(() => (toast.value = null), 3200);
 }
 function applyState(value) {
-    state.value = { ...state.value, ...value, playback: { ...state.value.playback, ...(value.playback ?? {}) } };
-    if (!scrubbing.value) scrubberPosition.value = state.value.playback.currentTime || 0;
-    if (!adjustingVolume.value) volumePosition.value = state.value.playback.volume ?? 50;
+    if (value.playerInfo) updatePlayer(value.playerInfo);
+    liveRevision++;
+    merge(value);
     nowPlayingSession?.sync();
 }
 async function refreshStatus() {
-    status.value = await api.status();
-    void loadPlayer();
-    applyState(status.value);
-    // A background refresh must not overwrite what is being typed in Settings.
-    if (view.value !== "settings" || !kodiForm.value.address)
-        kodiForm.value = {
-            address: status.value.kodi?.address ?? "",
-            username: status.value.kodi?.username ?? "",
-            password: "",
-        };
+    const generation = ++statusGeneration,
+        revision = liveRevision;
+    const snapshot = await api.status();
+    if (generation !== statusGeneration) return;
+    status.value = snapshot;
+    offline.value = false;
+    if (revision === liveRevision) applyState(snapshot);
+    if (!snapshot.playerInfo && generation === statusGeneration) {
+        const info = await api.playerInfo();
+        if (generation === statusGeneration) updatePlayer(info);
+    }
 }
 async function loadHome() {
+    const generation = ++homeGeneration;
     loading.value = true;
     homeLoaded.value = true;
     homeError.value = "";
     try {
-        home.value = await api.home();
+        const page = await api.home();
+        if (generation === homeGeneration) home.value = page;
     } catch (error) {
+        if (generation !== homeGeneration) return;
         homeError.value = error.message;
         if (home.value.items.length) showToast(error.message, true);
     } finally {
-        loading.value = false;
+        if (generation === homeGeneration) loading.value = false;
     }
 }
 async function loadMoreHome() {
     if (view.value !== "home" || loading.value || loadingMore.value || !home.value.nextPageToken) return;
+    const generation = homeGeneration;
     let pageLoaded = false;
     loadingMore.value = true;
     try {
         const page = await api.home(home.value.nextPageToken);
+        if (generation !== homeGeneration) return;
         const knownIds = new Set(home.value.items.map(item => item.id));
         home.value = {
             ...home.value,
@@ -1551,6 +1085,12 @@ async function loadMoreHome() {
     }
 }
 async function loadWatchContext(force = false) {
+    if (activeSource.value !== "youtube") {
+        contextRequest++;
+        contextLoading.value = false;
+        watchContext.value = { recommendations: [], comments: [] };
+        return;
+    }
     const videoId = state.value.nowPlaying?.id;
     if (!videoId || (!force && watchContext.value.videoId === videoId)) return;
     const requestId = ++contextRequest;
@@ -1560,7 +1100,12 @@ async function loadWatchContext(force = false) {
     try {
         const result = await api.watchContext(videoId);
         if (requestId === contextRequest)
-            watchContext.value = { videoId, ...result, comments: (result.comments ?? []).map(prepareComment) };
+            watchContext.value = {
+                videoId,
+                ...result,
+                recommendations: result.recommendations ?? [],
+                comments: (result.comments ?? []).map(prepareComment),
+            };
     } catch (error) {
         if (requestId === contextRequest) contextError.value = error.message;
     } finally {
@@ -1617,45 +1162,31 @@ async function runSearch() {
     const searchQuery = query.value.trim();
     if (!searchQuery) return;
     saveLastSearch(searchQuery);
+    const generation = ++searchGeneration;
     searching.value = true;
     try {
-        searchResults.value = (await api.search(searchQuery)).items ?? [];
+        const results = await api.search(searchQuery);
+        if (generation !== searchGeneration) return;
+        searchResults.value = results.items ?? [];
         searchedQuery.value = searchQuery;
     } catch (error) {
-        showToast(error.message, true);
+        if (generation === searchGeneration) showToast(error.message, true);
     } finally {
-        searching.value = false;
+        if (generation === searchGeneration) searching.value = false;
     }
 }
 async function play(item) {
+    const request = ++intent,
+        page = navigation;
     try {
+        showToast(`Loading “${item.title}”…`);
+        const result = await api.play(item);
+        if (request !== intent || result.nowPlaying?.id !== item.id) return;
+        applyState(result);
+        if (page === navigation) navigate("queue");
         showToast(`Playing “${item.title}”`);
-        applyState(await api.play(item));
-        navigate("queue");
     } catch (error) {
-        showToast(error.message, true);
-    }
-}
-async function enqueue(item) {
-    try {
-        applyState(await api.enqueue(item));
-        showToast("Added to queue");
-    } catch (error) {
-        showToast(error.message, true);
-    }
-}
-async function remove(item) {
-    try {
-        applyState(await api.removeQueueItem(item.queueId));
-    } catch (error) {
-        showToast(error.message, true);
-    }
-}
-async function move(item, direction) {
-    try {
-        applyState(await api.moveQueueItem(item.queueId, direction));
-    } catch (error) {
-        showToast(error.message, true);
+        if (request === intent) showToast(error.message, true);
     }
 }
 async function control(payload) {
@@ -1723,7 +1254,6 @@ async function openChannel(item) {
     view.value = "channel";
     channelLoading.value = true;
     channel.value = { title: item.channelName || "", items: [] };
-    window.scrollTo({ top: 0 });
     try {
         const result = await api.channel(id);
         // A slow answer for a channel that was left must not replace the current one.
@@ -1740,16 +1270,14 @@ function navigate(next) {
     if (["home", "search", "queue"].includes(next)) lastYoutubeView.value = next;
     view.value = next;
     if (focusSearch) nextTick(() => searchInput.value?.focus());
-    if (next === "settings") void Promise.all([refreshBrowserAuth(), refreshTmdbSettings()]);
     if (next === "home" && !homeLoaded.value) void loadHome();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    if (focusSearch) window.scrollTo({ top: 0 });
 }
 // --- addresses -------------------------------------------------------------
 // Every page has its own address, so the browser's Back button and the phone's
 // back gesture move through the app, and a reload stays on the same page.
 const REQUEST_SECTIONS = ["movies", "tvshows", "activity"];
-let applyingRoute = false;
-let pagesVisited = 0;
+
 const routeHash = computed(() => {
     switch (view.value) {
         case "search":
@@ -1771,17 +1299,7 @@ const routeHash = computed(() => {
     }
 });
 function applyRoute(hash) {
-    const [area, section, id] = hash
-        .replace(/^#\/?/, "")
-        .split("/")
-        .map(part => {
-            try {
-                return decodeURIComponent(part);
-            } catch {
-                return part;
-            }
-        });
-    applyingRoute = true;
+    const { area, section, id } = parseRoute(hash);
     if (area === "library") {
         rememberMode("kodi");
         libraryType.value = section === "tvshows" ? "tvshows" : "movies";
@@ -1798,17 +1316,20 @@ function applyRoute(hash) {
             if (view.value !== "channel" || channelId.value !== id) void openChannel({ channelId: id });
         } else navigate(["search", "queue"].includes(section) ? section : "home");
     }
-    // The watcher below runs before this, so it sees the flag and adds no history entry.
-    nextTick(() => (applyingRoute = false));
 }
-function onHistoryChange() {
-    if (location.hash !== routeHash.value) applyRoute(location.hash);
-}
-/** Leaves a page the way the browser's Back button would, when there is a page to go back to. */
+const back = useHistory(routeHash, applyRoute, goToModeHome);
 function goBack(fallback) {
-    if (pagesVisited > 0) history.back();
-    else navigate(fallback);
+    back(() => (fallback === "kodi-library" ? void openLibrary() : navigate(fallback)));
 }
+watch(
+    routeHash,
+    () => {
+        navigation++;
+        detailsGeneration++;
+        stopRepeat();
+    },
+    { flush: "sync" },
+);
 function rememberMode(next) {
     mode.value = next;
     localStorage.setItem("kodiyt-remote:mode", next);
@@ -1844,18 +1365,6 @@ async function openLibrary(type = libraryType.value) {
     navigate("kodi-library");
     await loadKodiLibrary();
 }
-async function loadKodiLibrary(force = false) {
-    if (!force && libraryItems.value.length && libraryItems.value[0]?.type === libraryType.value) return;
-    libraryLoading.value = true;
-    libraryError.value = "";
-    try {
-        libraryItems.value = (await api.kodiLibrary(libraryType.value)).items;
-    } catch (error) {
-        libraryError.value = error.message;
-    } finally {
-        libraryLoading.value = false;
-    }
-}
 function inferredCurrentSeason(seasons) {
     const regular = seasons.filter(season => season.number > 0);
     const candidates = regular.filter(
@@ -1876,13 +1385,13 @@ async function openKodiItem(item) {
     const id = String(item.id);
     detailId.value = id;
     view.value = "kodi-detail";
+    const generation = ++detailsGeneration;
     detailLoading.value = true;
     selectedItem.value = null;
     expandedSeasons.value = new Set();
-    window.scrollTo({ top: 0 });
     try {
         const details = await api.kodiDetails(libraryType.value, id);
-        if (detailId.value !== id || view.value !== "kodi-detail") return;
+        if (generation !== detailsGeneration || detailId.value !== id || view.value !== "kodi-detail") return;
         selectedItem.value = details;
         await nextTick();
         const seasons = groupedSeasons.value;
@@ -1890,18 +1399,23 @@ async function openKodiItem(item) {
         const current = seasons.length === 1 ? seasons[0].number : inferredCurrentSeason(seasons);
         expandedSeasons.value = current === null ? new Set() : new Set([current]);
     } catch (error) {
-        if (detailId.value !== id) return;
+        if (generation !== detailsGeneration || detailId.value !== id) return;
         showToast(error.message, true);
         navigate("kodi-library");
     } finally {
-        if (detailId.value === id) detailLoading.value = false;
+        if (generation === detailsGeneration) detailLoading.value = false;
     }
 }
 async function playKodiItem(item, resume = false) {
+    const request = ++intent,
+        page = navigation;
     try {
         await api.kodiPlay(item.type, item.id, resume);
+        if (request !== intent) return;
+        invalidate();
+        if (view.value === "kodi-library" && navigation !== page) void loadKodiLibrary();
         showToast(resume ? "Resuming" : "Playing");
-        navigate("remote");
+        if (navigation === page) navigate("remote");
     } catch (error) {
         showToast(error.message, true);
     }
@@ -1912,11 +1426,14 @@ async function toggleWatched(item) {
         item.watched = !item.watched;
         const cached = libraryItems.value.find(entry => entry.id === item.id && entry.type === item.type);
         if (cached) cached.watched = item.watched;
+        if (item.watched) item.progress = 0;
+        void loadKodiLibrary(true);
     } catch (error) {
         showToast(error.message, true);
     }
 }
 async function remote(action, value) {
+    if (["stop", "next", "previous"].includes(action)) intent++;
     try {
         await api.kodiInput(action, value);
     } catch (error) {
@@ -2026,7 +1543,13 @@ function onRemoteKey(event) {
     const onButton = tag === "BUTTON";
     if (remoteKeys[event.key]) {
         event.preventDefault();
-        void tap(remoteKeys[event.key]);
+        if (kodiRemote.value) void tap(remoteKeys[event.key]);
+        else if (event.key === "ArrowLeft" || event.key === "ArrowRight")
+            void control({ action: "seekBy", seconds: event.key === "ArrowLeft" ? -10 : 10 });
+        else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+            volumePosition.value += event.key === "ArrowUp" ? 5 : -5;
+            void finishVolume();
+        } else goBack("home");
     } else if (event.key === "Enter" && !onButton) {
         event.preventDefault();
         void (kodiRemote.value ? tap("select") : control({ action: "playpause" }));
@@ -2035,232 +1558,6 @@ function onRemoteKey(event) {
         void control({ action: "playpause" });
     } else if (event.key === "m") toggleMute();
 }
-async function testKodi() {
-    saving.value = true;
-    settingsMessage.value = "";
-    try {
-        await api.testKodi(kodiForm.value);
-        settingsError.value = false;
-        settingsMessage.value = "Kodi responded successfully.";
-    } catch (error) {
-        settingsError.value = true;
-        settingsMessage.value = error.message;
-    } finally {
-        saving.value = false;
-    }
-}
-async function saveKodi() {
-    saving.value = true;
-    settingsMessage.value = "";
-    try {
-        await api.saveKodi(kodiForm.value);
-        settingsError.value = false;
-        settingsMessage.value = "Kodi settings saved locally.";
-        await refreshStatus();
-    } catch (error) {
-        settingsError.value = true;
-        settingsMessage.value = error.message;
-    } finally {
-        saving.value = false;
-    }
-}
-async function refreshTmdbSettings() {
-    try {
-        tmdbSettings.value = await api.tmdbSettings();
-    } catch (error) {
-        tmdbError.value = true;
-        tmdbMessage.value = error.message;
-    }
-}
-async function saveTmdb() {
-    if (!tmdbToken.value) return;
-    tmdbBusy.value = true;
-    tmdbMessage.value = "";
-    try {
-        tmdbSettings.value = await api.saveTmdbSettings(tmdbToken.value);
-        tmdbToken.value = "";
-        tmdbError.value = false;
-        tmdbMessage.value = "TMDB connected. Descriptions and artwork now come from TMDB.";
-    } catch (error) {
-        tmdbError.value = true;
-        tmdbMessage.value = error.message;
-    } finally {
-        tmdbBusy.value = false;
-    }
-}
-async function testTmdb() {
-    tmdbBusy.value = true;
-    tmdbMessage.value = "";
-    try {
-        tmdbSettings.value = await api.testTmdbSettings();
-        tmdbError.value = false;
-        tmdbMessage.value = "TMDB responded successfully.";
-    } catch (error) {
-        tmdbError.value = true;
-        tmdbMessage.value = error.message;
-    } finally {
-        tmdbBusy.value = false;
-    }
-}
-async function removeTmdb() {
-    if (!window.confirm("Remove the saved TMDB token? Search keeps working with the built-in catalog.")) return;
-    tmdbBusy.value = true;
-    tmdbMessage.value = "";
-    try {
-        tmdbSettings.value = await api.removeTmdbSettings();
-        tmdbToken.value = "";
-        tmdbError.value = false;
-        tmdbMessage.value = "TMDB token removed.";
-    } catch (error) {
-        tmdbError.value = true;
-        tmdbMessage.value = error.message;
-    } finally {
-        tmdbBusy.value = false;
-    }
-}
-async function discoverKodi() {
-    discovering.value = true;
-    discoveryComplete.value = false;
-    settingsMessage.value = "";
-    try {
-        discoveredDevices.value = (await api.discoverKodi()).devices;
-        discoveryComplete.value = true;
-        if (discoveredDevices.value.length === 1) selectKodi(discoveredDevices.value[0]);
-    } catch (error) {
-        settingsError.value = true;
-        settingsMessage.value = error.message;
-    } finally {
-        discovering.value = false;
-    }
-}
-function selectKodi(device) {
-    kodiForm.value.address = device.address;
-    settingsError.value = false;
-    settingsMessage.value = `${device.name || device.host} selected. Test the connection, then save it.`;
-}
-async function importAccount(browser) {
-    accountBusy.value = true;
-    accountError.value = false;
-    accountMessage.value = `Reading your YouTube sign-in from ${browser.name}…`;
-    try {
-        await api.importAccount(browser.id);
-        accountMessage.value = "YouTube connected. Videos now load as your account.";
-        await Promise.all([refreshStatus(), loadHome(), refreshBrowserAuth()]);
-    } catch (error) {
-        accountError.value = true;
-        accountMessage.value = error.message;
-    } finally {
-        accountBusy.value = false;
-    }
-}
-async function refreshBrowserAuth() {
-    api.accountImportOptions()
-        .then(options => (importBrowsers.value = options.browsers ?? []))
-        .catch(() => {});
-    try {
-        browserAuth.value = await api.browserAuth();
-        browserChecked.value = true;
-    } catch (error) {
-        browserChecked.value = true;
-        browserAuth.value = { supported: false, ready: false };
-        accountError.value = true;
-        accountMessage.value = error.message;
-    }
-}
-async function startAccountBrowser() {
-    accountBusy.value = true;
-    accountMessage.value = "";
-    try {
-        await api.startBrowserAuth();
-        accountError.value = false;
-        accountMessage.value = "Chrome is opening on the KodiYT-Remote computer.";
-        await new Promise(resolve => setTimeout(resolve, 900));
-        await refreshBrowserAuth();
-    } catch (error) {
-        accountError.value = true;
-        accountMessage.value = error.message;
-    } finally {
-        accountBusy.value = false;
-    }
-}
-async function completeAccountBrowser() {
-    accountBusy.value = true;
-    accountMessage.value = "";
-    try {
-        await api.completeBrowserAuth();
-        accountError.value = false;
-        accountMessage.value = "YouTube connected. Your personalized Home feed is ready.";
-        await Promise.all([refreshStatus(), loadHome(), refreshBrowserAuth(), refreshTmdbSettings()]);
-    } catch (error) {
-        accountError.value = true;
-        accountMessage.value = error.message;
-    } finally {
-        accountBusy.value = false;
-    }
-}
-async function stopAccountBrowser() {
-    accountBusy.value = true;
-    try {
-        await api.stopBrowserAuth();
-        await refreshBrowserAuth();
-    } catch (error) {
-        accountError.value = true;
-        accountMessage.value = error.message;
-    } finally {
-        accountBusy.value = false;
-    }
-}
-async function disconnectAccount() {
-    accountBusy.value = true;
-    accountMessage.value = "";
-    try {
-        await api.disconnectYouTube();
-        accountError.value = false;
-        accountMessage.value = "YouTube disconnected and the imported session was removed.";
-        await Promise.all([refreshStatus(), loadHome(), refreshBrowserAuth()]);
-    } catch (error) {
-        accountError.value = true;
-        accountMessage.value = error.message;
-    } finally {
-        accountBusy.value = false;
-    }
-}
-function connectEvents() {
-    clearTimeout(reconnectTimer);
-    if (unmounted) return;
-    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    const current = new WebSocket(`${protocol}//${location.host}/api/events`);
-    socket = current;
-    current.onopen = () => {
-        reconnectDelay = 1000;
-        // Whatever changed while the connection was down arrives with a fresh status.
-        if (offline.value || !status.value) void refreshStatus().catch(() => {});
-        offline.value = false;
-    };
-    current.onmessage = event => {
-        let message;
-        try {
-            message = JSON.parse(event.data);
-        } catch {
-            return;
-        }
-        if (message.type === "playback") applyState({ playback: message.payload });
-        else if (message.payload) applyState(message.payload);
-    };
-    current.onclose = () => {
-        if (unmounted || socket !== current) return;
-        offline.value = true;
-        reconnectTimer = setTimeout(connectEvents, reconnectDelay);
-        reconnectDelay = Math.min(reconnectDelay * 1.6, 10000);
-    };
-}
-// Phones suspend the connection while the page is in the background.
-function onVisibilityChange() {
-    if (document.hidden) return;
-    if (!socket || socket.readyState > WebSocket.OPEN) connectEvents();
-    else void refreshStatus().catch(() => {});
-}
-
 function observeHomeSentinel(element) {
     homeObserver?.disconnect();
     homeObserver = null;
@@ -2275,57 +1572,34 @@ function observeHomeSentinel(element) {
 }
 watch(homeSentinel, observeHomeSentinel);
 watch(
-    () => state.value.nowPlaying?.id,
+    () => [activeSource.value, state.value.nowPlaying?.id],
     () => void loadWatchContext(),
 );
-watch(routeHash, hash => {
-    if (applyingRoute || location.hash === hash) return;
-    history.pushState(null, "", hash);
-    pagesVisited += 1;
-});
 watch(
     () => [state.value.nowPlaying?.title, state.value.playback.paused],
     ([title, paused]) => (document.title = title ? `${paused ? "❚❚" : "▶"} ${title} · KodiYT` : "KodiYT-Remote"),
 );
 onMounted(async () => {
     window.addEventListener("keydown", onRemoteKey);
-    window.addEventListener("popstate", onHistoryChange);
-    document.addEventListener("visibilitychange", onVisibilityChange);
     nowPlayingSession = createNowPlayingSession({
         getMedia: () => ({ ...state.value.nowPlaying, ...state.value.playback }),
         control,
     });
-    // Open the page in the address; without one, the section used last.
-    if (location.hash.length > 2) applyRoute(location.hash);
-    else {
-        applyingRoute = true;
-        if (mode.value === "kodi") void openLibrary(libraryType.value);
-        else if (mode.value === "requests") openRequests(requestSection.value);
-        else navigate("home");
-        await nextTick();
-        applyingRoute = false;
-        history.replaceState(null, "", routeHash.value);
-    }
-    connectEvents();
-    statusTimer = setInterval(() => {
-        if (!document.hidden && !offline.value) void refreshStatus().catch(() => {});
-    }, 20000);
     try {
-        await Promise.all([refreshStatus(), refreshBrowserAuth()]);
+        await refreshStatus();
     } catch {
         // The banner says the app is unreachable; the connection keeps retrying.
         offline.value = true;
     }
 });
 onUnmounted(() => {
-    unmounted = true;
+    intent++;
+    statusGeneration++;
+    detailsGeneration++;
+    homeGeneration++;
+    contextRequest++;
     window.removeEventListener("keydown", onRemoteKey);
-    window.removeEventListener("popstate", onHistoryChange);
-    document.removeEventListener("visibilitychange", onVisibilityChange);
     stopRepeat();
-    clearTimeout(reconnectTimer);
-    clearInterval(statusTimer);
-    socket?.close();
     homeObserver?.disconnect();
     nowPlayingSession?.destroy();
     clearTimeout(toastTimer);

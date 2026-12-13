@@ -67,12 +67,14 @@ pub enum PlayerEvent {
     Failed(String),
 }
 
+type EventListener = Box<dyn Fn(PlayerEvent) + Send + Sync>;
+
 struct Inner {
     handle: Handle,
     render: Mutex<Option<RenderCtx>>,
     frame_ready: Arc<AtomicBool>,
     on_frame: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
-    listeners: Mutex<Vec<Box<dyn Fn(PlayerEvent) + Send + Sync>>>,
+    listeners: Mutex<Vec<EventListener>>,
     closed: AtomicBool,
 }
 
@@ -240,10 +242,30 @@ impl Player {
         self.set(property, &id.map(|id| id.to_string()).unwrap_or_else(|| "no".into()))
     }
 
+    pub fn set_speed(&self, speed: f64) -> Result<()> {
+        if !(0.25..=3.0).contains(&speed) {
+            bail!("Choose a speed between 0.25 and 3.");
+        }
+        self.set("speed", &speed.to_string())
+    }
+
+    pub fn speed(&self) -> f64 {
+        self.number("speed").unwrap_or(1.0)
+    }
+
     pub fn state(&self) -> PlayerState {
+        self.read_state(true)
+    }
+
+    /// Track metadata is read on demand by the options panel, never per frame.
+    pub fn playback(&self) -> PlayerState {
+        self.read_state(false)
+    }
+
+    fn read_state(&self, include_tracks: bool) -> PlayerState {
         let active = self.flag("idle-active").map(|idle| !idle).unwrap_or(false);
         let mut tracks = Vec::new();
-        if active {
+        if active && include_tracks {
             for index in 0..self.integer("track-list/count").unwrap_or(0).min(64) {
                 let field = |name: &str| self.text(&format!("track-list/{index}/{name}")).unwrap_or_default();
                 let kind = field("type");
@@ -316,9 +338,20 @@ impl Player {
     /// which must hold `width * height * 4` bytes. Returns false when there
     /// was no new frame since the last call.
     pub fn render_frame(&self, buffer: &mut [u8], width: usize, height: usize) -> Result<bool> {
+        self.render_strided(buffer, width, height, width.saturating_mul(4))
+    }
+
+    pub fn render_strided(&self, buffer: &mut [u8], width: usize, height: usize, mut stride: usize) -> Result<bool> {
         let render = self.inner.render.lock();
         let Some(context) = render.as_ref() else { bail!("video output is not enabled") };
-        if width == 0 || height == 0 || buffer.len() < width * height * 4 {
+        if width == 0
+            || height == 0
+            || width > 16384
+            || height > 16384
+            || stride < width * 4
+            || !stride.is_multiple_of(4)
+            || stride > buffer.len() / height
+        {
             bail!("frame buffer is too small");
         }
         self.inner.frame_ready.store(false, Ordering::Release);
@@ -327,7 +360,6 @@ impl Player {
         }
         let format = cstr("bgr0")?;
         let mut size = [width as c_int, height as c_int];
-        let mut stride: usize = width * 4;
         let mut params = [
             ffi::mpv_render_param { kind: ffi::RENDER_PARAM_SW_SIZE, data: size.as_mut_ptr() as *mut c_void },
             ffi::mpv_render_param { kind: ffi::RENDER_PARAM_SW_FORMAT, data: format.as_ptr() as *mut c_void },
@@ -336,7 +368,7 @@ impl Player {
             ffi::mpv_render_param { kind: ffi::RENDER_PARAM_INVALID, data: ptr::null_mut() },
         ];
         check(unsafe { ffi::mpv_render_context_render(context.0, params.as_mut_ptr()) }, "render frame")?;
-        for pixel in buffer[..width * height * 4].as_chunks_mut::<4>().0 {
+        for pixel in buffer[..stride * height].as_chunks_mut::<4>().0 {
             pixel[3] = 0xFF;
         }
         Ok(true)

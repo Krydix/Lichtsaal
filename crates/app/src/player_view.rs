@@ -1,5 +1,6 @@
 //! Video surface plus transport controls for the built-in player.
 
+use crate::frames::{self, Picture, Update};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,11 +26,12 @@ pub struct PlayerView {
     error: Option<String>,
     /// Where the remote and library are reachable from a browser or phone.
     address: Option<String>,
+    codes: Option<(String, String)>,
+    show_admin: bool,
     /// QR code of `address`, for opening the remote on a phone.
     code: Option<Arc<RenderImage>>,
-    frame: Option<Arc<RenderImage>>,
-    frame_size: (usize, usize),
-    ticks: u32,
+    latest: Update,
+    painted: Option<Arc<RenderImage>>,
     /// Last mouse movement or key press; the play bar hides once this is old enough.
     activity: Instant,
     /// Where the pointer last was, to tell real movement from re-sent positions.
@@ -75,27 +77,48 @@ fn clock(seconds: f64) -> String {
 }
 
 impl PlayerView {
-    pub fn new(player: Option<Player>, error: Option<String>, address: Option<String>, cx: &mut Context<Self>) -> Self {
-        let code = address.as_deref().and_then(qr_image);
-        // Playback is started remotely and the window may be in the background, where the
-        // system delivers no animation frames, so a timer keeps the picture moving.
-        cx.spawn(async move |view, cx| {
-            loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
-                if view.update(cx, |view: &mut Self, cx| if view.needs_redraw() { cx.notify() }).is_err() {
-                    return;
-                }
+    pub fn new(
+        player: Option<Player>,
+        error: Option<String>,
+        address: Option<String>,
+        codes: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let code = address.as_ref().zip(codes.as_ref()).and_then(|(url, (remote, _))| qr_image(&format!("{url}/#pair={remote}")));
+        let mut error = error;
+        if let Some(output) = player.clone() {
+            match frames::start(output) {
+                Ok(mut updates) => cx
+                    .spawn(async move |view, cx| {
+                        while updates.changed().await.is_ok() {
+                            let update = updates.borrow_and_update().clone();
+                            if view
+                                .update(cx, |v: &mut Self, cx| {
+                                    if let Some(problem) = &update.error {
+                                        v.notice = Some((problem.clone(), Instant::now()));
+                                    }
+                                    v.latest = update;
+                                    cx.notify();
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                    .detach(),
+                Err(problem) => error = Some(problem.to_string()),
             }
-        })
-        .detach();
+        }
         Self {
             player,
             error,
             address,
+            codes,
+            show_admin: false,
             code,
-            frame: None,
-            frame_size: (0, 0),
-            ticks: 0,
+            latest: Update::default(),
+            painted: None,
             activity: Instant::now(),
             pointer: None,
             bar_visible: true,
@@ -104,50 +127,6 @@ impl PlayerView {
             notice: None,
             focus: cx.focus_handle(),
         }
-    }
-
-    /// True when the picture or the idle/playing state changed since the last draw.
-    fn needs_redraw(&mut self) -> bool {
-        let Some(player) = &self.player else { return false };
-        if player.has_new_frame() {
-            return true;
-        }
-        self.ticks = self.ticks.wrapping_add(1);
-        // A few times a second is enough for the clock and for noticing start and stop.
-        self.ticks.is_multiple_of(15)
-    }
-
-    /// Pulls the newest decoded frame, at the video's own resolution.
-    fn refresh_frame(&mut self, state: &PlayerState, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(player) = &self.player else { return };
-        let (width, height) = (state.width.clamp(0, 7680) as usize, state.height.clamp(0, 4320) as usize);
-        if !state.active || width == 0 || height == 0 {
-            if let Some(old) = self.frame.take() {
-                cx.drop_image(old, Some(window));
-            }
-            // Nothing will draw this frame; left pending it would redraw the idle window forever.
-            player.discard_frame();
-            return;
-        }
-        if self.frame.is_some() && self.frame_size == (width, height) && !player.has_new_frame() {
-            return;
-        }
-        let mut pixels = vec![0u8; width * height * 4];
-        match player.render_frame(&mut pixels, width, height) {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(problem) => {
-                self.notice = Some((problem.to_string(), Instant::now()));
-                return;
-            }
-        }
-        // GPUI images are BGRA, which is what the player produces.
-        let Some(buffer) = RgbaImage::from_raw(width as u32, height as u32, pixels) else { return };
-        let next = Arc::new(RenderImage::new(smallvec![Frame::new(buffer)]));
-        if let Some(old) = self.frame.replace(next) {
-            cx.drop_image(old, Some(window));
-        }
-        self.frame_size = (width, height);
     }
 
     /// Brings the play bar back and restarts its hide countdown.
@@ -223,12 +202,17 @@ impl PlayerView {
         self.wake(cx);
         let key = event.keystroke.key.as_str();
         match key {
+            "p" if !self.latest.state.active => {
+                self.show_admin = !self.show_admin;
+                cx.notify();
+                return;
+            }
             "f" => return window.toggle_fullscreen(),
             "escape" if window.is_fullscreen() => return window.toggle_fullscreen(),
             _ => {}
         }
         let Some(player) = &self.player else { return };
-        let state = player.state();
+        let state = player.playback();
         if !state.active {
             return;
         }
@@ -254,7 +238,7 @@ impl PlayerView {
         cx.stop_propagation();
         self.wake(cx);
         let Some(player) = &self.player else { return };
-        let state = player.state();
+        let state = player.playback();
         let x: f32 = event.position.x.into();
         let width: f32 = window.viewport_size().width.into();
         let track_start = BAR_PADDING + BUTTON_WIDTH + BAR_PADDING;
@@ -275,8 +259,20 @@ impl PlayerView {
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.player.as_ref().map(Player::state).unwrap_or_default();
-        self.refresh_frame(&state, window, cx);
+        let state = self.latest.state.clone();
+        // Retire only images that actually reached GPUI. Several worker
+        // notifications may have been coalesced before this render.
+        if let Some(old) = self.painted.take()
+            && !matches!(&self.latest.picture,Some(Picture::Image(new)) if Arc::ptr_eq(&old,new))
+        {
+            cx.drop_image(old, Some(window));
+        }
+        if let Some(Picture::Image(frame)) = &self.latest.picture {
+            self.painted = Some(frame.clone());
+        }
+        if state.active {
+            self.show_admin = false;
+        }
         let progress = if state.duration > 0.0 { (state.position / state.duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
 
         if self.commanded(&state) {
@@ -299,8 +295,10 @@ impl Render for PlayerView {
             .bg(rgb(0x000000))
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::stage_click));
-        let stage = match (&self.frame, &self.error) {
-            (Some(frame), _) => stage.child(img(frame.clone()).size_full().object_fit(ObjectFit::Contain)),
+        let stage = match (&self.latest.picture, &self.error) {
+            #[cfg(target_os = "macos")]
+            (Some(Picture::Metal(frame)), _) => stage.child(gpui::surface(frame.0.clone()).size_full()),
+            (Some(Picture::Image(frame)), _) => stage.child(img(frame.clone()).size_full().object_fit(ObjectFit::Contain)),
             (None, Some(error)) => stage.child(div().text_color(rgb(0xff8a80)).child(error.clone())),
             // Sound without a picture: say what is playing rather than waiting for a frame.
             (None, None) if state.active && state.duration > 0.0 => stage.child(
@@ -322,7 +320,16 @@ impl Render for PlayerView {
                     .gap_2()
                     .child(div().text_3xl().text_color(rgb(0xe6e8ec)).child("KodiYT"))
                     .child(div().text_color(rgb(0x8a8f98)).child("Scan to browse and control from your phone"))
-                    .children(self.code.clone().map(|code| div().mt_4().rounded_xl().overflow_hidden().child(img(code).size(px(220.0)))))
+                    .children(
+                        self.code.clone().map(|code| div().mt_4().rounded_xl().overflow_hidden().child(img(code).size(px(220.0)))),
+                    )
+                    .children(self.codes.as_ref().map(|(remote, admin)| {
+                        div().text_color(rgb(0xd0d5dd)).child(if self.show_admin {
+                            format!("Admin code {admin} · P to hide")
+                        } else {
+                            format!("Pair with {remote} · P for admin code")
+                        })
+                    }))
                     .children(self.address.clone().map(|address| div().mt_3().text_sm().text_color(rgb(0x6b727c)).child(address))),
             ),
         };

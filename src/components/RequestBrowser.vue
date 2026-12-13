@@ -619,7 +619,9 @@ async function refreshVpn() {
     }
 }
 refreshVpn();
-const vpnTimer = window.setInterval(refreshVpn, 5000);
+const vpnTimer = window.setInterval(() => {
+    if (!document.hidden) void refreshVpn();
+}, 15000);
 const selected = ref(null);
 const detailLoading = ref(false);
 const detailError = ref("");
@@ -629,8 +631,41 @@ const seasonData = ref({});
 const seasonErrors = ref({});
 const seasonLoading = ref(null);
 let detailOpener = null;
-let activityTimer = null;
-let activityRefreshInFlight = false;
+let activityTimer = null,
+    activityDeadline = 0;
+let activityController;
+let activityEvents;
+let disposed = false;
+let dirty = false;
+let detailGeneration = 0;
+function stopActivity() {
+    clearTimeout(activityTimer);
+    activityTimer = null;
+    activityEvents?.close();
+    activityEvents = null;
+    activityController?.abort();
+    activityController = null;
+    dirty = false;
+}
+function startActivity() {
+    if (disposed || document.hidden || props.section !== "activity") return;
+    stopActivity();
+    if ("EventSource" in window) {
+        activityEvents = new EventSource("/api/media/v1/events?live=1");
+        activityEvents.onmessage = () => scheduleActivityRefresh(500);
+        activityEvents.onopen = () => scheduleActivityRefresh(500);
+        activityEvents.onerror = () => scheduleActivityRefresh(5000);
+    }
+    void loadActivity();
+}
+function visibility() {
+    if (document.hidden) stopActivity();
+    else {
+        startActivity();
+        void refreshVpn();
+    }
+}
+document.addEventListener("visibilitychange", visibility);
 
 const title = computed(() => {
     if (props.section === "tvshows") return "TV Shows";
@@ -677,36 +712,33 @@ const detailMetadata = computed(() => {
     return parts.join(" · ") || "Details unavailable";
 });
 
-async function loadDiscover() {
-    if (loading.value || props.section === "activity") return;
+let pendingCatalog;
+async function catalog(term = "") {
+    if (disposed || props.section === "activity") return;
+    pendingCatalog?.abort();
+    const { signal } = (pendingCatalog = new AbortController());
     loading.value = true;
     error.value = "";
     message.value = "";
     try {
-        const payload = await api.discoverMedia(mediaType.value, 24);
-        results.value = payload.items ?? [];
+        const payload = await (term
+            ? api.mediaCatalog(term, mediaType.value, signal)
+            : api.discoverMedia(mediaType.value, 24, signal));
+        if (!signal.aborted) results.value = payload.items ?? [];
     } catch (caught) {
-        error.value = `Couldn’t load ${title.value.toLowerCase()}. ${caught.message}`;
-        results.value = [];
+        if (!signal.aborted) {
+            error.value = `Couldn’t load ${title.value.toLowerCase()}. ${caught.message}`;
+            results.value = [];
+        }
     } finally {
-        loading.value = false;
+        if (!signal.aborted) loading.value = false;
     }
 }
-
-async function search() {
-    if (!query.value || loading.value) return;
-    loading.value = true;
-    error.value = "";
-    message.value = "";
-    try {
-        const payload = await api.mediaCatalog(query.value, mediaType.value);
-        results.value = payload.items ?? [];
-    } catch (caught) {
-        error.value = `Search failed. ${caught.message}`;
-        results.value = [];
-    } finally {
-        loading.value = false;
-    }
+function loadDiscover() {
+    return catalog();
+}
+function search() {
+    if (query.value) return catalog(query.value);
 }
 
 async function clearSearch() {
@@ -780,22 +812,30 @@ async function openDetails(item, event) {
 
 async function loadDetails() {
     if (!selected.value) return;
+    const generation = ++detailGeneration;
     const identity = `${selected.value.media.type}:${selected.value.media.id}`;
     detailLoading.value = true;
     detailError.value = "";
     try {
         const payload = await api.mediaDetails(selected.value.media.type, selected.value.media.id);
         const details = payload.item ?? payload;
-        if (`${selected.value?.media?.type}:${selected.value?.media?.id}` !== identity) return;
+        if (
+            generation !== detailGeneration ||
+            `${selected.value?.media?.type}:${selected.value?.media?.id}` !== identity
+        )
+            return;
         selected.value = { ...selected.value, ...details, media: details.media ?? selected.value.media };
     } catch (caught) {
-        detailError.value = `Couldn’t load full details. ${caught.message}`;
+        if (generation === detailGeneration) detailError.value = `Couldn’t load full details. ${caught.message}`;
     } finally {
-        detailLoading.value = false;
+        if (generation === detailGeneration) detailLoading.value = false;
     }
 }
 
 function closeDetails() {
+    detailGeneration++;
+    detailLoading.value = false;
+    seasonLoading.value = null;
     selected.value = null;
     detailError.value = "";
     openSeason.value = null;
@@ -837,15 +877,18 @@ async function toggleSeason(season) {
 
 async function loadSeason(number, force = false) {
     if (!selected.value || (!force && seasonData.value[number])) return;
+    const generation = detailGeneration;
     seasonLoading.value = number;
     seasonErrors.value = { ...seasonErrors.value, [number]: "" };
     try {
         const payload = await api.mediaSeason(selected.value.media.id, number);
+        if (generation !== detailGeneration) return;
         seasonData.value = { ...seasonData.value, [number]: payload.season ?? payload };
     } catch (caught) {
+        if (generation !== detailGeneration) return;
         seasonErrors.value = { ...seasonErrors.value, [number]: `Couldn’t load this season. ${caught.message}` };
     } finally {
-        seasonLoading.value = null;
+        if (generation === detailGeneration && seasonLoading.value === number) seasonLoading.value = null;
     }
 }
 
@@ -884,26 +927,26 @@ function openActivity() {
 }
 
 async function loadActivity(silent = false) {
-    if (activityRefreshInFlight) return;
-    activityRefreshInFlight = true;
+    if (disposed || props.section !== "activity" || document.hidden) return;
+    if (activityController) {
+        dirty = true;
+        return;
+    }
+    const controller = (activityController = new AbortController());
+    const { signal } = controller;
     if (!silent) {
         loading.value = true;
         error.value = "";
         message.value = "";
     }
     try {
-        const [payload, jobPayload, downloadPayload, importPayload, kodiScanPayload] = await Promise.all([
-            api.mediaRequests(),
-            api.mediaJobs(),
-            api.mediaDownloads(),
-            api.mediaImports(),
-            api.kodiScans(),
-        ]);
-        requests.value = payload.items ?? [];
-        jobs.value = jobPayload.items ?? [];
-        downloads.value = downloadPayload.items ?? [];
-        imports.value = importPayload.items ?? [];
-        kodiScans.value = kodiScanPayload.items ?? [];
+        const snapshot = await api.activity(signal);
+        if (signal.aborted) return;
+        requests.value = snapshot.requests ?? [];
+        jobs.value = snapshot.jobs ?? [];
+        downloads.value = snapshot.downloads ?? [];
+        imports.value = snapshot.imports ?? [];
+        kodiScans.value = snapshot.scans ?? [];
         const searchable = requests.value.filter(
             item =>
                 !releaseSearches.value[item.id] &&
@@ -912,28 +955,43 @@ async function loadActivity(silent = false) {
                     ["searching", "release_selected", "awaiting_vpn"].includes(item.status)),
         );
         const searches = await Promise.allSettled(searchable.map(item => api.latestMediaReleases(item.id)));
+        if (signal.aborted) return;
         const restored = { ...releaseSearches.value };
         searches.forEach((result, index) => {
             if (result.status === "fulfilled") restored[searchable[index].id] = result.value;
         });
         releaseSearches.value = restored;
     } catch (caught) {
-        if (!silent) {
+        if (!silent && !signal.aborted) {
             error.value = `Couldn’t load request activity. ${caught.message}`;
             requests.value = [];
         }
     } finally {
-        if (!silent) loading.value = false;
-        activityRefreshInFlight = false;
-        scheduleActivityRefresh();
+        if (activityController === controller) {
+            activityController = null;
+            if (!silent) loading.value = false;
+            if (dirty) {
+                dirty = false;
+                scheduleActivityRefresh(350);
+            } else if (requests.value.some(isActive) || !activityEvents)
+                scheduleActivityRefresh(activityEvents?.readyState === 1 ? 15000 : 5000);
+        }
     }
 }
 
-function scheduleActivityRefresh() {
-    globalThis.clearTimeout(activityTimer);
-    activityTimer = null;
-    if (props.section !== "activity" || !requests.value.some(isActive)) return;
-    activityTimer = globalThis.setTimeout(() => void loadActivity(true), 2000);
+function scheduleActivityRefresh(delay) {
+    if (disposed || document.hidden || props.section !== "activity") return;
+    if (activityController) {
+        dirty = true;
+        return;
+    }
+    if (activityTimer && Date.now() + delay >= activityDeadline) return;
+    activityDeadline = Date.now() + delay;
+    clearTimeout(activityTimer);
+    activityTimer = setTimeout(() => {
+        activityTimer = null;
+        void loadActivity(true);
+    }, delay);
 }
 
 async function selectRelease(item, candidate) {
@@ -945,39 +1003,11 @@ async function selectRelease(item, candidate) {
         requests.value = requests.value.map(request => (request.id === item.id ? selection.request : request));
         jobs.value = [selection.job, ...jobs.value.filter(job => job.id !== selection.job.id)];
         message.value = `${item.title} is starting to download.`;
-        globalThis.setTimeout(() => void refreshActivityItem(item.id), 1200);
+        scheduleActivityRefresh(500);
     } catch (caught) {
         releaseErrors.value = { ...releaseErrors.value, [item.id]: `Couldn’t select this release. ${caught.message}` };
     } finally {
         selectingRelease.value = "";
-    }
-}
-
-async function refreshActivityItem(requestId) {
-    try {
-        const [mediaRequest, jobPayload, downloadPayload, importPayload, kodiScanPayload] = await Promise.all([
-            api.mediaRequest(requestId),
-            api.mediaJobs(requestId),
-            api.mediaDownloads(requestId),
-            api.mediaImports(requestId),
-            api.kodiScans(requestId),
-        ]);
-        requests.value = requests.value.map(item => (item.id === requestId ? mediaRequest : item));
-        jobs.value = [...(jobPayload.items ?? []), ...jobs.value.filter(job => job.aggregateId !== requestId)];
-        downloads.value = [
-            ...(downloadPayload.items ?? []),
-            ...downloads.value.filter(download => download.requestId !== requestId),
-        ];
-        imports.value = [
-            ...(importPayload.items ?? []),
-            ...imports.value.filter(mediaImport => mediaImport.requestId !== requestId),
-        ];
-        kodiScans.value = [
-            ...(kodiScanPayload.items ?? []),
-            ...kodiScans.value.filter(scan => scan.requestId !== requestId),
-        ];
-    } catch {
-        // The next Activity refresh reconciles transient polling failures.
     }
 }
 
@@ -1320,14 +1350,15 @@ function requestKey() {
 watch(
     () => props.section,
     section => {
-        globalThis.clearTimeout(activityTimer);
-        activityTimer = null;
+        pendingCatalog?.abort();
+        stopActivity();
+        loading.value = false;
         closeDetails();
         query.value = "";
         results.value = [];
         error.value = "";
         message.value = "";
-        if (section === "activity") void loadActivity();
+        if (section === "activity") startActivity();
         else void loadDiscover();
     },
     { immediate: true },
@@ -1342,8 +1373,11 @@ watch(qualityProfile, value => {
 });
 
 onBeforeUnmount(() => {
+    disposed = true;
+    pendingCatalog?.abort();
+    stopActivity();
+    document.removeEventListener("visibilitychange", visibility);
     window.clearInterval(vpnTimer);
-    globalThis.clearTimeout(activityTimer);
     document.body.classList.remove("request-dialog-open");
     document.removeEventListener("keydown", handleDialogKeydown);
 });

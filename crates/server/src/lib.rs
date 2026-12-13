@@ -2,6 +2,7 @@
 //! requests, the tunnel-only downloader and the web UI.
 
 mod engine;
+pub mod pairing;
 pub mod vpn;
 
 use std::{
@@ -14,14 +15,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    extract::{Request, State},
-    http::{Method, header},
-    middleware::{self, Next},
-    response::Response,
-};
+use axum::Router;
 use gateway::{EpisodeMetadata, Gateway, GatewayConfig, LocalConfig, MetadataSource, Player, TitleMetadata, VideoOutput};
 use media::{AvailabilityQuery, LibraryPlayer, Media, MediaConfig, VpnGate, app::MediaType};
 use serde_json::{Value, json};
@@ -159,27 +153,18 @@ impl MetadataSource for CatalogMetadata {
     }
 }
 
-/// Adds `inLibrary` flags to catalog answers, as the old media proxy did.
-async fn mark_library_items(State(gateway): State<Gateway>, request: Request, next: Next) -> Response {
-    let catalog = request.method() == Method::GET && request.uri().path().starts_with("/api/media/v1/catalog/");
-    let response = next.run(request).await;
-    if !catalog || !response.status().is_success() {
-        return response;
+struct CatalogLibrary(Gateway);
+
+#[async_trait]
+impl media::CatalogLibrary for CatalogLibrary {
+    async fn annotate(&self, payload: Value) -> Value {
+        self.0.enrich_catalog_availability(payload).await
     }
-    let (mut parts, body) = response.into_parts();
-    let Ok(bytes) = to_bytes(body, 8 << 20).await else {
-        return Response::from_parts(parts, Body::empty());
-    };
-    let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
-        return Response::from_parts(parts, Body::from(bytes));
-    };
-    let enriched = gateway.enrich_catalog_availability(payload).await;
-    parts.headers.remove(header::CONTENT_LENGTH);
-    Response::from_parts(parts, Body::from(enriched.to_string()))
 }
 
 pub struct Server {
     pub addr: SocketAddr,
+    pub pairing: pairing::Pairing,
     pub vpn: VpnManager,
     media: Media,
     gateway: Gateway,
@@ -191,6 +176,15 @@ impl Server {
     pub async fn start(config: Config) -> Result<Self> {
         private_dir(&config.data_dir)?;
         std::fs::create_dir_all(&config.media_root).with_context(|| format!("create {}", config.media_root.display()))?;
+        let listener = TcpListener::bind((config.bind, config.port))
+            .await
+            .with_context(|| format!("port {} is already in use", config.port))?;
+        let addr = listener.local_addr()?;
+        let internal = match addr.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+            ip => ip,
+        };
         let (stop, stopped) = watch::channel(false);
         let until_stopped = move || {
             let mut stopped = stopped.clone();
@@ -199,15 +193,11 @@ impl Server {
             }
         };
 
-        // The YouTube session service is only for this process: loopback, random port.
-        let yt_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        let yt_addr = yt_listener.local_addr()?;
-
         let media_config = MediaConfig::defaults(config.data_dir.clone(), config.media_root.clone());
         let gateway = Gateway::new(GatewayConfig {
             data_dir: config.data_dir.clone(),
-            yt_sync_base_url: format!("http://{yt_addr}"),
-            public_base_url: format!("http://127.0.0.1:{}", config.port),
+            yt_sync_base_url: String::new(),
+            public_base_url: format!("http://{}", SocketAddr::new(internal, addr.port())),
             local: Some(LocalConfig {
                 library_dir: media_config.library_dir.clone(),
                 movies_folder: media_config.movies_folder.clone(),
@@ -223,6 +213,7 @@ impl Server {
             gateway::use_stored_account_for_lookups(&config.data_dir, &header);
         }
 
+        gateway.attach_session(youtube)?;
         let vpn = VpnManager::start(config.data_dir.clone())?;
         let media = Media::start(
             media_config,
@@ -233,23 +224,14 @@ impl Server {
         .await?;
         gateway.set_metadata_source(Arc::new(CatalogMetadata(media.service().clone())));
 
-        let media_routes = media.router().layer(middleware::from_fn_with_state(gateway.clone(), mark_library_items));
-        let mut app = Router::new().merge(media_routes).merge(vpn.router()).merge(gateway.router());
+        let media_routes = media.router_with_library(Some(Arc::new(CatalogLibrary(gateway.clone()))));
+        let pairing = pairing::Pairing::new(config.data_dir.join("devices.json"))?;
+        let mut app = pairing.protect(Router::new().merge(media_routes).merge(vpn.router()).merge(gateway.router()));
         if let Some(ui) = &config.ui_dir {
             app = app.fallback_service(ServeDir::new(ui).fallback(ServeFile::new(ui.join("index.html"))));
         }
 
-        let listener = TcpListener::bind((config.bind, config.port))
-            .await
-            .with_context(|| format!("port {} is already in use", config.port))?;
-        let addr = listener.local_addr()?;
         let tasks = vec![
-            tokio::spawn({
-                let wait = until_stopped();
-                async move {
-                    let _ = axum::serve(yt_listener, youtube.router()).with_graceful_shutdown(wait).await;
-                }
-            }),
             tokio::spawn({
                 let wait = until_stopped();
                 async move {
@@ -257,13 +239,16 @@ impl Server {
                 }
             }),
         ];
-        Ok(Self { addr, vpn, media, gateway, stop, tasks })
+        Ok(Self { addr, pairing, vpn, media, gateway, stop, tasks })
     }
 
     pub async fn shutdown(self) {
+        let _ = self.stop.send(true);
+        if let Err(error) = self.gateway.flush().await {
+            tracing::warn!(%error, "Could not save final playback state");
+        }
         self.media.shutdown().await;
         self.gateway.shutdown();
-        let _ = self.stop.send(true);
         for task in self.tasks {
             task.abort();
         }

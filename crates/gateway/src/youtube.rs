@@ -4,6 +4,10 @@
 
 use std::collections::HashMap;
 use std::process::Stdio;
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicU32, AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -171,6 +175,9 @@ pub struct YtDlp {
     bin: String,
     ffmpeg_bin: String,
     timeout: Duration,
+    max_height: AtomicU32,
+    epoch: AtomicU64,
+    lookups: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     stream_cache: Mutex<HashMap<String, CachedStream>>,
     /// Cookie file of the connected YouTube account; used when it exists.
     cookies_file: Option<std::path::PathBuf>,
@@ -182,7 +189,17 @@ const PREFER_ACCOUNT_FOR: Duration = Duration::from_secs(30 * 60);
 
 impl YtDlp {
     pub fn new(bin: String, ffmpeg_bin: String, timeout: Duration) -> Self {
-        Self { bin, ffmpeg_bin, timeout, stream_cache: Mutex::new(HashMap::new()), cookies_file: None, prefer_account_until: Mutex::new(None) }
+        Self {
+            bin,
+            ffmpeg_bin,
+            timeout,
+            max_height: AtomicU32::new(1080),
+            epoch: AtomicU64::new(0),
+            lookups: Mutex::default(),
+            stream_cache: Mutex::new(HashMap::new()),
+            cookies_file: None,
+            prefer_account_until: Mutex::new(None),
+        }
     }
 
     /// Lookups run as the connected account while this file exists.
@@ -193,7 +210,20 @@ impl YtDlp {
 
     /// Forget resolved streams, e.g. after the account changed.
     pub fn clear_cache(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         self.stream_cache.lock().clear();
+        *self.prefer_account_until.lock() = None;
+    }
+
+    pub fn max_height(&self) -> u32 {
+        self.max_height.load(Ordering::Relaxed)
+    }
+    pub fn set_max_height(&self, height: u32) -> Result<()> {
+        if !matches!(height, 720 | 1080 | 1440 | 2160) {
+            bail!("Unsupported video quality");
+        }
+        self.max_height.store(height, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Run yt-dlp and return its stdout. Arguments are passed directly
@@ -281,7 +311,27 @@ impl YtDlp {
         if !is_video_id(video_id) {
             bail!("A valid YouTube video is required.");
         }
-        let key = format!("{video_id}:{separate_audio}");
+        tokio::time::timeout(self.timeout, self.lookup(video_id, separate_audio))
+            .await
+            .map_err(|_| anyhow!("Video lookup timed out. Try again."))?
+    }
+
+    async fn lookup(&self, video_id: &str, separate_audio: bool) -> Result<(String, Option<String>)> {
+        let height = self.max_height();
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        let key = format!("{epoch}:{video_id}:{separate_audio}:{height}");
+        // Coalesce preparation and play. A cancelled leader releases the permit.
+        let permit = {
+            let mut flights = self.lookups.lock();
+            flights.retain(|_, entry| entry.strong_count() > 0);
+            let slot = flights.entry(key.clone()).or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let lock = Arc::new(tokio::sync::Mutex::new(()));
+                *slot = Arc::downgrade(&lock);
+                lock
+            })
+        };
+        let _guard = permit.lock().await;
         if let Some(cached) = self.stream_cache.lock().get(&key)
             && cached.expires_at > Instant::now()
         {
@@ -289,7 +339,8 @@ impl YtDlp {
         }
         let watch = format!("https://www.youtube.com/watch?v={video_id}");
         let stdout = if separate_audio {
-            let format = "bv*[height<=1080]+ba/b[height<=1080]/b";
+            let selection = format!("bv*[height<={height}]+ba/b[height<={height}]");
+            let format = selection.as_str();
             // The JavaScript challenge only lifts a download throttle, which the stream proxy
             // already avoids, and the manifests are never played; skipping both saves seconds.
             let quick = ["--no-warnings", "--no-playlist", "--no-js-runtimes", "--extractor-args", "youtube:skip=hls,dash,translated_subs", "-f", format, "-g", &watch];
@@ -344,6 +395,9 @@ impl YtDlp {
         let audio = if separate_audio { urls.next().map(str::to_string) } else { None };
         let now = Instant::now();
         let mut cache = self.stream_cache.lock();
+        if self.epoch.load(Ordering::SeqCst) != epoch {
+            bail!("Account changed during lookup.");
+        }
         cache.retain(|_, entry| entry.expires_at > now);
         cache.insert(key, CachedStream { url: url.clone(), audio: audio.clone(), expires_at: now + STREAM_CACHE_TTL });
         Ok((url, audio))
@@ -595,10 +649,18 @@ mod tests {
 
         let items = yt.search("anything", 3).await.unwrap();
         assert_eq!(items[0]["title"], json!("Hit"));
-        assert_eq!(yt.resolve_stream("abcdefghijk").await.unwrap(), "https://cdn.example/video.mp4");
+        let (warm, play) = tokio::join!(yt.resolve_stream("abcdefghijk"), yt.resolve_stream("abcdefghijk"));
+        assert_eq!(warm.unwrap(), "https://cdn.example/video.mp4");
+        assert_eq!(play.unwrap(), "https://cdn.example/video.mp4");
         assert_eq!(yt.resolve_stream("abcdefghijk").await.unwrap(), "https://cdn.example/video.mp4");
         let runs = std::fs::read_to_string(&counter).unwrap().lines().count();
-        assert_eq!(runs, 2, "second resolve must come from the cache");
+        assert_eq!(runs, 2, "concurrent preparation and playback share one resolver");
+        assert!(yt.set_max_height(3000).is_err());
+        yt.set_max_height(720).unwrap();
+        yt.resolve_streams("abcdefghijk", true).await.unwrap();
+        yt.set_max_height(2160).unwrap();
+        yt.resolve_streams("abcdefghijk", true).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 4);
         assert_eq!(yt.channel("failchannel").await.unwrap_err().to_string(), "yt-dlp failed: ERROR: boom");
         let _ = std::fs::remove_dir_all(&dir);
     }

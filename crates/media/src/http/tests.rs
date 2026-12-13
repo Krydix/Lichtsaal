@@ -119,7 +119,7 @@ async fn api_with(build: impl FnOnce(&Store) -> (Service, Option<Arc<tmdb::Provi
     let store = open_store(directory.path()).await;
     let (service, tmdb) = build(&store);
     let shutdown = tokio_util::sync::CancellationToken::new();
-    let router = router(HttpState { service: service.clone(), tmdb, catalog: None, shutdown: shutdown.clone() });
+    let router = router(HttpState { library: None, service: service.clone(), tmdb, catalog: None, shutdown: shutdown.clone() });
     Api { _directory: directory, store, service, router, shutdown }
 }
 
@@ -168,11 +168,29 @@ async fn create_and_read_request() {
     assert_eq!(created.header("x-correlation-id"), "corr-42");
     assert_eq!(created.header("x-content-type-options"), "nosniff");
     assert_eq!(created.header("content-type"), "application/json");
-    assert_eq!((request["status"].as_str(), request["correlationId"].as_str(), request["externalIds"]["tmdb"].as_str()), (Some("requested"), Some("corr-42"), Some("335984")));
+    assert_eq!(
+        (request["status"].as_str(), request["correlationId"].as_str(), request["externalIds"]["tmdb"].as_str()),
+        (Some("requested"), Some("corr-42"), Some("335984"))
+    );
+    let activity = api.get("/api/media/v1/activity").await;
+    assert_eq!(activity.status, StatusCode::OK);
+    let snapshot = activity.json();
+    assert_eq!(snapshot["requests"][0]["id"], id);
+    for key in ["jobs", "downloads", "imports", "scans"] {
+        assert!(snapshot[key].is_array(), "{key}");
+    }
     // The idempotent retry returns the same request.
-    let retried = api.send("POST", "/api/media/v1/requests", &[("Idempotency-Key", "http-test-1")], Some(movie_body("335984", "Blade Runner 2049"))).await;
+    let retried = api
+        .send(
+            "POST",
+            "/api/media/v1/requests",
+            &[("Idempotency-Key", "http-test-1")],
+            Some(movie_body("335984", "Blade Runner 2049")),
+        )
+        .await;
     assert_eq!((retried.status, retried.json()["id"].as_str().map(str::to_string)), (StatusCode::CREATED, Some(id.clone())));
-    let conflicting = api.send("POST", "/api/media/v1/requests", &[("Idempotency-Key", "http-test-1")], Some(movie_body("1", "Other"))).await;
+    let conflicting =
+        api.send("POST", "/api/media/v1/requests", &[("Idempotency-Key", "http-test-1")], Some(movie_body("1", "Other"))).await;
     assert_eq!((conflicting.status, conflicting.error_code().as_str()), (StatusCode::CONFLICT, "conflict"));
 
     let fetched = api.get(&format!("/api/media/v1/requests/{id}")).await;
@@ -453,7 +471,13 @@ async fn built_in_indexer_routes_and_closed_gate() {
     let catalog = Arc::new(ActiveCatalog::new(tmdb.clone(), Arc::new(cinemeta::Client::new(&cinemeta_server.base_url))));
     let service = Service::new(store.clone(), Some(catalog.clone()), Some(Arc::new(ReleaseFlow::new(flow_gate))), Bus::new());
     service.seed_builtin_indexers().await.unwrap();
-    let router = router(HttpState { service: service.clone(), tmdb: Some(tmdb), catalog: Some(catalog), shutdown: Default::default() });
+    let router = router(HttpState {
+        library: None,
+        service: service.clone(),
+        tmdb: Some(tmdb),
+        catalog: Some(catalog),
+        shutdown: Default::default(),
+    });
     let api = Api { _directory: directory, store, service, router, shutdown: Default::default() };
 
     assert_eq!(api.get("/api/media/v1/catalog/source").await.text, r#"{"source":"imdb"}"#);

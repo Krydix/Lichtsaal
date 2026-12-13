@@ -61,6 +61,14 @@ const START_GRACE: Duration = Duration::from_secs(20);
 // Host-facing contract
 // ---------------------------------------------------------------------------
 
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum OutputOption {
+    Speed { speed: f64 },
+    Audio { id: i64 },
+    Sub { id: Option<i64> },
+}
+
 /// Where LocalPlayer sends playback. Implemented by the host app. All
 /// methods are quick and non-blocking.
 pub trait VideoOutput: Send + Sync {
@@ -78,6 +86,18 @@ pub trait VideoOutput: Send + Sync {
     /// 0..=100
     fn set_volume(&self, percent: f64) -> anyhow::Result<()>;
     fn state(&self) -> OutputState;
+    fn options(&self) -> Value {
+        json!({"speed":1.0, "tracks":[]})
+    }
+    fn set_option(&self, _option: OutputOption) -> Result<()> {
+        bail!("Unsupported player option")
+    }
+    fn buffering(&self) -> bool {
+        false
+    }
+    fn speed(&self) -> f64 {
+        1.0
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -382,6 +402,7 @@ fn is_video(path: &Path) -> bool {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Movie {
+    added: u64,
     id: i64,
     /// Library-relative folder (or loose file); identifies the movie in
     /// the watch file and is what the id is derived from.
@@ -392,6 +413,7 @@ struct Movie {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Episode {
+    added: u64,
     id: i64,
     /// `<show key>#S14E03`
     key: String,
@@ -505,6 +527,14 @@ fn with_file_tags(mut name: ParsedName, file: &Path) -> ParsedName {
     name
 }
 
+fn added(path: &Path) -> u64 {
+    path.metadata()
+        .ok()
+        .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
 fn scan_movies(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Movie> {
     let mut movies = Vec::new();
     for (name, path) in list_folder(folder) {
@@ -518,6 +548,7 @@ fn scan_movies(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Movie> {
                 movies.push(Movie {
                     id: 0,
                     key: relative_key(&path, library_dir),
+                    added: added(&file),
                     name: with_file_tags(parse_name(&name), &file),
                     file,
                 });
@@ -527,6 +558,7 @@ fn scan_movies(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Movie> {
                     id: 0,
                     key: relative_key(&path, library_dir),
                     name: parse_name(file_stem(&path)),
+                    added: added(&path),
                     file: path,
                 });
             }
@@ -568,6 +600,7 @@ fn scan_shows(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Show> {
             .into_iter()
             .map(|((season, episode), (file, _, title_hint))| Episode {
                 id: 0,
+                added: added(&file),
                 key: format!("{key}#S{season:02}E{episode:02}"),
                 file,
                 season,
@@ -856,6 +889,8 @@ impl View<'_> {
         normalize_kodi_item(
             json!({
                 "movieid": movie.id,
+                "addedAt":movie.added,
+                "lastPlayed":self.watch.items.get(&movie.key).map_or(0,|v|v.updated_at),
                 "label": title,
                 "title": title,
                 "year": movie.name.year.or_else(|| metadata.and_then(|metadata| metadata.year)).unwrap_or(0),
@@ -879,17 +914,32 @@ impl View<'_> {
     fn show(&self, show: &Show) -> Result<Value> {
         let metadata = self.title_metadata("tv", &show.name);
         let title = display_title(&show.name, metadata);
-        let watched = show
+        let watched =
+            show.episodes.iter().filter(|episode| self.watch.items.get(&episode.key).is_some_and(|entry| entry.watched)).count();
+        let recent = show.episodes.iter().max_by_key(|e| e.added);
+        let last = show
             .episodes
             .iter()
-            .filter(|episode| self.watch.items.get(&episode.key).is_some_and(|entry| entry.watched))
-            .count();
+            .enumerate()
+            .filter_map(|(i, e)| self.watch.items.get(&e.key).filter(|v| v.position > 0.0 || v.watched).map(|v| (i, v)))
+            .max_by_key(|(i, v)| (v.updated_at, *i));
+        let next = last.and_then(|(i, v)| {
+            if v.position > 0.0 {
+                show.episodes.get(i)
+            } else {
+                show.episodes.iter().skip(i + 1).find(|e| e.season > 0 && !self.watch.items.get(&e.key).is_some_and(|v| v.watched))
+            }
+        });
         let seasons: HashSet<i64> = show.episodes.iter().map(|episode| episode.season).collect();
         let poster = metadata.map_or("", |metadata| metadata.poster_url.as_str());
         let fanart = metadata.map_or("", |metadata| metadata.backdrop_url.as_str());
         normalize_kodi_item(
             json!({
                 "tvshowid": show.id,
+                "addedAt": recent.map(|e|e.added),
+                "recentEpisode":recent.and_then(|e|self.episode(show,e).ok()),
+                "lastPlayed":last.map(|(_,v)|v.updated_at),
+                "nextEpisode":next.and_then(|e|self.episode(show,e).ok()),
                 "label": title,
                 "title": title,
                 "year": show.name.year.or_else(|| metadata.and_then(|metadata| metadata.year)).unwrap_or(0),
@@ -1038,6 +1088,25 @@ impl LocalPlayer {
 
     pub fn set_metadata_source(&self, source: Arc<dyn MetadataSource>) {
         *self.inner.metadata_source.write() = Some(source);
+    }
+
+    pub fn options(&self) -> Result<Value> {
+        Ok(self.inner.output()?.options())
+    }
+    pub fn set_option(&self, option: OutputOption) -> Result<()> {
+        self.inner.output()?.set_option(option)
+    }
+    pub fn speed(&self) -> f64 {
+        self.inner.output.as_ref().map_or(1.0, |o| o.speed())
+    }
+    pub fn buffering(&self) -> bool {
+        self.inner.output.as_ref().is_some_and(|o| o.buffering())
+    }
+    pub async fn flush(&self) {
+        if let Some(output) = &self.inner.output {
+            self.inner.observe(&output.state());
+            self.inner.save_watch().await;
+        }
     }
 
     /// Is there a video output (a screen) to play on?

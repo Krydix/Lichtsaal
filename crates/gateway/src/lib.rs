@@ -33,12 +33,10 @@ use std::sync::Arc;
 use serde_json::Value;
 
 pub use kodi::KodiPlayer;
-pub use local::{
-    EpisodeMetadata, LocalConfig, LocalPlayer, MetadataSource, OutputState, TitleMetadata, VideoOutput,
-};
+pub use local::{EpisodeMetadata, LocalConfig, LocalPlayer, MetadataSource, OutputOption, OutputState, TitleMetadata, VideoOutput};
 pub use player::{
-    ActivePlayback, Availability, IMAGE_ROUTE, InputAction, LibraryKind, LibraryNowPlaying, PlaybackState, Player,
-    PlayerImage, SkipDirection,
+    ActivePlayback, Availability, IMAGE_ROUTE, InputAction, LibraryKind, LibraryNowPlaying, PlaybackState, Player, PlayerImage,
+    SkipDirection,
 };
 pub use state::KodiConfig;
 use state::PlayerChoice;
@@ -134,6 +132,17 @@ impl Gateway {
     /// a more specific prefix (e.g. `/api/media/...`) take precedence.
     pub fn router(&self) -> axum::Router {
         routes::router(self.core.clone())
+    }
+
+    pub fn attach_session(&self, session: ytsession::YtSession) -> anyhow::Result<()> {
+        self.core.connector.embedded.set(session).map_err(|_| anyhow::anyhow!("Session already attached"))
+    }
+
+    pub async fn flush(&self) -> anyhow::Result<()> {
+        if let Some(switch) = &self.core.switch {
+            switch.local().flush().await;
+        }
+        self.core.persist().await
     }
 
     /// The active player, for other crates (e.g. library scan after import).

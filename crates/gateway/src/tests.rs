@@ -333,7 +333,14 @@ async fn play_resolves_stream_fetches_segments_and_skips_sponsors() {
     assert_eq!(code, 200, "{snapshot}");
     assert_eq!(snapshot["nowPlaying"]["id"], json!(VIDEO));
     assert_eq!(snapshot["nowPlaying"]["source"], json!("youtube"));
-    assert_eq!(snapshot["sponsorSegments"], json!([{ "segment": [10, 25], "category": "sponsor" }]));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while h.gateway.core.snapshot()["sponsorSegments"] == json!([]) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(h.gateway.core.snapshot()["sponsorSegments"], json!([{ "segment": [10, 25], "category": "sponsor" }]));
     assert_eq!(snapshot["playback"]["buffering"], json!(false));
     assert_eq!(
         h.rpc_params("Player.Open"),

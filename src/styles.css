@@ -4071,23 +4071,79 @@ input[type="search"]::-webkit-search-cancel-button {
 }
 
 /* --- remote for the built-in player ---------------------------------------- */
-.remote-pad.simple .dpad-dir .ui-icon {
-    width: 24px;
-    height: 24px;
-    opacity: 0.85;
+
+.media-card {
+    position: relative;
 }
-.remote-pad.simple .dpad-dir.up .ui-icon,
-.remote-pad.simple .dpad-dir.down .ui-icon {
-    left: calc(50% - 12px);
+.quick-queue {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    width: 42px;
+    height: 42px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    color: white;
+    background: #0b0c10c9;
+    border: 1px solid #ffffff36;
+    cursor: pointer;
 }
-.remote-pad.simple .dpad-dir.left .ui-icon,
-.remote-pad.simple .dpad-dir.right .ui-icon {
-    top: calc(50% - 12px);
+.quick-queue:is(:hover, :active) {
+    background: var(--accent);
+    color: #101417;
 }
-.dpad-ok .ui-icon {
-    width: 30px;
-    height: 30px;
-    color: #ffffffd9;
+.media-card .menu-trigger {
+    width: 44px;
+    height: 44px;
+}
+.media-card .action-menu {
+    top: 44px;
+    width: min(190px, calc(50vw - 12px));
+}
+.settings-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 20px;
+}
+.settings-links button {
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 24px;
+    font-size: 14px;
+    min-height: 44px;
+    padding: 0 16px;
+    cursor: pointer;
+}
+.settings-links button:hover {
+    background: var(--surface-3);
+}
+.narrow-page [id] {
+    scroll-margin-top: calc(var(--topbar-h) + 18px + env(safe-area-inset-top));
+}
+.remote.native .transport {
+    justify-content: space-between;
+    gap: 4px;
+}
+.remote.native .play-button {
+    width: clamp(60px, 19vw, 84px);
+    height: clamp(60px, 19vw, 84px);
+}
+.remote.native .transport .icon-button {
+    width: clamp(44px, 13vw, 56px);
+    height: 56px;
+}
+.remote.native .transport button:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+.remote.native .options select option {
+    background: var(--surface);
+    color: var(--text);
+}
+.remote.native .error-text {
+    overflow-wrap: anywhere;
 }
 .remote-extras.pair {
     grid-template-columns: repeat(2, 1fr);
@@ -4110,5 +4166,16 @@ input[type="search"]::-webkit-search-cancel-button {
     .offline-banner {
         justify-content: start;
         text-align: left;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        scroll-behavior: auto !important;
+        transition-duration: 0s !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
     }
 }

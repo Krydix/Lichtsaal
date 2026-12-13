@@ -53,7 +53,9 @@ async function syncAudio(media, { allowStart = false } = {}) {
         element.load();
     }
 
-    const shouldPlay = !media?.paused && !media?.buffering;
+    const speed = media?.speed || 1;
+    if (element.playbackRate !== speed) element.playbackRate = speed;
+    const shouldPlay = Boolean(media?.title) && !media.paused && !media.buffering;
     let playPromise = null;
     if (shouldPlay && element.paused && (allowStart || unlocked)) {
         // Call play() before the first await so an iOS user gesture remains valid.
@@ -113,7 +115,7 @@ function updateMediaSession(media) {
     try {
         navigator.mediaSession.setPositionState({
             duration,
-            playbackRate: 1,
+            playbackRate: media?.speed || 1,
             position: Math.min(Math.max(Number(media?.currentTime) || 0, 0), duration),
         });
     } catch (error) {
@@ -124,7 +126,7 @@ function updateMediaSession(media) {
 export function createNowPlayingSession({ getMedia, control }) {
     const sync = () => {
         const media = getMedia();
-        void syncAudio(media);
+        if (media.title || audio) void syncAudio(media);
         updateMediaSession(media);
         void maybeActivate();
     };

@@ -136,6 +136,11 @@ fn private_directory(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[async_trait::async_trait]
+pub trait CatalogLibrary: Send + Sync {
+    async fn annotate(&self, payload: serde_json::Value) -> serde_json::Value;
+}
+
 impl Media {
     /// Opens the store, seeds the built-in indexers and starts the
     /// background workers (job runner, download supervisor, importer,
@@ -202,7 +207,11 @@ impl Media {
 
     /// `/healthz` and `/api/media/v1/...`.
     pub fn router(&self) -> axum::Router {
+        self.router_with_library(None)
+    }
+    pub fn router_with_library(&self, library: Option<Arc<dyn CatalogLibrary>>) -> axum::Router {
         http::router(http::HttpState {
+            library,
             service: self.inner.service.clone(),
             tmdb: Some(self.inner.tmdb.clone()),
             catalog: Some(self.inner.catalog.clone()),

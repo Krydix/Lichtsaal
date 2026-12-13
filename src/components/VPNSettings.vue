@@ -175,11 +175,16 @@ function ago(seconds) {
     return `${minutes} min ago`;
 }
 
+let refreshing = false;
 async function refresh() {
+    if (document.hidden || refreshing) return;
+    refreshing = true;
     try {
         status.value = await api.vpnStatus();
     } catch {
-        // The next poll retries; the last known state stays visible.
+        // Keep the last known state until the next successful refresh.
+    } finally {
+        refreshing = false;
     }
 }
 
@@ -222,7 +227,11 @@ async function dropConfig(event) {
 
 onMounted(() => {
     refresh();
-    timer = window.setInterval(refresh, 3000);
+    document.addEventListener("visibilitychange", refresh);
+    timer = window.setInterval(refresh, 5000);
 });
-onBeforeUnmount(() => window.clearInterval(timer));
+onBeforeUnmount(() => {
+    document.removeEventListener("visibilitychange", refresh);
+    window.clearInterval(timer);
+});
 </script>

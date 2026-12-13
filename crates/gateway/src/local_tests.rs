@@ -411,9 +411,11 @@ async fn items_without_metadata_have_the_kodi_shape() {
     let player = fixture.player();
     let id = movie_id(&player, "The Matrix").await;
     let movie = player.movie_details(id).await.unwrap();
+    assert!(movie["addedAt"].as_u64().unwrap() > 0);
     assert_eq!(
         movie,
         json!({
+            "addedAt":movie["addedAt"], "lastPlayed":0,
             "movieid": id, "label": "The Matrix", "title": "The Matrix", "year": 1999, "genre": [], "plot": "",
             "runtime": 0, "playcount": 0, "resume": { "position": 0, "total": 0 }, "art": {},
             "file": fixture.abs(MATRIX), "uniqueid": { "tmdb": "603" },
@@ -426,9 +428,12 @@ async fn items_without_metadata_have_the_kodi_shape() {
     assert_eq!(details["episodes"], json!(episodes));
     let mut without_episodes = details.clone();
     without_episodes.as_object_mut().unwrap().remove("episodes");
+    assert!(episodes.contains(&details["recentEpisode"]));
+    assert!(details["addedAt"].as_u64().unwrap() > 0);
     assert_eq!(
         without_episodes,
         json!({
+            "addedAt":details["addedAt"], "recentEpisode":details["recentEpisode"], "lastPlayed":null, "nextEpisode":null,
             "tvshowid": show_id, "label": "South Park", "title": "South Park", "year": 0, "genre": [], "plot": "",
             "playcount": 0, "art": {}, "season": 2, "episode": 3, "watchedepisodes": 0,
             "file": fixture.abs("TV Shows/South Park {tmdb=2190}"), "uniqueid": { "tmdb": "2190" },
@@ -438,6 +443,10 @@ async fn items_without_metadata_have_the_kodi_shape() {
     assert_eq!(player.library_tvshows().await.unwrap(), [without_episodes]);
 
     let episode_id = episodes[0]["id"].as_i64().unwrap();
+    player.set_watched(LibraryKind::Episodes, episode_id, true).await.unwrap();
+    let updated = player.library_tvshows().await.unwrap();
+    assert_eq!(updated[0]["nextEpisode"], episodes[1]);
+    assert!(updated[0]["lastPlayed"].as_u64().unwrap() > 0);
     assert_eq!(
         episodes[0],
         json!({
@@ -1190,4 +1199,75 @@ async fn without_a_local_config_the_gateway_only_knows_kodi() {
     let server = Server::start(&fixture.data, None).await;
     assert_eq!(server.get("/api/player").await.1["player"], json!("kodi"));
     assert_eq!(saved_state(&fixture.data)["player"], json!("builtin"));
+}
+
+async fn delayed_playback(
+    fixture: &Fixture,
+) -> (Gateway, tokio::task::JoinHandle<Result<axum::response::Response, std::convert::Infallible>>) {
+    use axum::{body::Body, http::Request};
+    use std::os::unix::fs::PermissionsExt;
+    use tower::ServiceExt;
+    let script = fixture.data.join("stub");
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    std::fs::write(&script, "#!/bin/sh\nsleep 0.4\necho https://example.invalid/video\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = GatewayConfig {
+        data_dir: fixture.data.clone(),
+        yt_sync_base_url: "invalid:".into(),
+        public_base_url: "http://127.0.0.1:8095".into(),
+        local: Some(fixture.config(true, None)),
+    };
+    let mut settings = Settings::from_env(&config);
+    settings.yt_dlp_bin = script.to_string_lossy().to_string();
+    settings.sponsorblock_api_url = "invalid:".into();
+    let g = Gateway::with_settings(config, settings).await.unwrap();
+    let send = |path: &str, payload: Value| {
+        g.router().oneshot(Request::builder().method("POST").uri(path).body(Body::from(payload.to_string())).unwrap())
+    };
+    let yt = tokio::spawn(send("/api/playback/play", json!({"id":"abcdefghijk","title":"Delayed video"})));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while g.core.snapshot()["playback"]["buffering"] != true {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(g.core.snapshot()["playback"]["buffering"], true);
+    (g, yt)
+}
+
+#[tokio::test]
+async fn library_supersedes_pending_youtube() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    let fixture = Fixture::standard();
+    let (g, yt) = delayed_playback(&fixture).await;
+    let movie_id = g.player().library_movies().await.unwrap()[0]["id"].clone();
+    let payload = json!({"type":"movies","id":movie_id});
+    let movie = g.router().oneshot(Request::post("/api/kodi/play").body(Body::from(payload.to_string())).unwrap()).await.unwrap();
+    assert_eq!(movie.status(), 200);
+    let older = yt.await.unwrap().unwrap();
+    assert_eq!(older.status(), 200);
+    assert_eq!(fixture.output.calls().len(), 1, "The latest play intent must win");
+}
+
+#[tokio::test]
+async fn stop_cancels_pending_youtube() {
+    let fixture = Fixture::standard();
+    let (g, yt) = delayed_playback(&fixture).await;
+    g.core.stop().await.unwrap();
+    assert_eq!(yt.await.unwrap().unwrap().status(), 200);
+    assert_eq!(fixture.output.calls(), ["stop"]);
+    assert_eq!(g.core.snapshot()["nowPlaying"], Value::Null);
+    assert_eq!(g.core.snapshot()["playback"]["buffering"], false);
+}
+
+#[tokio::test]
+async fn switching_output_cancels_pending_youtube() {
+    let fixture = Fixture::standard();
+    let (g, yt) = delayed_playback(&fixture).await;
+    g.core.choose_player(crate::state::PlayerChoice::Kodi).await.unwrap();
+    assert_eq!(yt.await.unwrap().unwrap().status(), 200);
+    assert!(!fixture.output.calls().iter().any(|call| call.starts_with("play ")));
+    assert_eq!(g.core.snapshot()["playerInfo"]["player"], "kodi");
 }

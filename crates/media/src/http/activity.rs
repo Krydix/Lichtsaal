@@ -35,3 +35,16 @@ pub(super) async fn get_import(State(state): State<SharedState>, Path(id): Path<
 pub(super) async fn list_kodi_scans(State(state): State<SharedState>, axum::extract::Query(query): QueryMap) -> ApiResult {
     items(&state.service.list_kodi_scans(request_id(&query), parse_limit(&query, 100)).await?)
 }
+
+/// One round trip for the phone, with the same limits as the collection routes.
+pub(super) async fn snapshot(State(state): State<SharedState>) -> ApiResult {
+    let service = &state.service;
+    let (requests, jobs, downloads, imports, scans) = tokio::try_join!(
+        service.list_requests(100),
+        service.list_jobs("", 100),
+        service.list_downloads("", 100),
+        service.list_media_imports("", 100),
+        service.list_kodi_scans("", 100)
+    )?;
+    ok(&json!({"requests":requests,"jobs":jobs,"downloads":downloads,"imports":imports,"scans":scans}))
+}

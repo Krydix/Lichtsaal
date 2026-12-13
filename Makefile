@@ -25,9 +25,11 @@ server: ui
 	$(CARGO) run --release -p kodiyt
 
 test:
+	$(PNPM) test
 	$(CARGO) test --workspace
 
 lint:
+	$(PNPM) typecheck
 	$(PNPM) lint
 	$(CARGO) clippy --workspace --all-targets
 

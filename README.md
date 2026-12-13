@@ -28,7 +28,13 @@ pnpm build
 cargo run --release -p app
 ```
 
-The app window shows a QR code and the address of the remote (port `8095`). Open it on a phone or in any browser on the same network.
+Scan the QR code in the idle Mac window, or open the displayed address on port `8095` and enter the eight-digit pairing code. A paired browser can play media, manage the queue and make requests.
+
+For settings, press **P** while the Mac player is idle. Enter the ten-digit administrator code under **Settings** on the phone. Press **P** again to hide it. The headless server prints both codes in the terminal.
+
+- Tap **+** on a video to queue it. Drag the numbered handle to reorder, swipe left to remove, or use the arrow and remove buttons.
+- The built-in remote offers speed, audio and subtitle controls when tracks are available. Kodi keeps its navigation pad. Choose a YouTube resolution limit under **Settings → Player**. The default is 1080p.
+- The built-in library uses watch progress and file timestamps for Continue watching, Next episode and Recently added. Kodi shelves depend on the metadata Kodi returns.
 
 To run without a window, for example with Kodi as the player:
 
@@ -50,28 +56,35 @@ Checks:
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets
+pnpm typecheck
+pnpm test
 pnpm lint
 pnpm format:check
 pnpm build
 ```
 
-The tests use local fixtures only. They never contact trackers, indexers or peers.
+The tests use local fixtures. Several Rust integration tests bind loopback sockets. Install FFmpeg to exercise decoded video frames. The frontend tests use an in-memory Vue renderer and mocked network responses.
 
 ## Settings
 
 Everything works without configuration. These environment variables override the defaults:
 
-| Variable            | Default                                       | Purpose                                      |
-| ------------------- | --------------------------------------------- | -------------------------------------------- |
-| `HOST`              | `0.0.0.0`                                     | Address the remote is served on              |
-| `PORT`              | `8095`                                        | Port the remote is served on                 |
-| `KODIYT_DATA_DIR`   | `~/Library/Application Support/KodiYT-Remote` | Settings, database, sign-ins (kept private)  |
-| `KODIYT_MEDIA_ROOT` | `~/Movies/KodiYT`                             | Downloads and the library, on one filesystem |
-| `KODIYT_UI_DIR`     | `dist`                                        | Built remote page to serve                   |
-| `MPV_LIB_DIR`       | Homebrew's library folder                     | Where `libmpv` is found at build time        |
-| `YT_DLP_BIN`        | `yt-dlp`                                      | yt-dlp executable                            |
+| Variable              | Default                                       | Purpose                                       |
+| --------------------- | --------------------------------------------- | --------------------------------------------- |
+| `HOST`                | `0.0.0.0`                                     | Address the remote is served on               |
+| `PORT`                | `8095`                                        | Port the remote is served on                  |
+| `KODIYT_DATA_DIR`     | `~/Library/Application Support/KodiYT-Remote` | Settings, database, sign-ins (kept private)   |
+| `KODIYT_MEDIA_ROOT`   | `~/Movies/KodiYT`                             | Downloads and the library, on one filesystem  |
+| `KODIYT_UI_DIR`       | `dist`                                        | Built remote page to serve                    |
+| `MPV_LIB_DIR`         | Homebrew's library folder                     | Where `libmpv` is found at build time         |
+| `YT_DLP_BIN`          | `yt-dlp`                                      | yt-dlp executable                             |
+| `KODIYT_VIDEO_OUTPUT` | Automatic                                     | Set to `image` to bypass macOS Metal surfaces |
 
-The remote has no sign-in of its own: anyone on your network who can reach the port can control playback and change settings. Set `HOST=127.0.0.1` to keep it to this Mac, and do not expose the port to the internet.
+The Mac renders libmpv frames on a worker. For even frame sizes it tries a VideoToolbox transfer into pooled Metal-compatible surfaces. The image fallback works without that transfer. This still involves a software render and a copy.
+
+Pairing codes change on each server start. Browser credentials last 90 days across restarts. An administrator can remove other devices under **Settings → Advanced**. Restart the app as well if a code was shared unintentionally. Previously opened live connections may continue to receive updates until disconnected.
+
+The built-in server uses plain HTTP. Use a trusted network, keep the port off the public internet and set `HOST=127.0.0.1` for Mac-only access. Direct media stream URLs contain temporary access tokens and should stay private.
 
 ## Repository layout
 

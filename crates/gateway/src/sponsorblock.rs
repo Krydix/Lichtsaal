@@ -69,20 +69,16 @@ pub fn next_skip(segments: &[Value], skipped: &mut HashSet<usize>, current_time:
     None
 }
 
-/// The next unskipped segment starting within `horizon` seconds after
-/// `current_time`, as `(start, end)`. It is marked as handled.
-pub fn upcoming_skip(segments: &[Value], skipped: &mut HashSet<usize>, current_time: f64, horizon: f64) -> Option<(f64, f64)> {
-    for (index, segment) in segments.iter().enumerate() {
-        if skipped.contains(&index) {
-            continue;
-        }
-        let Some((start, end)) = segment_range(segment) else { continue };
-        if start > current_time && start <= current_time + horizon && end > start {
-            skipped.insert(index);
-            return Some((start, end));
-        }
-    }
-    None
+/// The next segment is only marked handled by next_skip once the player
+/// actually reaches it. A pause, speed change or seek can invalidate the timer.
+pub fn upcoming_skip(segments: &[Value], skipped: &HashSet<usize>, current_time: f64, horizon: f64) -> Option<f64> {
+    segments
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !skipped.contains(index))
+        .filter_map(|(_, item)| segment_range(item).map(|range| range.0))
+        .filter(|start| *start > current_time && *start <= current_time + horizon)
+        .min_by(f64::total_cmp)
 }
 
 #[derive(Clone)]
@@ -121,6 +117,16 @@ impl SponsorBlock {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn upcoming_timer_is_only_a_hint() {
+        let segments = [json!({"segment":[12,15]}), json!({"segment":[10,11]})];
+        let mut skipped = HashSet::new();
+        assert_eq!(upcoming_skip(&segments, &skipped, 9.0, 4.0), Some(10.));
+        assert_eq!(upcoming_skip(&segments, &skipped, 9.5, 1.0), Some(10.));
+        assert_eq!(next_skip(&segments, &mut skipped, 10.1), Some(11.));
+        assert_eq!(upcoming_skip(&segments, &skipped, 9., 4.), Some(12.));
+    }
 
     #[test]
     fn hash_prefix_and_url() {

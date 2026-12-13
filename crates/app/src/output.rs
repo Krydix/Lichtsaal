@@ -24,8 +24,31 @@ impl VideoOutput for Screen {
     fn set_volume(&self, percent: f64) -> anyhow::Result<()> {
         self.0.set_volume(percent)
     }
+    fn options(&self) -> serde_json::Value {
+        serde_json::json!({"speed":self.0.speed(),"tracks":self.0.state().tracks})
+    }
+    fn set_option(&self, option: gateway::OutputOption) -> anyhow::Result<()> {
+        use gateway::OutputOption::*;
+        match option {
+            Speed { speed } => self.0.set_speed(speed),
+            Audio { id } => self.0.select_track("audio", Some(id)),
+            Sub { id } => self.0.select_track("sub", id),
+        }
+    }
+    fn speed(&self) -> f64 {
+        self.0.speed()
+    }
+    fn buffering(&self) -> bool {
+        self.0.playback().buffering
+    }
     fn state(&self) -> OutputState {
-        let state = self.0.state();
-        OutputState { active: state.active, paused: state.paused, position: state.position, duration: state.duration, volume: state.volume }
+        let state = self.0.playback();
+        OutputState {
+            active: state.active,
+            paused: state.paused,
+            position: state.position,
+            duration: state.duration,
+            volume: state.volume,
+        }
     }
 }

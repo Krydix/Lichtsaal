@@ -64,6 +64,25 @@ impl YtSession {
         self.service.session_info()
     }
 
+    pub async fn home(&self, continuation: &str) -> anyhow::Result<serde_json::Value> {
+        self.service.home(continuation).await
+    }
+    pub async fn watch_context(&self, id: &str) -> anyhow::Result<serde_json::Value> {
+        self.service.watch_context(Some(id)).await
+    }
+    pub async fn comments(&self, body: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        self.service.comments_continuation(body).await
+    }
+    pub async fn record_watch(&self, body: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        self.service.watch(body).await
+    }
+    pub async fn import(&self, body: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        self.service.import_session(body).await
+    }
+    pub async fn disconnect(&self) -> anyhow::Result<()> {
+        self.service.clear_session().await
+    }
+
     /// Guided sign-in status: `{ supported, ready, browser, account }`.
     pub async fn browser_status(&self) -> serde_json::Value {
         self.service.browser_status().await

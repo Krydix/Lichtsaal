@@ -7,9 +7,10 @@ async fn main() -> anyhow::Result<()> {
     let (data, media, ui) = (config.data_dir.clone(), config.media_root.clone(), config.ui_dir.clone());
     let server = Server::start(config).await?;
     println!("KodiYT is running at http://localhost:{}", server.addr.port());
+    println!("  Remote pairing code {} • Administrator code {}", server.pairing.remote, server.pairing.admin);
     println!("  settings: {}\n  media:    {}", data.display(), media.display());
     if ui.is_none() {
-        println!("  web UI not found (run `npm run build`); serving the API only");
+        println!("  web UI not found (run `pnpm build`); serving the API only");
     }
     tokio::signal::ctrl_c().await?;
     server.shutdown().await;

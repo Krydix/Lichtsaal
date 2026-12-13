@@ -32,6 +32,15 @@ pub fn move_item(queue: &mut [Value], queue_id: &str, direction: &str) {
     }
 }
 
+/// Drop onto an existing row. Stable ids make concurrent removals harmless.
+pub fn move_to(queue: &mut Vec<Value>, id: &str, target: &str) {
+    let index = |id| queue.iter().position(|v| has_queue_id(v, id));
+    if let (Some(from), Some(to)) = (index(id), index(target)) {
+        let item = queue.remove(from);
+        queue.insert(to, item);
+    }
+}
+
 /// When a queued video starts playing it leaves the queue.
 pub fn take_for_playback(queue: &mut Vec<Value>, video: &Value) {
     if let Some(queue_id) = video.get("queueId").filter(|id| js_truthy(Some(id))) {
@@ -51,6 +60,14 @@ mod tests {
 
     fn titles(queue: &[Value]) -> Vec<&str> {
         queue.iter().map(|item| item["title"].as_str().unwrap_or("")).collect()
+    }
+
+    #[test]
+    fn drag_preserves_other_items() {
+        let (mut queue, ids) = queue_of(&["a", "b", "c"]);
+        move_to(&mut queue, &ids[0], &ids[2]);
+        move_to(&mut queue, &ids[1], "missing");
+        assert_eq!(titles(&queue), ["b", "c", "a"]);
     }
 
     #[test]
