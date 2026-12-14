@@ -401,7 +401,10 @@ impl Ui<'_, '_> {
                 "M3 6h4 M11 6h10 M3 12h11 M18 12h3 M3 18h6 M13 18h8 M7 4h4v4H7z M14 10h4v4h-4z M9 16h4v4H9z",
                 Action::Open(Page::Main(Settings)),
                 active_section == Settings,
-            ))
+            )
+            // An update is waiting in Settings.
+            .when(matches!(self.d.update_state, updates::State::Available(_) | updates::State::Ready(_)),
+                |button| button.border_2().border_color(rgb(0xff6b7e))))
     }
 
     fn picture(&self, item: &Value, w: f32, h: f32) -> Div {

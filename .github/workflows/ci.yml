@@ -4,6 +4,12 @@ on:
     push:
     pull_request:
 
+permissions:
+    contents: read
+
+env:
+    LICHTSAAL_UPDATE_PUBLIC_KEY: ${{ vars.LICHTSAAL_UPDATE_PUBLIC_KEY }}
+
 jobs:
     check:
         runs-on: ubuntu-latest
@@ -25,6 +31,10 @@ jobs:
 
     rust:
         runs-on: macos-latest
+        env:
+            CARGO_PROFILE_RELEASE_LTO: "false"
+            CARGO_PROFILE_RELEASE_DEBUG: "0"
+            CARGO_INCREMENTAL: "0"
         steps:
             - uses: actions/checkout@v6
             - uses: pnpm/action-setup@v5
@@ -37,13 +47,19 @@ jobs:
             - run: pnpm install --frozen-lockfile
             - run: brew install mpv ffmpeg yt-dlp
             - run: rustup toolchain install stable --profile minimal --component clippy
-            - run: cargo +stable clippy --locked --workspace --all-targets
-            - run: cargo +stable test --locked --workspace --no-fail-fast
-            - run: make mac
+            - run: cargo +stable clippy --release --locked --workspace --all-targets --no-deps
+            - run: cargo +stable test --release --locked --workspace --no-fail-fast
+            - run: make mac-installers
+            - run: python3 packaging/benchmark.py --quick --output target/release/mac-playback.json
             - uses: actions/upload-artifact@v4
               with:
                   name: Lichtsaal-macOS-test
-                  path: target/release/Lichtsaal-macOS.zip
+                  path: |
+                      target/release/Lichtsaal-macOS.zip
+                      target/release/Lichtsaal-macOS-*.dmg
+                      target/release/Lichtsaal-macOS-*.pkg
+                      target/release/mac-playback.json
+                  if-no-files-found: error
                   retention-days: 7
 
     desktop:
@@ -82,24 +98,46 @@ jobs:
                   sudo apt-get install -y build-essential pkg-config dpkg-dev libmpv-dev ffmpeg yt-dlp \
                     libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libxkbcommon-x11-dev \
                     libwayland-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libx11-dev \
-                    libvulkan-dev libssl-dev libasound2-dev libxkbfile-dev libzstd-dev
+                    libvulkan-dev mesa-vulkan-drivers libssl-dev libasound2-dev libxkbfile-dev libzstd-dev
             - name: Prepare verified Windows media tools for tests
               if: runner.os == 'Windows'
               run: |
+                  if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+                      choco install innosetup -y --no-progress
+                      if ($LASTEXITCODE) { exit $LASTEXITCODE }
+                  }
                   python packaging/windows/package.py --prepare
+                  if ($LASTEXITCODE) { exit $LASTEXITCODE }
                   "$pwd/target/windows-runtime" >> $env:GITHUB_PATH
                   "$pwd/target/windows-runtime/helpers" >> $env:GITHUB_PATH
             - run: cargo +stable test --release --locked --workspace --no-fail-fast
+            - name: Verify the shared video shader with offscreen Vulkan
+              if: runner.os == 'Linux'
+              env:
+                  WGPU_BACKEND: vulkan
+              run: cargo +stable test --release --locked -p renderer rendered_pixels -- --ignored --nocapture
             - run: cargo +stable build --release --locked -p app
             - if: runner.os == 'Windows'
-              run: python packaging/windows/package.py
+              run: python packaging/windows/package.py --installer
             - if: runner.os == 'Linux'
               run: bash packaging/linux/package.sh
             - name: Decode a local clip in the unpacked app
               run: python packaging/test-playback.py target/release/${{ matrix.package }}
+            - name: Install, upgrade and remove the Windows app
+              if: runner.os == 'Windows'
+              run: python packaging/windows/test-installer.py
+            - name: Install the Debian package and test the launcher
+              if: runner.os == 'Linux'
+              run: |
+                  sudo apt-get install -y ./target/release/Lichtsaal-linux-amd64.deb
+                  python packaging/benchmark.py --quick --binary /usr/bin/lichtsaal --output target/release/linux-playback.json
             - uses: actions/upload-artifact@v4
               with:
                   name: ${{ matrix.os }}-test
-                  path: target/release/${{ matrix.package }}
+                  path: |
+                      target/release/${{ matrix.package }}
+                      target/release/Lichtsaal-windows-x64-setup.exe
+                      target/release/linux-playback.json
+                      target/release/windows-playback.json
                   if-no-files-found: error
                   retention-days: 7
