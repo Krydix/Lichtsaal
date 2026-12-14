@@ -20,6 +20,7 @@ pub const END_FILE_ERROR: c_int = 4;
 
 pub const RENDER_PARAM_INVALID: c_int = 0;
 pub const RENDER_PARAM_API_TYPE: c_int = 1;
+pub const RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
 pub const RENDER_PARAM_SW_SIZE: c_int = 17;
 pub const RENDER_PARAM_SW_FORMAT: c_int = 18;
 pub const RENDER_PARAM_SW_STRIDE: c_int = 19;

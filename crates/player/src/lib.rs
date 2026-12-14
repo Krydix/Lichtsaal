@@ -76,6 +76,7 @@ type EventListener = Box<dyn Fn(PlayerEvent) + Send + Sync>;
 
 struct Inner {
     handle: Handle,
+    wait_for_presentation: bool,
     render: Mutex<Option<RenderCtx>>,
     frame_ready: Arc<AtomicBool>,
     on_frame: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
@@ -103,6 +104,16 @@ fn cstr(value: &str) -> Result<CString> {
 
 impl Player {
     pub fn new() -> Result<Self> {
+        Self::create(true)
+    }
+
+    /// Headless measurements must exclude mpv's wait for the presentation
+    /// timestamp. Never use this for A/V playback.
+    pub fn for_render_benchmark() -> Result<Self> {
+        Self::create(false)
+    }
+
+    fn create(wait_for_presentation: bool) -> Result<Self> {
         let raw = unsafe { ffi::mpv_create() };
         if raw.is_null() {
             bail!("libmpv could not be started");
@@ -123,7 +134,12 @@ impl Player {
         option("terminal", "no")?;
         option("ytdl", "no")?;
         option("audio-display", "no")?;
-        option("sub-auto", "fuzzy")?;
+        if wait_for_presentation {
+            option("sub-auto", "fuzzy")?;
+        } else {
+            option("audio", "no")?;
+            option("sub-auto", "no")?;
+        }
         option("cache", "yes")?;
         // Buffer far ahead on network streams so skips land in data already here.
         option("demuxer-max-bytes", "400MiB")?;
@@ -133,6 +149,7 @@ impl Player {
 
         let inner = Arc::new(Inner {
             handle,
+            wait_for_presentation,
             render: Mutex::new(None),
             frame_ready: Arc::new(AtomicBool::new(false)),
             on_frame: Mutex::new(None),
@@ -198,7 +215,13 @@ impl Player {
             bail!("only local files and http(s) streams can be played");
         }
         // Do not carry a manually selected numeric track into a different file.
-        let mut options = vec!["aid=auto,sid=auto,sub-scale=1,sub-delay=0".to_string()];
+        let tracks = if self.inner.wait_for_presentation {
+            "aid=auto,sid=auto,sub-scale=1,sub-delay=0"
+        } else {
+            // Per-file selection overrides mpv's initialization options.
+            "aid=no,sid=no"
+        };
+        let mut options = vec![tracks.to_string()];
         self.inner.finished.store(false, Ordering::Release);
         if start_seconds > 0.0 {
             options.push(format!("start={start_seconds:.3}"));
@@ -377,7 +400,19 @@ impl Player {
         self.render_strided(buffer, width, height, width.saturating_mul(4))
     }
 
-    pub fn render_strided(&self, buffer: &mut [u8], width: usize, height: usize, mut stride: usize) -> Result<bool> {
+    pub fn render_strided(&self, buffer: &mut [u8], width: usize, height: usize, stride: usize) -> Result<bool> {
+        if !self.render_bgr0(buffer, width, height, stride)? {
+            return Ok(false);
+        }
+        for pixel in buffer[..stride * height].as_chunks_mut::<4>().0 {
+            pixel[3] = 0xFF;
+        }
+        Ok(true)
+    }
+
+    /// The fourth byte is padding, not alpha. Consumers that ignore it can
+    /// skip an extra CPU pass over every pixel in a decoded frame.
+    pub fn render_bgr0(&self, buffer: &mut [u8], width: usize, height: usize, mut stride: usize) -> Result<bool> {
         let render = self.inner.render.lock();
         let Some(context) = render.as_ref() else { bail!("video output is not enabled") };
         if width == 0
@@ -396,7 +431,9 @@ impl Player {
         }
         let format = cstr("bgr0")?;
         let mut size = [width as c_int, height as c_int];
+        let mut wait = c_int::from(self.inner.wait_for_presentation);
         let mut params = [
+            ffi::mpv_render_param { kind: ffi::RENDER_PARAM_BLOCK_FOR_TARGET_TIME, data: ptr::from_mut(&mut wait).cast() },
             ffi::mpv_render_param { kind: ffi::RENDER_PARAM_SW_SIZE, data: size.as_mut_ptr() as *mut c_void },
             ffi::mpv_render_param { kind: ffi::RENDER_PARAM_SW_FORMAT, data: format.as_ptr() as *mut c_void },
             ffi::mpv_render_param { kind: ffi::RENDER_PARAM_SW_STRIDE, data: &mut stride as *mut usize as *mut c_void },
@@ -404,9 +441,6 @@ impl Player {
             ffi::mpv_render_param { kind: ffi::RENDER_PARAM_INVALID, data: ptr::null_mut() },
         ];
         check(unsafe { ffi::mpv_render_context_render(context.0, params.as_mut_ptr()) }, "render frame")?;
-        for pixel in buffer[..stride * height].as_chunks_mut::<4>().0 {
-            pixel[3] = 0xFF;
-        }
         Ok(true)
     }
 

@@ -1,0 +1,24 @@
+[package]
+name = "renderer"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Lichtsaal SDR video composition and GPU surface interop"
+
+[dependencies]
+anyhow.workspace = true
+pollster = "0.4"
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBase", "CVReturn", "CVPixelBuffer", "CVBuffer", "CVImageBuffer", "CVMetalTexture", "CVMetalTextureCache", "objc2", "objc2-metal"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice", "MTLPixelFormat", "MTLTexture", "MTLResource"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFNumber", "CFDictionary"] }
+
+[dev-dependencies]
+naga = { version = "30.0.1", features = ["wgsl-in", "msl-out"] }
+
+[features]
+# Enables offscreen Vulkan testing on macOS, never part of the shipped app.
+vulkan-portability = ["wgpu/vulkan-portability"]

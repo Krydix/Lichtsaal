@@ -151,21 +151,40 @@ Everything works without configuration. These environment variables override the
 | `MPV_LIB_DIR`              | Homebrew's library folder                 | Where `libmpv` is found at build time         |
 | `YT_DLP_BIN`               | Bundled tool or `yt-dlp`                  | yt-dlp executable                             |
 | `FFMPEG_BIN`               | Bundled tool or `ffmpeg`                  | FFmpeg executable for remuxing                |
-| `LICHTSAAL_VIDEO_OUTPUT`   | Automatic                                 | Set to `image` to bypass macOS Metal surfaces |
+| `LICHTSAAL_VIDEO_OUTPUT`   | Automatic                                 | `metal` (default), `wgpu` (opt-in) or `image` |
 
 On upgrade, Lichtsaal reuses existing settings, browser profiles and media folders in place when the corresponding new folder is absent. If both exist, Lichtsaal uses its own folder and leaves the other untouched. Explicit environment overrides take priority. Older `KODIYT_*` overrides still work when the corresponding `LICHTSAAL_*` value is unset. Paired browsers retain access until their credentials expire.
 
-The Mac renders libmpv frames on a worker. For even frame sizes it tries a VideoToolbox transfer into pooled Metal-compatible surfaces. The image fallback works without that transfer. This still involves a software render and a copy.
+On macOS, libmpv renders frames on a worker. The default `metal` mode uses VideoToolbox to transfer even-sized frames into pooled NV12 surfaces for GPUI. The experimental `wgpu` mode maps Metal-compatible input and output buffers directly and runs the shared SDR shader. Both modes still use mpv’s software render API. If wgpu fails, playback retries with VideoToolbox, then images. The cinema transition and odd frame sizes always use images.
 
 Pairing codes change on each server start. Household and owner credentials last 90 days across restarts. Guest credentials expire on restart or after 12 hours. An administrator can remove other devices under **Settings → Advanced**. Restart the app as well if a code was shared unintentionally. Previously opened live connections may continue to receive updates until disconnected.
 
 The built-in server uses plain HTTP. Use a trusted network, keep the port off the public internet and set `HOST=127.0.0.1` for Mac-only access. Direct media stream URLs contain temporary access tokens and should stay private.
+
+## Testing the video renderer
+
+After `make mac`, quit any running copy of Lichtsaal. To try the experimental renderer for one launch, run the following from the repository root.
+
+```sh
+LICHTSAAL_VIDEO_OUTPUT=wgpu ./target/release/Lichtsaal.app/Contents/MacOS/Lichtsaal
+```
+
+Run `make benchmark-video` to generate four-second 1080p60 and 4K60 clips with FFmpeg and compare all three modes without starting a window or server. Use `NATIVE_MPV=1 make benchmark-video` to also open the same clips in standalone mpv for a visual and dropped-frame reference. To measure a local file instead, run the following command with the desired mode.
+
+```sh
+LICHTSAAL_VIDEO_OUTPUT=wgpu bash packaging/macos/benchmark-video.sh "/path/to/movie.mp4"
+```
+
+The benchmark runs for up to 30 seconds with audio and subtitles disabled. It reports the decoder, first-frame latency, first draw, worker timings and mpv’s output and decoder drop counts as JSON. Drop counts include startup. Median and p95 draw times exclude the first five frames and mpv’s presentation wait. At 60 fps the draw budget is 16.67 ms. A draw over budget does not necessarily mean a dropped frame. The test excludes GPUI composition, display timing and power use. A fallback fails the measurement so another mode cannot take credit for the result.
+
+Run `cargo test --release -p app wgpu_writes_real_gpui_surfaces -- --ignored` on a Mac with Metal access to check the native handoff. The portable shader pixel test runs with `cargo test --release -p renderer -- --include-ignored` on a machine with a wgpu adapter.
 
 ## Repository layout
 
 ```text
 crates/app          The Mac app: window, player view, QR code
 crates/player       Built-in player on libmpv
+crates/renderer     Shared wgpu video passes and the macOS surface bridge
 crates/gateway      Remote API, playback, queue, Kodi and library access
 crates/ytsession    YouTube sign-in, pages and watch history
 crates/media        Requests, release choice, downloads, importing

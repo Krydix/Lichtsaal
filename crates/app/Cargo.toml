@@ -15,6 +15,7 @@ gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 player = { path = "../player" }
+renderer = { path = "../renderer" }
 smallvec = "1"
 gateway = { path = "../gateway" }
 lichtsaal-server = { path = "../server" }

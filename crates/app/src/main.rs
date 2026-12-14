@@ -42,6 +42,14 @@ fn set_dock_icon() {
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--benchmark-renderer")) {
+        if let Err(error) = frames::benchmark() {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     pairing::prepare();
     // A file named on the command line may be relative to where the app was started.
     let file = std::env::args().nth(1).map(|file| match std::fs::canonicalize(&file) {

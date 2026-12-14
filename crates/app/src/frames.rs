@@ -28,7 +28,7 @@ struct Renderer {
     #[cfg(target_os = "macos")]
     transfer: Option<crate::surface::Transfer>,
     #[cfg(target_os = "macos")]
-    fallback: bool,
+    output: Output,
     pixels: Vec<u8>,
 }
 
@@ -37,19 +37,22 @@ impl Renderer {
         #[cfg(target_os = "macos")]
         // GPUI can desaturate images, but not NV12 surfaces. Use the existing
         // image path only while entering a film, then resume pooled surfaces.
-        if !_projecting && !self.fallback && width.is_multiple_of(2) && height.is_multiple_of(2) {
-            let result = (|| {
-                if self.transfer.as_ref().map(|t| t.size) != Some((width, height)) {
-                    self.transfer = Some(crate::surface::Transfer::new(width, height)?);
-                }
-                self.transfer.as_mut().unwrap().draw(player)
-            })();
-            match result {
-                Ok(frame) => return Ok(frame.map(Picture::Metal)),
-                Err(error) => {
-                    eprintln!("Using image presentation instead of Metal surfaces: {error}");
-                    self.transfer = None;
-                    self.fallback = true;
+        if !_projecting && width.is_multiple_of(2) && height.is_multiple_of(2) {
+            while self.output != Output::Image {
+                let result = (|| {
+                    if self.transfer.as_ref().map(|t| t.size) != Some((width, height)) {
+                        self.transfer = Some(crate::surface::Transfer::new(width, height, self.output == Output::Wgpu)?);
+                    }
+                    self.transfer.as_mut().unwrap().draw(player)
+                })();
+                match result {
+                    Ok(frame) => return Ok(frame.map(Picture::Metal)),
+                    Err(error) => {
+                        let next = self.output.fallback();
+                        eprintln!("{:?} video output unavailable ({error:#}). Switching to {next:?}.", self.output);
+                        self.transfer = None;
+                        self.output = next;
+                    }
                 }
             }
         }
@@ -63,9 +66,39 @@ impl Renderer {
 }
 
 #[cfg(target_os = "macos")]
-fn use_image_output() -> bool {
-    std::env::var("LICHTSAAL_VIDEO_OUTPUT").or_else(|_| std::env::var("KODIYT_VIDEO_OUTPUT")).as_deref() == Ok("image")
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
+enum Output {
+    #[default]
+    Metal,
+    Wgpu,
+    Image,
 }
+
+#[cfg(target_os = "macos")]
+impl Output {
+    fn configured() -> Self {
+        match std::env::var("LICHTSAAL_VIDEO_OUTPUT")
+            .or_else(|_| std::env::var("KODIYT_VIDEO_OUTPUT"))
+            .as_deref()
+        {
+            Ok("wgpu") => Self::Wgpu,
+            Ok("image") => Self::Image,
+            _ => Self::Metal,
+        }
+    }
+
+    fn fallback(self) -> Self {
+        match self {
+            Self::Wgpu => Self::Metal,
+            _ => Self::Image,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod benchmark;
+#[cfg(target_os = "macos")]
+pub use benchmark::run as benchmark;
 
 pub fn start(player: Player, projecting: Arc<AtomicBool>) -> anyhow::Result<watch::Receiver<Update>> {
     let (wake, signals) = mpsc::sync_channel(1);
@@ -81,7 +114,7 @@ pub fn start(player: Player, projecting: Arc<AtomicBool>) -> anyhow::Result<watc
         let mut renderer = Renderer::default();
         #[cfg(target_os = "macos")]
         {
-            renderer.fallback = use_image_output();
+            renderer.output = Output::configured();
         }
         let mut update = Update::default();
         let mut first_frame = None;
@@ -132,6 +165,14 @@ mod tests {
     use super::*;
     use std::{process::Command, time::Instant};
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn wgpu_is_opt_in_and_falls_back_to_system_before_images() {
+        assert_eq!(Output::default(), Output::Metal);
+        assert_eq!(Output::Wgpu.fallback(), Output::Metal);
+        assert_eq!(Output::Metal.fallback(), Output::Image);
+    }
+
     #[test]
     fn worker_publishes_decoded_frames_and_clears_on_stop() {
         let path = std::env::temp_dir().join(format!("lichtsaal-frames-{}.mkv", std::process::id()));
@@ -158,7 +199,7 @@ mod tests {
                         if active {
                             assert_eq!((current.state.width, current.state.height), (320, 180));
                             #[cfg(target_os = "macos")]
-                            if use_image_output() {
+                            if Output::configured() == Output::Image {
                                 assert!(matches!(current.picture, Some(Picture::Image(_))));
                             }
                         }

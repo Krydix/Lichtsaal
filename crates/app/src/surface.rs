@@ -1,4 +1,4 @@
-//! Render into a reusable BGRA buffer, then let VideoToolbox transfer to
+//! Render into a reusable BGRA buffer, then use VideoToolbox or wgpu to write
 //! pooled full-range NV12 IOSurfaces, the format GPUI's Metal backend accepts.
 use anyhow::{Context, Result, ensure};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFType};
@@ -12,7 +12,11 @@ use std::{
 #[link(name = "VideoToolbox", kind = "framework")]
 unsafe extern "C" {
     fn VTPixelTransferSessionCreate(allocator: *const c_void, session: *mut *mut CFType) -> i32;
-    fn VTPixelTransferSessionTransferImage(session: &CFType, source: &CVPixelBuffer, destination: &CVPixelBuffer) -> i32;
+    fn VTPixelTransferSessionTransferImage(
+        session: &CFType,
+        source: &CVPixelBuffer,
+        destination: &CVPixelBuffer,
+    ) -> i32;
     fn VTPixelTransferSessionInvalidate(session: &CFType);
 }
 
@@ -23,22 +27,44 @@ pub struct Picture(pub CFRetained<CVPixelBuffer>);
 unsafe impl Send for Picture {}
 unsafe impl Sync for Picture {}
 
+enum Converter {
+    System(CFRetained<CFType>),
+    Wgpu(Box<renderer::metal::Bridge>),
+}
+
 pub struct Transfer {
     pub size: (usize, usize),
     input: CFRetained<CVPixelBuffer>,
     pool: CFRetained<CVPixelBufferPool>,
-    session: CFRetained<CFType>,
+    converter: Converter,
 }
 
 impl Transfer {
-    pub fn new(width: usize, height: usize) -> Result<Self> {
-        ensure!(width.is_multiple_of(2) && height.is_multiple_of(2), "NV12 needs even dimensions");
+    pub fn new(width: usize, height: usize, wgpu: bool) -> Result<Self> {
+        ensure!(
+            width.is_multiple_of(2) && height.is_multiple_of(2),
+            "NV12 needs even dimensions"
+        );
         // SAFETY: Create functions return retained references. All dictionaries
         // live through the call and all output pointers are checked before use.
         unsafe {
+            let share = CFDictionary::<_, CFType>::from_slices(
+                &[
+                    kCVPixelBufferIOSurfacePropertiesKey,
+                    kCVPixelBufferMetalCompatibilityKey,
+                ],
+                &[&CFDictionary::<CFType, CFType>::empty(), CFBoolean::new(true)],
+            );
             let mut input = ptr::null_mut();
             ensure!(
-                CVPixelBufferCreate(None, width, height, kCVPixelFormatType_32BGRA, None, NonNull::from(&mut input)) == 0,
+                CVPixelBufferCreate(
+                    None,
+                    width,
+                    height,
+                    kCVPixelFormatType_32BGRA,
+                    wgpu.then(|| share.as_opaque()),
+                    NonNull::from(&mut input)
+                ) == 0,
                 "BGRA allocation"
             );
             let input = CFRetained::from_raw(NonNull::new(input).context("missing BGRA buffer")?);
@@ -64,20 +90,49 @@ impl Transfer {
                 "Metal buffer pool"
             );
             let pool = CFRetained::from_raw(NonNull::new(pool).context("missing Metal pool")?);
-            let mut session = ptr::null_mut();
-            ensure!(VTPixelTransferSessionCreate(ptr::null(), &mut session) == 0, "VideoToolbox session");
-            let session = CFRetained::from_raw(NonNull::new(session).context("missing transfer session")?);
-            Ok(Self { size: (width, height), input, pool, session })
+            let converter = if wgpu {
+                Converter::Wgpu(Box::new(renderer::metal::Bridge::new()?))
+            } else {
+                let mut session = ptr::null_mut();
+                ensure!(
+                    VTPixelTransferSessionCreate(ptr::null(), &mut session) == 0,
+                    "VideoToolbox session"
+                );
+                Converter::System(CFRetained::from_raw(
+                    NonNull::new(session).context("missing transfer session")?,
+                ))
+            };
+            Ok(Self {
+                size: (width, height),
+                input,
+                pool,
+                converter,
+            })
         }
     }
 
     pub fn draw(&mut self, player: &Player) -> Result<Option<Picture>> {
         let (width, height) = self.size;
+        let opaque = matches!(self.converter, Converter::System(_));
+        self.draw_with(|bytes, stride| {
+            if opaque {
+                player.render_strided(bytes, width, height, stride)
+            } else {
+                player.render_bgr0(bytes, width, height, stride)
+            }
+        })
+    }
+
+    fn draw_with(&mut self, render: impl FnOnce(&mut [u8], usize) -> Result<bool>) -> Result<Option<Picture>> {
+        let height = self.size.1;
         // SAFETY: only the worker owns input. Its writable bytes are borrowed
         // exclusively between lock and unlock. Output is never edited after transfer.
         unsafe {
             let mut out = ptr::null_mut();
-            ensure!(CVPixelBufferPool::create_pixel_buffer(None, &self.pool, NonNull::from(&mut out)) == 0, "surface allocation");
+            ensure!(
+                CVPixelBufferPool::create_pixel_buffer(None, &self.pool, NonNull::from(&mut out)) == 0,
+                "surface allocation"
+            );
             let out = CFRetained::from_raw(NonNull::new(out).context("missing surface")?);
             let flags = CVPixelBufferLockFlags::empty();
             ensure!(CVPixelBufferLockBaseAddress(&self.input, flags) == 0, "BGRA lock");
@@ -87,13 +142,21 @@ impl Transfer {
                 Err(anyhow::anyhow!("missing pixel data"))
             } else {
                 let bytes = std::slice::from_raw_parts_mut(address, stride * height);
-                player.render_strided(bytes, width, height, stride)
+                render(bytes, stride)
             };
-            CVPixelBufferUnlockBaseAddress(&self.input, flags);
+            ensure!(CVPixelBufferUnlockBaseAddress(&self.input, flags) == 0, "BGRA unlock");
             if !result? {
                 return Ok(None);
             }
-            ensure!(VTPixelTransferSessionTransferImage(&self.session, &self.input, &out) == 0, "NV12 conversion");
+            match &self.converter {
+                Converter::System(session) => ensure!(
+                    VTPixelTransferSessionTransferImage(session, &self.input, &out) == 0,
+                    "NV12 conversion"
+                ),
+                // Only this worker has access to the unlocked input and fresh
+                // output. On error the caller retires the entire transfer.
+                Converter::Wgpu(gpu) => gpu.convert(&self.input, &out)?,
+            }
             Ok(Some(Picture(out)))
         }
     }
@@ -101,7 +164,9 @@ impl Transfer {
 impl Drop for Transfer {
     fn drop(&mut self) {
         // SAFETY: worker owns the session and no transfer is in progress.
-        unsafe { VTPixelTransferSessionInvalidate(&self.session) }
+        if let Converter::System(session) = &self.converter {
+            unsafe { VTPixelTransferSessionInvalidate(session) }
+        }
     }
 }
 
@@ -141,4 +206,34 @@ impl Picture {
             (!base.is_null()).then_some(pixels)
         }
     }
+}
+
+#[test]
+fn reject_odd_surface_sizes() {
+    assert!(Transfer::new(319, 180, true).is_err());
+    assert!(Transfer::new(320, 179, false).is_err());
+}
+
+#[test]
+#[ignore = "requires a Mac with Metal and IOSurface access"]
+fn wgpu_writes_real_gpui_surfaces() -> Result<()> {
+    let mut transfer = Transfer::new(320, 180, true)?;
+    // Retain one output during the next draw, as the GPUI window does.
+    let mut previous = None;
+    for (bgr0, luma) in [([0, 0, 255, 0], 76u8), ([255, 0, 0, 42], 29), ([255; 4], 255)] {
+        let picture = transfer
+            .draw_with(|bytes, _| {
+                for pixel in bytes.chunks_exact_mut(4) {
+                    pixel.copy_from_slice(&bgr0);
+                }
+                Ok(true)
+            })?
+            .unwrap();
+        let still = picture.monochrome().unwrap();
+        assert_eq!(still.dimensions(), (320, 180));
+        assert!(still.pixels().all(|pixel| pixel[0].abs_diff(luma) <= 1));
+        previous = Some(picture);
+    }
+    drop(previous);
+    Ok(())
 }
