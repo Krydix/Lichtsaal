@@ -35,6 +35,9 @@ pub struct Pairing {
     pub admin: String,
     pub household: String,
     pub(crate) native_settings: bool,
+    /// Digest of the token of assistants on this computer. Never a device:
+    /// it grants household rights and survives "forget all devices".
+    agent: Arc<parking_lot::Mutex<Option<String>>>,
     devices: Arc<Mutex<BTreeMap<String, Device>>>,
     attempts: Arc<parking_lot::Mutex<Vec<Instant>>>,
     path: PathBuf,
@@ -46,7 +49,23 @@ fn hash(s: &str) -> String {
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
+/// Who passed the pairing check, for handlers that decide by role.
+#[derive(Clone, Copy)]
+pub(crate) struct Caller {
+    pub household: bool,
+}
+
 fn credential(headers: &HeaderMap) -> String {
+    // Assistants are not browsers and send their credential as a bearer token.
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|token| !token.is_empty());
+    if let Some(token) = bearer {
+        return hash(token);
+    }
     headers
         .get(header::COOKIE)
         .and_then(|v| v.to_str().ok())
@@ -75,6 +94,7 @@ impl Pairing {
         Ok(Self {
             household: format!("{:09}", rand::random_range(0..1_000_000_000u32)),
             native_settings: false,
+            agent: Default::default(),
             screen: Default::default(),
             remote: format!("{:08}", rand::random_range(0..100_000_000u32)),
             admin: format!("{:010}", rand::random_range(0..10_000_000_000u64)),
@@ -82,6 +102,31 @@ impl Pairing {
             attempts: Default::default(),
             path,
         })
+    }
+
+    /// The token for assistants on this computer, created on first use. It
+    /// lives in the private data folder, which only this user can read.
+    pub(crate) fn local_agent(&self, path: &std::path::Path) -> anyhow::Result<String> {
+        use std::io::Write;
+        let valid = |token: &str| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit());
+        let token = match std::fs::read_to_string(path) {
+            Ok(token) if valid(token.trim()) => token.trim().to_string(),
+            _ => {
+                let token: String = rand::random::<[u8; 32]>().iter().map(|n| format!("{n:02x}")).collect();
+                let _ = std::fs::remove_file(path);
+                platform::private_file().open(path)?.write_all(token.as_bytes())?;
+                token
+            }
+        };
+        *self.agent.lock() = Some(hash(&token));
+        Ok(token)
+    }
+
+    fn device(&self, devices: &BTreeMap<String, Device>, key: &str) -> Option<Device> {
+        if self.agent.lock().as_deref() == Some(key) {
+            return Some(Device { admin: false, household: true, expiry: u64::MAX });
+        }
+        devices.get(key).filter(|d| d.expiry > now()).cloned()
     }
 
     // Serialize screen claims with credential revocation.
@@ -141,8 +186,8 @@ async fn authorize(State(pairing): State<Pairing>, mut req: Request, next: Next)
     if path == "/api/pair" {
         return next.run(req).await;
     }
-    let device = pairing.devices.lock().await.get(&credential(headers)).cloned();
-    let Some(device) = device.filter(|d| d.expiry > now()) else {
+    let device = pairing.device(&*pairing.devices.lock().await, &credential(headers));
+    let Some(device) = device else {
         return denied(StatusCode::UNAUTHORIZED, "Pair this device with Lichtsaal.");
     };
     if !device.admin && admin_only(req.method(), path) {
@@ -164,6 +209,7 @@ async fn authorize(State(pairing): State<Pairing>, mut req: Request, next: Next)
     if (pairing.native_settings || !device.admin) && path == "/api/vpn/status" {
         req.extensions_mut().insert(crate::vpn::Remote);
     }
+    req.extensions_mut().insert(Caller { household: device.household || device.admin });
     next.run(req).await
 }
 
