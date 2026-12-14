@@ -1,41 +1,250 @@
-@font-face{font-family:Bodoni;src:url(../fonts/BodoniModa-700-normal.ttf);font-weight:700}
-@font-face{font-family:Bodoni;src:url(../fonts/BodoniModa-900-normal.ttf);font-weight:900}
-@font-face{font-family:Bodoni;src:url(../fonts/BodoniModa-400-italic.ttf);font-weight:400;font-style:italic}
-@font-face{font-family:News;src:url(../fonts/Newsreader-400-normal.ttf);font-weight:400}
-@font-face{font-family:News;src:url(../fonts/Newsreader-400-italic.ttf);font-weight:400;font-style:italic}
-@font-face{font-family:News;src:url(../fonts/Newsreader-600-normal.ttf);font-weight:600}
-@font-face{font-family:Jost;src:url(../fonts/Jost-500-normal.ttf);font-weight:500}
-@font-face{font-family:Jost;src:url(../fonts/Jost-600-normal.ttf);font-weight:600}
-*{box-sizing:border-box;margin:0;padding:0}
-:root{--paper:#e9e7e0;--ink:#0b0b0a;--fog:#55534e;--mist:#8e8b84;--u:1px}
-html,body{width:1920px;height:1080px;background:#000;overflow:hidden}
-.screen{position:relative;width:1920px;height:1080px;background:var(--paper);color:var(--ink);display:flex;flex-direction:column;padding:44px 84px 40px;font-family:News;font-size:30px;line-height:1.3}
-.vignette{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 46%,rgba(0,0,0,0) 52%,rgba(0,0,0,.20) 82%,rgba(0,0,0,.62) 100%);pointer-events:none}
-.grain{position:absolute;inset:0;opacity:.5;mix-blend-mode:multiply;pointer-events:none}
+@font-face {
+    font-family: Bodoni;
+    src: url(../fonts/BodoniModa-700-normal.ttf);
+    font-weight: 700;
+}
+@font-face {
+    font-family: Bodoni;
+    src: url(../fonts/BodoniModa-900-normal.ttf);
+    font-weight: 900;
+}
+@font-face {
+    font-family: Bodoni;
+    src: url(../fonts/BodoniModa-400-italic.ttf);
+    font-weight: 400;
+    font-style: italic;
+}
+@font-face {
+    font-family: News;
+    src: url(../fonts/Newsreader-400-normal.ttf);
+    font-weight: 400;
+}
+@font-face {
+    font-family: News;
+    src: url(../fonts/Newsreader-400-italic.ttf);
+    font-weight: 400;
+    font-style: italic;
+}
+@font-face {
+    font-family: News;
+    src: url(../fonts/Newsreader-600-normal.ttf);
+    font-weight: 600;
+}
+@font-face {
+    font-family: Jost;
+    src: url(../fonts/Jost-500-normal.ttf);
+    font-weight: 500;
+}
+@font-face {
+    font-family: Jost;
+    src: url(../fonts/Jost-600-normal.ttf);
+    font-weight: 600;
+}
+* {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+:root {
+    --paper: #e9e7e0;
+    --ink: #0b0b0a;
+    --fog: #55534e;
+    --mist: #8e8b84;
+    --u: 1px;
+}
+html,
+body {
+    width: 1920px;
+    height: 1080px;
+    background: #000;
+    overflow: hidden;
+}
+.screen {
+    position: relative;
+    width: 1920px;
+    height: 1080px;
+    background: var(--paper);
+    color: var(--ink);
+    display: flex;
+    flex-direction: column;
+    padding: 44px 84px 40px;
+    font-family: News;
+    font-size: 30px;
+    line-height: 1.3;
+}
+.vignette {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(
+        ellipse at 50% 46%,
+        rgba(0, 0, 0, 0) 52%,
+        rgba(0, 0, 0, 0.2) 82%,
+        rgba(0, 0, 0, 0.62) 100%
+    );
+    pointer-events: none;
+}
+.grain {
+    position: absolute;
+    inset: 0;
+    opacity: 0.5;
+    mix-blend-mode: multiply;
+    pointer-events: none;
+}
 /* chrome */
-.folio{display:flex;align-items:baseline;justify-content:space-between;font-family:Jost;font-weight:500;font-size:19px;letter-spacing:.2em;text-transform:uppercase;color:var(--fog)}
-.folio b{font-family:Bodoni;font-weight:900;font-size:30px;letter-spacing:0;text-transform:none;color:var(--ink)}
-.oxford{border-top:5px solid var(--ink);border-bottom:1px solid var(--ink);height:10px;flex:none;margin:12px 0 0}
-.body{flex:1;min-height:0;display:flex;flex-direction:column;padding-top:26px}
+.folio {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    font-family: Jost;
+    font-weight: 500;
+    font-size: 19px;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--fog);
+}
+.folio b {
+    font-family: Bodoni;
+    font-weight: 900;
+    font-size: 30px;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--ink);
+}
+.oxford {
+    border-top: 5px solid var(--ink);
+    border-bottom: 1px solid var(--ink);
+    height: 10px;
+    flex: none;
+    margin: 12px 0 0;
+}
+.body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding-top: 26px;
+}
 /* components */
-.row{display:flex;flex-direction:row;gap:40px;min-width:0}
-.col{display:flex;flex-direction:column;gap:14px;min-width:0}
-.h1{font-family:Bodoni;font-weight:900;font-size:118px;line-height:.95;letter-spacing:-.015em}
-.h2{font-family:Bodoni;font-weight:700;font-size:64px;line-height:1.02;letter-spacing:-.01em}
-.h3{font-family:Bodoni;font-weight:700;font-size:42px;line-height:1.08}
-.h4{font-family:Jost;font-weight:600;font-size:22px;letter-spacing:.24em;text-transform:uppercase}
-.h5{font-family:Jost;font-weight:500;font-size:19px;letter-spacing:.2em;text-transform:uppercase;color:var(--fog)}
-.cap{font-family:News;font-style:italic;font-size:24px;color:var(--fog)}
-.em{font-style:italic}.strong{font-weight:600}
-.divh{border-top:1px solid var(--ink);height:0;flex:none}
-.divv{border-left:1px solid var(--ink);width:0;align-self:stretch;flex:none}
-.card{border:2px solid var(--ink);padding:5px;display:flex}
-.card>.in{border:1px solid var(--ink);padding:22px 28px;flex:1;display:flex;flex-direction:column;gap:12px;min-width:0}
-.list{display:flex;flex-direction:column}
-.list>*{padding:13px 0;border-top:1px solid rgba(11,11,10,.55)}
-.list>*:first-child{border-top:2px solid var(--ink)}
-.list>*:last-child{border-bottom:2px solid var(--ink)}
-.icon{width:1.25em;height:1.25em;flex:none;fill:var(--ink)}
-.img{background:#222;border:1px solid var(--ink);filter:grayscale(1) contrast(1.15)}
-.num{font-variant-numeric:tabular-nums}
-.badge{background:var(--ink);color:var(--paper);font-family:Jost;font-weight:600;font-size:24px;min-width:84px;text-align:center;padding:3px 10px;letter-spacing:.04em}
+.row {
+    display: flex;
+    flex-direction: row;
+    gap: 40px;
+    min-width: 0;
+}
+.col {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+}
+.h1 {
+    font-family: Bodoni;
+    font-weight: 900;
+    font-size: 118px;
+    line-height: 0.95;
+    letter-spacing: -0.015em;
+}
+.h2 {
+    font-family: Bodoni;
+    font-weight: 700;
+    font-size: 64px;
+    line-height: 1.02;
+    letter-spacing: -0.01em;
+}
+.h3 {
+    font-family: Bodoni;
+    font-weight: 700;
+    font-size: 42px;
+    line-height: 1.08;
+}
+.h4 {
+    font-family: Jost;
+    font-weight: 600;
+    font-size: 22px;
+    letter-spacing: 0.24em;
+    text-transform: uppercase;
+}
+.h5 {
+    font-family: Jost;
+    font-weight: 500;
+    font-size: 19px;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--fog);
+}
+.cap {
+    font-family: News;
+    font-style: italic;
+    font-size: 24px;
+    color: var(--fog);
+}
+.em {
+    font-style: italic;
+}
+.strong {
+    font-weight: 600;
+}
+.divh {
+    border-top: 1px solid var(--ink);
+    height: 0;
+    flex: none;
+}
+.divv {
+    border-left: 1px solid var(--ink);
+    width: 0;
+    align-self: stretch;
+    flex: none;
+}
+.card {
+    border: 2px solid var(--ink);
+    padding: 5px;
+    display: flex;
+}
+.card > .in {
+    border: 1px solid var(--ink);
+    padding: 22px 28px;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+}
+.list {
+    display: flex;
+    flex-direction: column;
+}
+.list > * {
+    padding: 13px 0;
+    border-top: 1px solid rgba(11, 11, 10, 0.55);
+}
+.list > *:first-child {
+    border-top: 2px solid var(--ink);
+}
+.list > *:last-child {
+    border-bottom: 2px solid var(--ink);
+}
+.icon {
+    width: 1.25em;
+    height: 1.25em;
+    flex: none;
+    fill: var(--ink);
+}
+.img {
+    background: #222;
+    border: 1px solid var(--ink);
+    filter: grayscale(1) contrast(1.15);
+}
+.num {
+    font-variant-numeric: tabular-nums;
+}
+.badge {
+    background: var(--ink);
+    color: var(--paper);
+    font-family: Jost;
+    font-weight: 600;
+    font-size: 24px;
+    min-width: 84px;
+    text-align: center;
+    padding: 3px 10px;
+    letter-spacing: 0.04em;
+}
