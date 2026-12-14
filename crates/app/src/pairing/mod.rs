@@ -365,7 +365,11 @@ impl Projector {
                             .font_weight(FontWeight::BOLD)
                             .truncate(),
                     )
-                    .child(layout.label(565., 33., status).font_family("Futura"));
+                    .child(
+                        layout
+                            .label(if title.is_empty() { 425. } else { 565. }, 33., status)
+                            .font_family("Futura"),
+                    );
             }
             Card::Pair {
                 code,

@@ -10,7 +10,11 @@ const LENGTH: f32 = 1.28;
 pub enum Camera {
     #[default]
     Home,
-    Entering(Instant),
+    Moving {
+        since: Instant,
+        from: f32,
+        returning: bool,
+    },
     Inside,
 }
 
@@ -30,31 +34,59 @@ impl Camera {
         h: f32,
         reduced: bool,
     ) -> Option<Shot> {
-        match view {
-            View::Home => {
-                *self = Self::Home;
-                None
+        let returning = match view {
+            View::Home => true,
+            View::Live => false,
+            View::Hold => {
+                // A prompt or a new load supersedes an outgoing still immediately.
+                if self.returning() {
+                    *self = Self::Home;
+                }
+                return None;
             }
-            View::Hold => None,
-            View::Live => self.enter(now, w, h, reduced),
-        }
-    }
-
-    // Staying inside is important: moving the selection, updating artwork,
-    // starting playback during sharing and seeking must not replay the zoom.
-    fn enter(&mut self, now: Instant, w: f32, h: f32, reduced: bool) -> Option<Shot> {
-        let start = match *self {
-            Self::Home => now,
-            Self::Entering(start) => start,
-            Self::Inside => return None,
         };
-        let elapsed = now.duration_since(start).as_secs_f32();
-        if reduced || elapsed >= LENGTH || Layout::fit(w, h).0 < 0.5 {
-            *self = Self::Inside;
+        // Use the very same path and film cadence in both directions. If the
+        // destination changes midway, reverse at the current camera position.
+        let position = match *self {
+            Self::Home => 0.,
+            Self::Inside => LENGTH,
+            Self::Moving {
+                since,
+                from,
+                returning,
+            } => {
+                let elapsed = now.duration_since(since).as_secs_f32();
+                (if returning {
+                    from - elapsed
+                } else {
+                    from + elapsed
+                })
+                .clamp(0., LENGTH)
+            }
+        };
+        let target = if returning { 0. } else { LENGTH };
+        if position == target || reduced || Layout::fit(w, h).0 < 0.5 {
+            *self = if returning { Self::Home } else { Self::Inside };
             return None;
         }
-        *self = Self::Entering(start);
-        Some(Shot::at(w, h, elapsed))
+        if !matches!(self, Self::Moving { returning: direction, .. } if *direction == returning) {
+            *self = Self::Moving {
+                since: now,
+                from: position,
+                returning,
+            };
+        }
+        Some(Shot::at(w, h, position))
+    }
+
+    pub fn returning(&self) -> bool {
+        matches!(
+            self,
+            Self::Moving {
+                returning: true,
+                ..
+            }
+        )
     }
 }
 
@@ -161,26 +193,34 @@ mod tests {
     fn only_a_new_departure_moves_the_camera() {
         let t = Instant::now();
         let mut camera = Camera::Home;
-        assert!(camera.enter(t, 1120., 680., false).is_some());
+        assert!(camera.update(View::Live, t, 1120., 680., false).is_some());
         assert!(
             camera
-                .enter(t + Duration::from_secs(1), 1120., 680., false)
+                .update(View::Live, t + Duration::from_secs(1), 1120., 680., false)
                 .unwrap()
                 .phase
                 > 0.7
         );
         assert!(
             camera
-                .enter(t + Duration::from_secs(2), 1120., 680., false)
+                .update(View::Live, t + Duration::from_secs(2), 1120., 680., false)
                 .is_none()
         );
         assert!(
             camera
-                .enter(t + Duration::from_secs(5), 1120., 680., false)
+                .update(View::Live, t + Duration::from_secs(5), 1120., 680., false)
                 .is_none()
         );
-        assert!(Camera::Home.enter(t, 1120., 680., true).is_none());
-        assert!(Camera::Home.enter(t, 600., 400., false).is_none());
+        assert!(
+            Camera::Home
+                .update(View::Live, t, 1120., 680., true)
+                .is_none()
+        );
+        assert!(
+            Camera::Home
+                .update(View::Live, t, 600., 400., false)
+                .is_none()
+        );
     }
 
     #[test]
@@ -203,8 +243,36 @@ mod tests {
         assert!(update(View::Live, 12).is_none());
         assert!(update(View::Hold, 13).is_none());
         assert!(update(View::Live, 15).is_none());
-        assert!(update(View::Home, 16).is_none());
-        assert_eq!(update(View::Live, 17).unwrap().mono, 1.);
+        assert_eq!(update(View::Home, 16).unwrap().phase, 1.);
+        assert!(update(View::Home, 18).is_none());
+        assert_eq!(update(View::Live, 19).unwrap().mono, 1.);
+    }
+
+    #[test]
+    fn stop_retraces_the_exact_path_and_can_be_interrupted() {
+        let start = Instant::now();
+        let mut camera = Camera::Home;
+        let mut step =
+            |view, ms| camera.update(view, start + Duration::from_millis(ms), 1120., 680., false);
+        step(View::Live, 0);
+        let forward = step(View::Live, 480).unwrap();
+        assert!(step(View::Live, 1500).is_none());
+        assert_eq!(step(View::Home, 2000).unwrap().mono, 0.);
+        let back = step(View::Home, 2800).unwrap();
+        assert_eq!(forward.phase, back.phase);
+        assert_eq!(forward.booth.x, back.booth.x);
+        assert_eq!(step(View::Live, 2800).unwrap().width, back.width);
+        let interrupted = step(View::Live, 3010).unwrap();
+        assert_eq!(step(View::Home, 3010).unwrap().width, interrupted.width);
+        assert!(step(View::Home, 4000).is_none());
+        assert!(matches!(camera, Camera::Home));
+        camera = Camera::Inside;
+        assert!(
+            camera
+                .update(View::Home, start, 1120., 680., true)
+                .is_none()
+        );
+        assert!(matches!(camera, Camera::Home));
     }
 
     #[test]

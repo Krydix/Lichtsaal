@@ -9,8 +9,8 @@ impl VideoOutput for Screen {
     fn play(&self, source: &str, title: Option<&str>, start_seconds: f64) -> anyhow::Result<()> {
         self.0.play(source, title, start_seconds, None)
     }
-    fn play_with_audio(&self, source: &str, audio_url: &str, start: f64) -> anyhow::Result<()> {
-        self.0.play(source, None, start, Some(audio_url))
+    fn play_with_audio(&self, source: &str, audio_url: &str, start: f64, title: Option<&str>) -> anyhow::Result<()> {
+        self.0.play(source, title, start, Some(audio_url))
     }
     fn stop(&self) -> anyhow::Result<()> {
         self.0.stop()

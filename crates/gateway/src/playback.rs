@@ -23,7 +23,7 @@ use crate::player::{InputAction, LibraryNowPlaying, Player, image_url};
 use crate::sponsorblock::{SponsorBlock, next_skip};
 use crate::state::{self, AppState, PlayerChoice};
 use crate::tracking::{Tracking, WatchEvent, watch_payload};
-use crate::youtube::{YtDlp, normalize_video};
+use crate::youtube::{ResolvedStream, YtDlp, normalize_video};
 use crate::{GatewayConfig, LibraryKind};
 use tokio_util::sync::CancellationToken;
 
@@ -468,7 +468,7 @@ impl Core {
             core.poll_now.notify_one();
         });
         let started: Result<bool> = async {
-            let (stream_url, audio_url, chapters) = tokio::select! {
+            let ResolvedStream { url: stream_url, audio: audio_url, chapters, title } = tokio::select! {
                 _ = cancel.cancelled() => return Ok(false),
                 result = self.ytdlp.resolve_streams(&video_id, separate_audio) => result?,
             };
@@ -477,22 +477,31 @@ impl Core {
             if !current() {
                 return Ok(false);
             }
+            let selected = self.runtime.lock().app.now_playing.as_ref()
+                .and_then(|item| item["title"].as_str()).map(str::to_owned);
+            let name = selected.as_deref().into_iter().chain(title.as_deref()).map(str::trim)
+                .find(|name| !name.is_empty() && *name != "Untitled video" && !name.contains("://") && !name.contains('\0'));
             if self.player.separate_audio() {
                 // The built-in player reads through this server, which fetches upstream in
                 // pieces and so gets far ahead of playback.
                 let local = |url: &str| format!("{}{}", self.config.public_base_url, self.streams.register(url));
                 let audio = audio_url.as_deref().map(local);
-                self.player.play_stream(&local(&stream_url), audio.as_deref(), start).await?;
+                self.player.play_stream(&local(&stream_url), audio.as_deref(), start, name).await?;
             } else {
-                self.player.play_stream(&stream_url, audio_url.as_deref(), start).await?;
+                self.player.play_stream(&stream_url, audio_url.as_deref(), start, name).await?;
             }
             {
                 let mut runtime = self.runtime.lock();
                 if runtime.play_generation != generation {
                     return Ok(false);
                 }
-                if let Some(item) = &mut runtime.app.now_playing && !chapters.is_empty() {
-                    item["chapters"] = Value::Array(chapters);
+                if let Some(item) = &mut runtime.app.now_playing {
+                    if !chapters.is_empty() {
+                        item["chapters"] = Value::Array(chapters);
+                    }
+                    if let Some(name) = name {
+                        item["title"] = json!(name);
+                    }
                 }
                 runtime.youtube_started = true;
                 // Only now is the player on this video, so only now do its segments apply.

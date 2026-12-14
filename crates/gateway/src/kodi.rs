@@ -459,7 +459,7 @@ impl Player for KodiPlayer {
         self.rpc("Player.Open", Some(json!({ "item": { "file": url } }))).await.map(drop)
     }
 
-    async fn play_stream(&self, url: &str, _audio: Option<&str>, start: f64) -> Result<()> {
+    async fn play_stream(&self, url: &str, _audio: Option<&str>, start: f64, _title: Option<&str>) -> Result<()> {
         if start <= 0. {
             return self.play_url(url).await;
         }

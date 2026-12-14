@@ -142,7 +142,7 @@ mod tests {
         let player = Player::new().unwrap();
         let projecting = Arc::new(AtomicBool::new(true));
         let receiver = start(player.clone(), projecting.clone()).unwrap();
-        player.play(path.to_str().unwrap(), None, 0., None).unwrap();
+        player.play(path.to_str().unwrap(), Some("Lichtsaal, Teil 1 — 35 mm"), 0., None).unwrap();
         let wait = |active| {
             let start = Instant::now();
             while start.elapsed() < Duration::from_secs(8) {
@@ -166,6 +166,7 @@ mod tests {
         };
         wait(true);
         assert!(matches!(receiver.borrow().picture, Some(Picture::Image(_))));
+        assert_eq!(receiver.borrow().state.title, "Lichtsaal, Teil 1 — 35 mm");
         let first = receiver.borrow().state.position;
         projecting.store(false, Ordering::Relaxed);
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -173,6 +174,12 @@ mod tests {
             let frame = receiver.borrow();
             assert!(frame.error.is_none());
             if frame.state.position > first + 0.05 && frame.picture.is_some() {
+                #[cfg(target_os = "macos")]
+                if let Some(Picture::Metal(picture)) = &frame.picture {
+                    let still = picture.monochrome().expect("retain the last projected frame");
+                    assert_eq!(still.dimensions(), (320, 180));
+                    assert!(still.pixels().all(|p| p[0] == p[1] && p[1] == p[2] && p[3] == 255));
+                }
                 break;
             }
             assert!(Instant::now() < deadline, "playback stalled after the projection");

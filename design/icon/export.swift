@@ -6,9 +6,9 @@ let artwork = NSImage(byReferencingFile: "design/icon/projector.png")!
 precondition(artwork.isValid && artwork.size.width == artwork.size.height)
 
 func export(_ size: Int, _ path: String, dock: Bool = false) throws {
-    let alpha: CGImageAlphaInfo = dock ? .premultipliedLast : .noneSkipLast
+    let alpha: CGImageAlphaInfo = dock ? .premultipliedLast : .none
     let bitmap = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
-        bytesPerRow: size * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bytesPerRow: size * (dock ? 2 : 1), space: CGColorSpace(name: CGColorSpace.genericGrayGamma2_2)!,
         bitmapInfo: alpha.rawValue)!
     let context = NSGraphicsContext(cgContext: bitmap, flipped: false)
     NSGraphicsContext.saveGraphicsState()

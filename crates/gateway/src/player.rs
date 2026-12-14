@@ -144,7 +144,7 @@ pub trait Player: Send + Sync {
         false
     }
     /// Play a network stream whose sound may be a separate URL.
-    async fn play_stream(&self, url: &str, audio_url: Option<&str>, start: f64) -> Result<()> {
+    async fn play_stream(&self, url: &str, audio_url: Option<&str>, start: f64, _title: Option<&str>) -> Result<()> {
         let _ = audio_url;
         self.play_url(url).await?;
         if start > 0. { self.seek(start).await?; }

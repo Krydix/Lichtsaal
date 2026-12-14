@@ -4,7 +4,7 @@ The projector greets people as they enter the room. Once someone shares a title,
 
 ## Pairing
 
-[Preview the home screen and camera move](Lichtsaal-Home.mp4). This animation uses the app’s layer masks, camera coordinates and timing with a simulated shared screen. In the app, the live browser or decoded video occupies that space. The projector stays home until someone explicitly shares or starts playback.
+[Preview the move into the screen and back to the projector](Lichtsaal-Home.mp4). This animation uses the app’s layer masks, camera coordinates and timing with a simulated shared screen. In the app, the live browser or decoded video occupies that space. The projector stays home until someone explicitly shares or starts playback.
 
 [Watch the second projector study](Lichtsaal-Reel-02.mp4). The soundtrack and animated film transport run for 12 seconds. The film wraps onto the spools behind the spokes. Light builds from a view of the empty theatre, with a bright lamp strike and softer flicker after the countdown.
 

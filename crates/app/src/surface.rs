@@ -104,3 +104,41 @@ impl Drop for Transfer {
         unsafe { VTPixelTransferSessionInvalidate(&self.session) }
     }
 }
+
+impl Picture {
+    /// Capture just the luminance of the last displayed full-range NV12 frame
+    /// for the return to the theatre. No readback during ordinary playback.
+    pub fn monochrome(&self) -> Option<image::RgbaImage> {
+        let frame = &self.0;
+        let flags = CVPixelBufferLockFlags::ReadOnly;
+        let width = CVPixelBufferGetWidthOfPlane(frame, 0);
+        let height = CVPixelBufferGetHeightOfPlane(frame, 0);
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(frame, 0);
+        if width == 0 || height == 0 || stride < width {
+            return None;
+        }
+        // Keep a single still, bounded even when the stream is 4K or 8K.
+        let step = width.div_ceil(1920).max(height.div_ceil(1080));
+        let (w, h) = (width.div_ceil(step), height.div_ceil(step));
+        let mut pixels = image::RgbaImage::new(w as u32, h as u32);
+        // SAFETY: Transfer creates full-range NV12 buffers. Plane zero has one
+        // byte per pixel. The retained buffer is immutable, each sampled row is
+        // within the plane, and the read lock covers the entire copy.
+        unsafe {
+            if CVPixelBufferLockBaseAddress(frame, flags) != 0 {
+                return None;
+            }
+            let base = CVPixelBufferGetBaseAddressOfPlane(frame, 0).cast::<u8>();
+            if !base.is_null() {
+                for (y, dest) in pixels.as_mut().chunks_exact_mut(w * 4).enumerate() {
+                    let row = std::slice::from_raw_parts(base.add(y * step * stride), width);
+                    for (grey, pixel) in row.iter().step_by(step).zip(dest.as_chunks_mut::<4>().0) {
+                        *pixel = [*grey, *grey, *grey, 255];
+                    }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(frame, flags);
+            (!base.is_null()).then_some(pixels)
+        }
+    }
+}

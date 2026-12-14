@@ -78,9 +78,9 @@ pub trait VideoOutput: Send + Sync {
     fn play(&self, source: &str, title: Option<&str>, start_seconds: f64) -> anyhow::Result<()>;
     /// Play a network stream whose sound is a second URL. Outputs that cannot
     /// combine two streams play the picture alone.
-    fn play_with_audio(&self, source: &str, audio_url: &str, start: f64) -> anyhow::Result<()> {
+    fn play_with_audio(&self, source: &str, audio_url: &str, start: f64, title: Option<&str>) -> anyhow::Result<()> {
         let _ = audio_url;
-        self.play(source, None, start)
+        self.play(source, title, start)
     }
     fn stop(&self) -> anyhow::Result<()>;
     fn set_paused(&self, paused: bool) -> anyhow::Result<()>;
@@ -1471,20 +1471,20 @@ impl Player for LocalPlayer {
     }
 
     async fn play_url(&self, url: &str) -> Result<()> {
-        self.play_stream(url, None, 0.).await
+        self.play_stream(url, None, 0., None).await
     }
 
     fn separate_audio(&self) -> bool {
         true
     }
 
-    async fn play_stream(&self, url: &str, audio_url: Option<&str>, start: f64) -> Result<()> {
+    async fn play_stream(&self, url: &str, audio_url: Option<&str>, start: f64, title: Option<&str>) -> Result<()> {
         let inner = &self.inner;
         let output = inner.output()?;
         let changed = inner.finish_current(&output.state(), false);
         let played = match audio_url {
-            Some(audio) => output.play_with_audio(url, audio, start),
-            None => output.play(url, None, start),
+            Some(audio) => output.play_with_audio(url, audio, start, title),
+            None => output.play(url, title, start),
         };
         if changed {
             inner.save_watch().await;
@@ -1915,8 +1915,8 @@ impl Player for SwitchPlayer {
         self.active().separate_audio()
     }
 
-    async fn play_stream(&self, url: &str, audio_url: Option<&str>, start: f64) -> Result<()> {
-        self.active().play_stream(url, audio_url, start).await
+    async fn play_stream(&self, url: &str, audio_url: Option<&str>, start: f64, title: Option<&str>) -> Result<()> {
+        self.active().play_stream(url, audio_url, start, title).await
     }
 
     async fn play_library_item(&self, kind: LibraryKind, id: i64, resume: bool) -> Result<()> {

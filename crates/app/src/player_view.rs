@@ -32,14 +32,19 @@ pub struct PlayerView {
     projector: pairing::Projector,
     camera: Camera,
     projecting: Arc<AtomicBool>,
-    scene: crate::browse::Scene,
+    scene: Arc<crate::browse::Scene>,
+    // Retain only the last presented picture or shared page. Playback and
+    // sharing stop immediately, even while the camera is backing out.
+    last_picture: Option<Picture>,
+    last_share: Option<Arc<crate::browse::Scene>>,
+    return_gray: Option<Arc<RenderImage>>,
     painted_art: Vec<Arc<RenderImage>>,
     /// QR code of `address`, for opening the remote on a phone.
     code: Option<Arc<RenderImage>>,
     latest: Update,
     painted: Option<Arc<RenderImage>>,
     /// Last mouse movement or key press; the play bar hides once this is old enough.
-    activity: Instant,
+    activity: Option<Instant>,
     /// Where the pointer last was, to tell real movement from re-sent positions.
     pointer: Option<Point<Pixels>>,
     bar_visible: bool,
@@ -98,7 +103,7 @@ impl PlayerView {
                     let scene = updates.borrow_and_update().clone();
                     if view
                         .update(cx, |v: &mut Self, cx| {
-                            v.scene = scene;
+                            v.scene = Arc::new(scene);
                             cx.notify();
                         })
                         .is_err()
@@ -145,11 +150,14 @@ impl PlayerView {
             camera: Camera::Home,
             projecting,
             scene: Default::default(),
+            last_picture: None,
+            last_share: None,
+            return_gray: None,
             painted_art: Vec::new(),
             code,
             latest: Update::default(),
             painted: None,
-            activity: Instant::now(),
+            activity: None,
             pointer: None,
             bar_visible: true,
             drag_from: None,
@@ -161,24 +169,23 @@ impl PlayerView {
 
     /// Brings the play bar back and restarts its hide countdown.
     fn wake(&mut self, cx: &mut Context<Self>) {
-        self.activity = Instant::now();
+        self.activity = Some(Instant::now());
         if !self.bar_visible {
             cx.notify();
         }
     }
 
     /// True when the state changed in a way only a command explains: play/pause, volume,
-    /// mute, a new title, or a seek. The remote drives the player directly, so this is how
+    /// mute, or a seek. The remote drives the player directly, so this is how
     /// its input is noticed here.
     fn commanded(&self, state: &PlayerState) -> bool {
         let Some((before, at)) = &self.seen else { return false };
         let moved = state.position - before.position;
         let seeked = moved < -1.0 || moved > at.elapsed().as_secs_f64() * 4.0 + 2.0;
-        state.active
+        state.active && before.active && state.title == before.title
             && (state.paused != before.paused
                 || state.muted != before.muted
                 || state.volume != before.volume
-                || state.title != before.title
                 || seeked)
     }
 
@@ -291,11 +298,31 @@ impl PlayerView {
     }
 }
 
-fn video(picture: &Picture, mono: f32) -> Div {
+/// mpv sometimes reports the local proxy URL (or just its token) while opening a stream.
+fn display_title(raw: &str) -> &str {
+    let title = raw.trim();
+    if title.contains("://") || title.contains("/api/stream/") || title.starts_with("videoplayback?")
+        || (title.len() == 32 && title.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        ""
+    } else {
+        title
+    }
+}
+
+fn show_controls(state: &PlayerState, moving: bool, has_video: bool, requested: bool) -> bool {
+    state.active && !moving && ((state.paused && has_video) || (requested && (has_video || state.duration > 0.)))
+}
+
+fn video(picture: &Picture, mono: f32, _return_gray: Option<&Arc<RenderImage>>) -> Div {
     let frame = div().relative().size_full().bg(rgb(0x000000));
     match picture {
         #[cfg(target_os = "macos")]
-        Picture::Metal(surface) => frame.child(gpui::surface(surface.0.clone()).size_full()),
+        Picture::Metal(surface) => frame
+            .child(gpui::surface(surface.0.clone()).size_full())
+            .children(_return_gray.map(|gray| {
+                img(gray.clone()).absolute().inset_0().size_full().object_fit(ObjectFit::Contain).opacity(mono)
+            })),
         Picture::Image(data) => {
             let layer = || img(data.clone()).size_full().object_fit(ObjectFit::Contain);
             frame.child(layer().grayscale(mono == 1.)).when(mono > 0. && mono < 1., |d| {
@@ -307,48 +334,16 @@ fn video(picture: &Picture, mono: f32) -> Div {
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Minimized windows may skip many scene updates. Retain only artwork
-        // from the last render, not every intermediate thumbnail.
-        self.painted_art.retain(|image| {
-            let present = self.scene.images.values().any(|next| Arc::ptr_eq(next, image));
-            if !present {
-                cx.drop_image(image.clone(), Some(window));
-            }
-            present
-        });
         let state = self.latest.state.clone();
-        // Retire only images that actually reached GPUI. Several worker
-        // notifications may have been coalesced before this render.
-        if let Some(old) = self.painted.take()
-            && !matches!(&self.latest.picture,Some(Picture::Image(new)) if Arc::ptr_eq(&old,new))
-        {
-            cx.drop_image(old, Some(window));
-        }
-        if let Some(Picture::Image(frame)) = &self.latest.picture {
-            self.painted = Some(frame.clone());
-        }
         if state.active {
             self.show_admin = false;
         }
         let progress = if state.duration > 0.0 { (state.position / state.duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
 
-        if self.commanded(&state) {
-            self.activity = Instant::now();
-        }
-        self.seen = Some((state.clone(), Instant::now()));
-        // The bar stays up whenever nothing is playing, and briefly after any activity.
-        let was_visible = self.bar_visible;
-        self.bar_visible = !state.active || state.paused || self.activity.elapsed() < BAR_LINGER;
-        // The pointer goes away together with the bar, and any movement brings both back.
-        if was_visible && !self.bar_visible {
-            self.hide_pointer(window);
-        }
-
         let display = &self.scene.display;
-        let shared = display.browse.as_deref().filter(|_| {
-            !state.active && !self.show_admin && self.scene.next.is_none() && display.phones > 0
-        });
-        let live = self.latest.picture.is_some() || shared.is_some();
+        let sharing = !state.active && !self.show_admin && self.scene.next.is_none()
+            && display.phones > 0 && display.browse.is_some();
+        let live = self.latest.picture.is_some() || sharing;
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let reduced = cx.reduce_motion() || ((!live || !matches!(self.camera, Camera::Inside)) && pairing::reduce_motion());
@@ -360,7 +355,48 @@ impl Render for PlayerView {
         } else {
             pairing::View::Home
         };
+        if matches!(view, pairing::View::Home) && self.last_picture.is_none() && self.last_share.is_none() {
+            // No still to retreat from after a separate prompt such as Up Next.
+            self.camera = Camera::Home;
+        }
+        #[cfg(target_os = "macos")]
+        let was_returning = self.camera.returning();
         let shot = self.camera.update(view, Instant::now(), w, h, reduced);
+        let returning = self.camera.returning();
+        if !returning {
+            // libmpv can clear the surface one event before it goes idle.
+            // Keep the frame through that gap without painting it over loading UI.
+            if self.latest.picture.is_some() || !state.active {
+                self.last_picture = self.latest.picture.clone();
+            }
+            self.last_share = sharing.then(|| self.scene.clone());
+            if let Some(gray) = self.return_gray.take() {
+                cx.drop_image(gray, Some(window));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if returning && !was_returning && let Some(Picture::Metal(frame)) = &self.last_picture {
+            self.return_gray = frame.monochrome().map(|pixels| Arc::new(RenderImage::new(smallvec![Frame::new(pixels)])));
+        }
+        let picture = if returning { self.last_picture.as_ref() } else { self.latest.picture.as_ref() };
+        let scene = self.last_share.as_deref().unwrap_or(&self.scene);
+        let shared = self.last_share.as_ref().and_then(|s| s.display.browse.as_deref());
+        // Retire textures only after the final frame of the retreat.
+        self.painted_art.retain(|image| {
+            let present = scene.images.values().any(|next| Arc::ptr_eq(next, image));
+            if !present {
+                cx.drop_image(image.clone(), Some(window));
+            }
+            present
+        });
+        if let Some(old) = self.painted.take()
+            && !matches!(&self.last_picture,Some(Picture::Image(new)) if Arc::ptr_eq(&old,new))
+        {
+            cx.drop_image(old, Some(window));
+        }
+        if let Some(Picture::Image(frame)) = &self.last_picture {
+            self.painted = Some(frame.clone());
+        }
         self.projecting.store(!matches!(self.camera, Camera::Inside) && !reduced, Ordering::Relaxed);
         if shot.is_some() {
             window.request_animation_frame();
@@ -369,9 +405,21 @@ impl Render for PlayerView {
         if state.active || self.scene.next.is_some() || self.show_admin || display.phones > 0 || display.invite {
             self.projector.skip_intro();
         }
-        // Keep transport available for audio-only playback on the home screen.
-        let show_bar = state.active && self.bar_visible && shot.is_none()
-            && (!matches!(self.camera, Camera::Home) || (state.duration > 0. && state.width == 0));
+        // Loading, metadata updates and the camera move are not requests for
+        // controls. Discard earlier activity so the bar cannot flash on landing.
+        let was_visible = self.bar_visible;
+        let has_video = self.latest.picture.is_some();
+        if !state.active || shot.is_some() || self.seen.as_ref().is_none_or(|(prev, _)| !prev.active || state.title != prev.title) {
+            self.activity = None;
+        } else if self.commanded(&state) && has_video {
+            self.activity = Some(Instant::now());
+        }
+        self.seen = Some((state.clone(), Instant::now()));
+        let requested = self.activity.is_some_and(|at| at.elapsed() < BAR_LINGER);
+        self.bar_visible = show_controls(&state, shot.is_some(), has_video, requested);
+        if (was_visible || shot.is_some()) && !self.bar_visible && has_video {
+            self.hide_pointer(window);
+        }
         let stage = div()
             .relative()
             .size_full()
@@ -385,20 +433,21 @@ impl Render for PlayerView {
             Some(s) => s.compose(content),
             None => content,
         };
-        let stage = match (&self.latest.picture, &self.error, shared) {
-            (Some(picture), _, _) => stage.child(project(video(picture, mono))),
+        let stage = match (picture, &self.error, shared) {
+            (Some(picture), _, _) => stage.child(project(video(picture, mono, self.return_gray.as_ref()))),
             (_, Some(error), _) => stage.child(div().text_color(rgb(0xff8a80)).child(error.clone())),
             (_, _, Some(page)) => {
-                self.painted_art = self.scene.images.values().cloned().collect();
-                stage.child(project(self.scene.render(page, width, height, mono)))
+                self.painted_art = scene.images.values().cloned().collect();
+                stage.child(project(scene.render(page, width, height, mono)))
             }
             _ if state.active => {
+                let title = display_title(&state.title);
                 let status = if state.paused { "Paused" } else if state.duration > 0. && state.width == 0 { "Playing" } else { "Loading…" };
                 if matches!(self.camera, Camera::Home) {
-                    stage.child(self.projector.render(window, Card::Waiting { title: &state.title, status }, reduced))
+                    stage.child(self.projector.render(window, Card::Waiting { title, status }, reduced))
                 } else {
                     stage.child(div().flex().flex_col().items_center().gap_2().px_8()
-                        .child(div().text_2xl().text_color(rgb(0xe6e8ec)).child(state.title.clone()))
+                        .when(!title.is_empty(), |d| d.child(div().text_2xl().text_color(rgb(0xe6e8ec)).child(title.to_owned())))
                         .child(div().text_color(rgb(0x8a8f98)).child(status)))
                 }
             }
@@ -495,8 +544,8 @@ impl Render for PlayerView {
             .on_mouse_move(cx.listener(Self::pointer_moved))
             .child(stage)
             .children(notice)
-            .children(show_bar.then_some(bar))
-            .children(((state.active || shared.is_some()) && display.invite).then(|| {
+            .children(self.bar_visible.then_some(bar))
+            .children(((state.active || sharing) && display.invite).then(|| {
                 div()
                     .absolute()
                     .top_4()
@@ -516,6 +565,27 @@ impl Render for PlayerView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controls_are_hidden_during_the_move_and_until_requested() {
+        let mut state = PlayerState { active: true, duration: 123., ..Default::default() };
+        assert!(!show_controls(&state, false, false, false));
+        assert!(!show_controls(&state, true, true, true));
+        assert!(!show_controls(&state, false, true, false));
+        assert!(show_controls(&state, false, true, true));
+        state.paused = true;
+        assert!(!show_controls(&state, true, true, true));
+        assert!(show_controls(&state, false, true, false));
+    }
+
+    #[test]
+    fn loading_card_never_shows_stream_addresses_or_proxy_tokens() {
+        for name in ["http://localhost:8095/api/stream/abc", "https://cdn.example/video?id=1",
+            "/api/stream/123", "00112233445566778899aabbccddeeff", "videoplayback?secret=1"] {
+            assert_eq!(display_title(name), "");
+        }
+        assert_eq!(display_title("  Lichtsaal, Teil 2  "), "Lichtsaal, Teil 2");
+    }
 
     #[test]
     fn pairing_qr_keeps_every_module_and_a_four_module_white_border() {

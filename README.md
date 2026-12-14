@@ -53,7 +53,9 @@ For settings, press **P** while the Mac player is idle. Enter the ten-digit admi
 
 The projector is the Mac home screen. A silent countdown plays once at startup, then the QR code appears. Pairing replaces it with “What should we watch?” and a live count of connected remotes. Everyone can browse privately.
 
-To share, tap the screen icon on the phone and choose **Show on TV**. Sharing or starting a video from home brings the live picture onto the cinema screen in black and white. The camera moves through the theatre as color returns. Streams wait for their first frame. Reduce Motion skips the animation.
+To share, tap the screen icon on the phone and choose **Show on TV**. Sharing or starting a video from home brings the live picture onto the cinema screen in black and white. The camera moves through the theatre as color returns. The camera waits for the first video frame and keeps the progress bar hidden throughout the move. Reduce Motion skips the animation.
+
+Stopping playback or ending a share pulls the camera back to the projector. If someone is still sharing when playback stops, their shared page stays on screen.
 
 As you scroll through Library, Requests or YouTube, the Mac shows the focused title and nearby picks. Open a movie or series for the synopsis and episodes. The TV uses a native Rust layout. Settings, typed search text and private account controls stay on the phone.
 

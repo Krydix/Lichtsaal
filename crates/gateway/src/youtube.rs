@@ -217,10 +217,16 @@ fn chapters_from_output(stdout: &str) -> Vec<Value> {
         .collect()
 }
 
+#[derive(Clone, Debug)]
+pub struct ResolvedStream {
+    pub chapters: Vec<Value>,
+    pub url: String,
+    pub audio: Option<String>,
+    pub title: Option<String>,
+}
+
 struct CachedStream {
-    chapters: Vec<Value>,
-    url: String,
-    audio: Option<String>,
+    stream: ResolvedStream,
     expires_at: Instant,
 }
 
@@ -402,14 +408,14 @@ impl YtDlp {
     /// Resolve a direct, single-file stream URL (cached for 15 minutes).
     #[cfg(test)]
     pub async fn resolve_stream(&self, video_id: &str) -> Result<String> {
-        Ok(self.resolve_streams(video_id, false).await?.0)
+        Ok(self.resolve_streams(video_id, false).await?.url)
     }
 
     /// Resolve direct stream URLs (cached for 15 minutes). With `separate_audio`
     /// the picture and the sound may come as two URLs, which is the only way
     /// YouTube serves most videos above 360p; without it a single muxed file
     /// is required.
-    pub async fn resolve_streams(&self, video_id: &str, separate_audio: bool) -> Result<(String, Option<String>, Vec<Value>)> {
+    pub async fn resolve_streams(&self, video_id: &str, separate_audio: bool) -> Result<ResolvedStream> {
         if !is_video_id(video_id) {
             bail!("A valid YouTube video is required.");
         }
@@ -418,7 +424,7 @@ impl YtDlp {
             .map_err(|_| anyhow!("Video lookup timed out. Try again."))?
     }
 
-    async fn lookup(&self, video_id: &str, separate_audio: bool) -> Result<(String, Option<String>, Vec<Value>)> {
+    async fn lookup(&self, video_id: &str, separate_audio: bool) -> Result<ResolvedStream> {
         let height = self.max_height();
         let epoch = self.epoch.load(Ordering::SeqCst);
         let key = format!("{epoch}:{video_id}:{separate_audio}:{height}");
@@ -437,7 +443,7 @@ impl YtDlp {
         if let Some(cached) = self.stream_cache.lock().get(&key)
             && cached.expires_at > Instant::now()
         {
-            return Ok((cached.url.clone(), cached.audio.clone(), cached.chapters.clone()));
+            return Ok(cached.stream.clone());
         }
         let watch = format!("https://www.youtube.com/watch?v={video_id}");
         let stdout = if separate_audio {
@@ -457,8 +463,10 @@ impl YtDlp {
                 &watch,
                 "--print",
                 "%(chapters)j",
+                "--print",
+                "title=%(title)j",
             ];
-            let full = ["--no-warnings", "--no-playlist", "-f", format, "-g", &watch, "--print", "%(chapters)j"];
+            let full = ["--no-warnings", "--no-playlist", "-f", format, "-g", &watch, "--print", "%(chapters)j", "--print", "title=%(title)j"];
             // Anonymous lookups are the fastest. When YouTube refuses one (its "not a bot"
             // check), the connected account is used, which is not challenged that way, and it
             // stays first choice for a while. Account lookups need the full, slower path.
@@ -504,7 +512,7 @@ impl YtDlp {
                 },
             }
         } else {
-            self.run(&["--no-warnings", "--no-playlist", "-f", "best[ext=mp4]/best", "-g", &watch, "--print", "%(chapters)j"])
+            self.run(&["--no-warnings", "--no-playlist", "-f", "best[ext=mp4]/best", "-g", &watch, "--print", "%(chapters)j", "--print", "title=%(title)j"])
                 .await?
         };
         let mut urls = stdout.lines().map(str::trim).filter(|line| line.starts_with("http://") || line.starts_with("https://"));
@@ -516,17 +524,12 @@ impl YtDlp {
             bail!("Account changed during lookup.");
         }
         cache.retain(|_, entry| entry.expires_at > now);
-        let chapters = chapters_from_output(&stdout);
-        cache.insert(
-            key,
-            CachedStream {
-                chapters: chapters.clone(),
-                url: url.clone(),
-                audio: audio.clone(),
-                expires_at: now + STREAM_CACHE_TTL,
-            },
-        );
-        Ok((url, audio, chapters))
+        // Keep the title alongside the media URLs so untitled links and preloaded
+        // queue entries need no additional metadata lookup.
+        let title = stdout.lines().find_map(|line| serde_json::from_str::<String>(line.strip_prefix("title=")?).ok());
+        let stream = ResolvedStream { url, audio, chapters: chapters_from_output(&stdout), title };
+        cache.insert(key, CachedStream { stream: stream.clone(), expires_at: now + STREAM_CACHE_TTL });
+        Ok(stream)
     }
 
     /// Start `yt-dlp | ffmpeg` and return the fragmented-MP4 output as a
@@ -798,7 +801,7 @@ https://cdn.example/video"#;
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\necho run >> '{}'\ncase \"$*\" in\n  *ytsearch*) echo '{{\"entries\":[{{\"id\":\"abcdefghijk\",\"title\":\"Hit\"}}]}}' ;;\n  *fail*) echo 'ERROR: boom' >&2; exit 1 ;;\n  *) echo 'https://cdn.example/video.mp4'; echo 'https://cdn.example/audio' ;;\nesac\n",
+                "#!/bin/sh\necho run >> '{}'\ncase \"$*\" in\n  *ytsearch*) echo '{{\"entries\":[{{\"id\":\"abcdefghijk\",\"title\":\"Hit\"}}]}}' ;;\n  *fail*) echo 'ERROR: boom' >&2; exit 1 ;;\n  *) echo 'https://cdn.example/video.mp4'; echo 'https://cdn.example/audio'; echo 'title=\"Movie, Part 1\"' ;;\nesac\n",
                 counter.display()
             ),
         )
@@ -816,7 +819,11 @@ https://cdn.example/video"#;
         assert_eq!(runs, 2, "concurrent preparation and playback share one resolver");
         assert!(yt.set_max_height(3000).is_err());
         yt.set_max_height(720).unwrap();
-        yt.resolve_streams("abcdefghijk", true).await.unwrap();
+        for _ in 0..2 {
+            let stream = yt.resolve_streams("abcdefghijk", true).await.unwrap();
+            assert_eq!(stream.title.as_deref(), Some("Movie, Part 1"));
+            assert_eq!(stream.audio.as_deref(), Some("https://cdn.example/audio"));
+        }
         yt.set_max_height(2160).unwrap();
         yt.resolve_streams("abcdefghijk", true).await.unwrap();
         assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 4);
@@ -851,7 +858,7 @@ https://cdn.example/video"#;
 
         std::fs::write(&cookies, "# Netscape HTTP Cookie File\n").unwrap();
         std::fs::write(&log, "").unwrap();
-        let (video, audio, _) = yt.resolve_streams("abcdefghijk", true).await.unwrap();
+        let ResolvedStream {url: video, audio, ..} = yt.resolve_streams("abcdefghijk", true).await.unwrap();
         assert_eq!((video.as_str(), audio.as_deref()), ("https://cdn.example/v", Some("https://cdn.example/a")));
         yt.resolve_streams("bbbbbbbbbbb", true).await.unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "anonymous\naccount\naccount\n");

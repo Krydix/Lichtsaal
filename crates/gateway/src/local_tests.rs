@@ -1430,3 +1430,13 @@ esac
     server.gateway.core.control(&seek(&resumed["nowPlaying"]["startToken"])).await.unwrap();
     assert_eq!(f.output.state().position, 0.);
 }
+
+#[tokio::test]
+async fn passes_the_title_for_both_combined_and_separate_audio() {
+    let fixture = Fixture::empty();
+    let player = fixture.player();
+    for audio in [None, Some("http://localhost/api/stream/audio")] {
+        player.play_stream("http://localhost/api/stream/movie", audio, 12., Some("Kino, Teil 1")).await.unwrap();
+        assert_eq!(fixture.output.calls().last().unwrap(), "play http://localhost/api/stream/movie | Kino, Teil 1 | 12");
+    }
+}
