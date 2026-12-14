@@ -6,7 +6,7 @@ The projector greets people as they enter the room. Once someone shares a title,
 
 [Watch the second projector study](Lichtsaal-Reel-02.mp4). The soundtrack and animated film transport run for 12 seconds. The film wraps onto the spools behind the spokes. Light builds from a view of the empty theatre, with a bright lamp strike and softer flicker after the countdown.
 
-The QR in the study encodes “Lichtsaal | Pairing preview”. It cannot connect to a server. For a live implementation, render the current session QR independently from the film, preserve the manual pairing code and address, and bypass the intro for repeat invitations and reduced motion. Keep sound optional.
+The QR in the study encodes “Lichtsaal | Pairing preview”. It cannot connect to a server. The app renders its live QR and manual pairing details separately from the artwork. The intro is silent and skips ahead for invitations and Reduce Motion. Run `design/pairing/plates.sh` to rebuild the two background images embedded in the Mac app.
 
 Run `design/pairing/render.sh` on macOS with Clang, Python 3 and FFmpeg to recreate the clip. The check compares all module centres against the sample QR in every pairing frame.
 

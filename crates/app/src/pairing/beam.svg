@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 560">
+    <defs>
+        <radialGradient id="light" cx="0" cy="0.62" r="1.1">
+            <stop stop-color="white"/>
+            <stop offset="1" stop-color="white" stop-opacity="0"/>
+        </radialGradient>
+    </defs>
+    <path fill="url(#light)" d="M0 328L360 0V560L0 362Q10 345 0 328Z"/>
+</svg>

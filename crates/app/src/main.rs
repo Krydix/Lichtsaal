@@ -3,6 +3,7 @@
 mod browse;
 mod frames;
 mod output;
+mod pairing;
 mod player_view;
 #[cfg(target_os = "macos")]
 mod surface;

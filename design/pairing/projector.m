@@ -89,7 +89,11 @@ void card(){
 }
 static double phase(double t){return t<.5?t*t:t-.25;}
 int main(int argc,char **argv){@autoreleasepool{
- FILE *fp=fopen("demo-qr.txt","r"); if(!fp || fscanf(fp,"%d %4095s",&side,cells)!=2)return 2; fclose(fp);
+ if(argc<3)return 1;
+ int plates=argc>3 && !strcmp(argv[3],"--plates");
+ if(!plates){
+    FILE *fp=fopen("demo-qr.txt","r"); if(!fp || fscanf(fp,"%d %4095s",&side,cells)!=2)return 2; fclose(fp);
+ }
  CGColorSpaceRef g=CGColorSpaceCreateDeviceGray();
  c=CGBitmapContextCreate(buf,W,H,8,W,g,(CGBitmapInfo)kCGImageAlphaNone);
  NSImage *img=[[NSImage alloc]initWithContentsOfFile:@(argv[1])];if(!img)return 1;
@@ -117,7 +121,7 @@ int main(int argc,char **argv){@autoreleasepool{
  dark[k]=(1-blend)*plate[k]+blend*dark[k];
  }
  for(int f=0;f<288;f++)@autoreleasepool{
- if(argc>3 && f!=atoi(argv[3]))continue;
+ if(plates ? f!=0 && f!=60 : argc>3 && f!=atoi(argv[3]))continue;
  double t=f/24.,p=phase(t);
  double fl=.987-.016*rnd()+.008*sin(t*16.8);
  double on=smooth((t-.155)/.22);
@@ -131,10 +135,20 @@ int main(int argc,char **argv){@autoreleasepool{
     buf[k]=fmin(255,light+flare[k]*on*(.07+strike));
  }
  // Equal linear speed, increasing take-up radius and decreasing supply.
- double distance=p*164,dr=.082/PI;
+ double distance=plates?0:p*164,dr=.082/PI;
  double r1=sqrt(72*72-dr*distance),r2=sqrt(35*35+dr*distance);
  feed(221,321,r1-1.6,149,507,distance);
  feed(409,363,r2-1.6,350,474,-distance);
+ // Supply the native UI with matching dark and lit plates. Live reels, text
+ // and the session-specific QR are painted separately in GPUI.
+ if(plates){
+    paint(.07,1);dot(221,321,72);dot(409,363,35);
+    paint(.205,.84);
+    for(double r=28;r<71;r+=2.6)ring(221,321,r,.76);
+    for(double r=19;r<34;r+=1.8)ring(409,363,r,.76);
+    fwrite(buf,1,N,stdout);
+    continue;
+ }
  reel(221,321,119,r1*125/119,.25-2*distance/(72+r1));
  reel(409,363,77,r2*125/77,-.17+2*distance/(35+r2));
  if(f>=10 && f<58)leader(f-10);

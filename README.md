@@ -51,7 +51,7 @@ For settings, press **P** while the Mac player is idle. Enter the ten-digit admi
 
 ### Watch together
 
-The Mac window shows a pairing QR code while idle with no active phones. Open the remote on a phone, tap the screen icon at the top left, and choose **Show on TV**. As you scroll through Library, Requests or YouTube, the Mac shows the focused title and nearby picks. Open a movie or series for the synopsis and episodes. The TV uses a native Rust layout. Settings, typed search text and private account controls stay on the phone.
+The idle Mac window shows a pairing QR code when no phones are connected. A silent projector countdown plays once at startup. Invitations and Macs with Reduce Motion enabled go straight to the code. Open the remote on a phone, tap the screen icon at the top left, and choose **Show on TV**. As you scroll through Library, Requests or YouTube, the Mac shows the focused title and nearby picks. Open a movie or series for the synopsis and episodes. The TV uses a native Rust layout. Settings, typed search text and private account controls stay on the phone.
 
 - Any paired phone can choose **Take over TV**. Only the current presenter shares browsing. Everyone keeps playback controls.
 - Choose **Stop sharing** to browse privately. Closing the page releases the screen. A disconnected or backgrounded phone times out after about 16 seconds.

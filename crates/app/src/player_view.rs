@@ -28,6 +28,7 @@ pub struct PlayerView {
     address: Option<String>,
     codes: Option<(String, String)>,
     show_admin: bool,
+    projector: crate::pairing::Projector,
     scene: crate::browse::Scene,
     painted_art: Vec<Arc<RenderImage>>,
     /// QR code of `address`, for opening the remote on a phone.
@@ -136,6 +137,7 @@ impl PlayerView {
             address,
             codes,
             show_admin: false,
+            projector: Default::default(),
             scene: Default::default(),
             painted_art: Vec::new(),
             code,
@@ -322,6 +324,10 @@ impl Render for PlayerView {
             self.hide_pointer(window);
         }
 
+        // A later invitation or return from playback should be immediately scannable.
+        if state.active || self.scene.next.is_some() || self.show_admin || self.scene.display.phones > 0 || self.scene.display.invite {
+            self.projector.skip_intro();
+        }
         let stage = div()
             .size_full()
             .flex()
@@ -354,6 +360,9 @@ impl Render for PlayerView {
             (None, None) if !self.show_admin && self.scene.display.phones > 0 && !self.scene.display.invite => {
                 self.painted_art = self.scene.images.values().cloned().collect();
                 stage.child(self.scene.render(window))
+            }
+            (None, None) if !self.show_admin && let (Some(qr), Some((remote, _)), Some(url)) = (&self.code, &self.codes, &self.address) => {
+                stage.child(self.projector.render(window, qr.clone(), remote, url, cx.reduce_motion()))
             }
             (None, None) => stage.child(
                 div()
@@ -452,5 +461,29 @@ impl Render for PlayerView {
                     .children(self.code.clone().map(|code| img(code).size(px(200.0))))
                     .child(div().text_color(rgb(0xffffff)).child("Scan to join"))
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_qr_keeps_every_module_and_a_four_module_white_border() {
+        let url = "http://192.0.2.10:8095/#pair=01234567";
+        let code = qrcode::QrCode::new(url).unwrap();
+        let qr = qr_image(url).unwrap();
+        let pixels = qr.as_bytes(0).unwrap();
+        let side = code.width() + 8;
+        assert_eq!(pixels.len(), (side * 8).pow(2) * 4);
+        for y in 0..side {
+            for x in 0..side {
+                let inside = 4..side - 4;
+                let dark = inside.contains(&x) && inside.contains(&y) && code[(x - 4, y - 4)] == qrcode::Color::Dark;
+                let value = if dark { 0 } else { 255 };
+                let offset = ((y * 8 + 4) * side * 8 + x * 8 + 4) * 4;
+                assert_eq!(pixels[offset..offset + 4], [value, value, value, 255]);
+            }
+        }
     }
 }
