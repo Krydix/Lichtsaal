@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.krydix.Lichtsaal</string>
+    <key>CFBundleName</key>
+    <string>Lichtsaal</string>
+    <key>CFBundleDisplayName</key>
+    <string>Lichtsaal</string>
+    <key>CFBundleExecutable</key>
+    <string>Lichtsaal</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleIconFile</key>
+    <string>Lichtsaal.icns</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.video</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Lichtsaal connects to your phone remote and discovers Kodi players on your local network.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_xbmc-jsonrpc-h._tcp</string>
+    </array>
+    <key>NSMoviesFolderUsageDescription</key>
+    <string>Lichtsaal reads your media library and saves downloads in Movies.</string>
+    <!-- Finder launches do not inherit Terminal's Homebrew search path. -->
+    <key>LSEnvironment</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+</dict>
+</plist>

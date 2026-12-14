@@ -1,17 +1,20 @@
 PNPM ?= pnpm
 CARGO ?= cargo
 
-.PHONY: install ui app run dev server test lint format-check check
+.PHONY: install ui app mac run dev server test lint format-check check
 
 install:
 	$(PNPM) install
 
-# The remote's web page, served by the app from dist/.
+# Use the installed Vite binary so local builds also work offline.
 ui:
-	$(PNPM) build
+	./node_modules/.bin/vite build
 
 app: ui
-	$(CARGO) build --release -p app
+	$(CARGO) build --locked --release -p app
+
+mac: app
+	./packaging/macos/bundle.sh
 
 run: ui
 	$(CARGO) run --release -p app

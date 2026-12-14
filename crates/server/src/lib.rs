@@ -54,14 +54,47 @@ fn configured_path(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+// Finder and absolute-path launches can start in the user's home directory.
+// Prefer the bundle or Cargo workspace that owns the executable over the cwd.
+fn remote_ui(exe: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
+    let bin = exe.and_then(Path::parent);
+    let bundled = bin.and_then(Path::parent).map(|dir| dir.join("Resources/ui"));
+    // Both target/<profile> and target/<triple>/<profile> are valid Cargo layouts.
+    let workspace = bin
+        .and_then(|dir| dir.ancestors().skip(1).take(2).find(|p| p.ends_with("target")))
+        .and_then(Path::parent)
+        .map(|dir| dir.join("dist"));
+    [bundled, workspace, Some(cwd.join("dist"))].into_iter().flatten().find(|dir| dir.join("index.html").is_file())
+}
+
+#[cfg(test)]
+#[test]
+fn remote_ui_follows_the_executable_when_launched_from_finder() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let cwd = root.join("home");
+    let workspace = root.join("Lichtsaal/dist");
+    let bundle = root.join("Lichtsaal/target/release/Lichtsaal.app/Contents");
+    let bundled = bundle.join("Resources/ui");
+    let exe = bundle.join("MacOS/Lichtsaal");
+    let release = root.join("Lichtsaal/target/release/Lichtsaal");
+    assert_eq!(remote_ui(Some(&release), &cwd), None);
+    for dir in [&workspace, &bundled, &cwd.join("dist")] {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(dir.join("index.html"), "Lichtsaal")?;
+    }
+    assert_eq!(remote_ui(Some(&exe), &cwd), Some(bundled));
+    assert_eq!(remote_ui(Some(&release), &cwd), Some(workspace.clone()));
+    assert_eq!(remote_ui(Some(&root.join("Lichtsaal/target/aarch64-apple-darwin/debug/Lichtsaal")), &cwd), Some(workspace));
+    assert_eq!(remote_ui(None, &cwd), Some(cwd.join("dist")));
+    Ok(())
+}
+
 impl Config {
     /// Works with no configuration at all; every value has an environment override.
     pub fn from_env() -> Result<Self> {
         let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
-        let ui_dir = configured_path("UI_DIR").or_else(|| {
-            let beside_app = std::env::current_exe().ok()?.parent()?.join("../Resources/ui");
-            [beside_app, PathBuf::from("dist")].into_iter().find(|dir| dir.join("index.html").is_file())
-        });
+        let ui_dir = configured_path("UI_DIR").or_else(|| remote_ui(std::env::current_exe().ok().as_deref(), Path::new(".")));
         Ok(Self {
             data_dir: configured_path("DATA_DIR").unwrap_or_else(|| default_dir(&home.join("Library/Application Support"), "KodiYT-Remote")),
             media_root: configured_path("MEDIA_ROOT").unwrap_or_else(|| default_dir(&home.join("Movies"), "KodiYT")),

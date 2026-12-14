@@ -18,7 +18,7 @@ See the [design studies](design/README.md) for the projector sequence and the pr
 
 - macOS with a recent Rust toolchain (edition 2024)
 - `mpv` (for `libmpv`): `brew install mpv`
-- `yt-dlp` on `PATH`: `brew install yt-dlp`
+- YouTube playback and downloads use `brew install yt-dlp ffmpeg`
 - Node.js 22 and pnpm 10, only to build the remote's web page
 - A TMDB API token for film and series lookups (added in Settings)
 
@@ -26,11 +26,13 @@ See the [design studies](design/README.md) for the projector sequence and the pr
 
 ```sh
 pnpm install
-pnpm build
-cargo run --release -p app
+make mac
+open target/release/Lichtsaal.app
 ```
 
-The release executable is `target/release/Lichtsaal`. Scan the QR code in the idle Mac window, or open the displayed address on port `8095` and enter the eight-digit pairing code. A paired browser can play media, manage the queue and make requests.
+The Mac app starts the server and includes the phone remote. Quit any previous instance before opening the new build so port `8095` is free. The local test bundle uses the Homebrew media tools above. `make mac` also creates an ad hoc signed copy in `target/release/Lichtsaal-macOS.zip`.
+
+Scan the QR code in the idle Mac window, or open the displayed address on port `8095` and enter the eight-digit pairing code. A paired browser can play media, manage the queue and make requests.
 
 For settings, press **P** while the Mac player is idle. Enter the ten-digit administrator code under **Settings** on the phone. Press **P** again to hide it. The headless server prints both codes in the terminal.
 
