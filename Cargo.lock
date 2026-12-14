@@ -227,10 +227,13 @@ name = "app"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "dirs",
  "gateway",
  "gpui",
  "gpui_platform",
+ "hex",
  "image",
+ "libc",
  "lichtsaal-platform",
  "lichtsaal-server",
  "objc2 0.6.5",
@@ -242,10 +245,14 @@ dependencies = [
  "qrcode",
  "renderer",
  "reqwest",
+ "ring",
+ "semver",
  "serde_json",
  "smallvec",
+ "tempfile",
  "tokio",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

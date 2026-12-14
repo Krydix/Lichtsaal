@@ -16,14 +16,14 @@ See the [design studies](design/README.md) for the projector sequence and the pr
 
 ## Install on Mac
 
-Unzip `Lichtsaal-macOS.zip`, move `Lichtsaal.app` to Applications and open it. The app includes the player, phone remote, FFmpeg, ffprobe, yt-dlp and Python. It uses macOS’s built-in JavaScriptCore. Homebrew is only needed on the build Mac. Optional YouTube sign-in opens Chrome or Chromium on the Mac. Catalog search works without an account. A TMDB token is optional.
+Open the DMG for your Mac and drag Lichtsaal to Applications, or use the PKG installer. For the ZIP, extract `Lichtsaal.app` and move it to Applications. The app includes the player, phone remote, FFmpeg, ffprobe, yt-dlp and Python. It uses macOS’s built-in JavaScriptCore. Homebrew is only needed on the build Mac. Optional YouTube sign-in opens Chrome or Chromium on the Mac. Catalog search works without an account. A TMDB token is optional.
 
 ## Windows and Linux previews
 
-| Platform         | Installation                                                                            | App data                                                       | Default managed storage                            |
-| ---------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------- |
-| Windows x64      | Extract the entire unsigned `Lichtsaal-windows-x64.zip` and open `Lichtsaal.exe`        | `%LOCALAPPDATA%\Lichtsaal`                                     | `Lichtsaal` in the user's Videos folder            |
-| Ubuntu 24.04 x64 | Run `sudo apt install ./Lichtsaal-linux-amd64.deb` and open Lichtsaal from the app menu | `$XDG_DATA_HOME/Lichtsaal`, usually `~/.local/share/Lichtsaal` | `Lichtsaal` in the XDG videos folder or `~/Videos` |
+| Platform         | Installation                                                                                                     | App data                                                       | Default managed storage                            |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------- |
+| Windows x64      | Run `Lichtsaal-windows-x64-setup.exe` for a per-user install, or extract the entire ZIP and open `Lichtsaal.exe` | `%LOCALAPPDATA%\Lichtsaal`                                     | `Lichtsaal` in the user's Videos folder            |
+| Ubuntu 24.04 x64 | Run `sudo apt install ./Lichtsaal-linux-amd64.deb` and open Lichtsaal from the app menu                          | `$XDG_DATA_HOME/Lichtsaal`, usually `~/.local/share/Lichtsaal` | `Lichtsaal` in the XDG videos folder or `~/Videos` |
 
 Both builds include the phone remote and use the built-in player with image output. The shared wgpu video shader still needs a native surface bridge on these platforms. Test playback, audio, fullscreen, sleep prevention and phone pairing on real hardware before relying on either preview. Chrome or Chromium is optional for the separate YouTube sign-in window. Importing an existing browser session is Mac-only.
 
@@ -35,11 +35,11 @@ Use recent stable Rust, Node.js 22 and pnpm 10. Run `pnpm install --frozen-lockf
 
 ### Windows x64
 
-Use the MSVC Rust toolchain, Visual Studio C++ Build Tools, a Windows SDK with `fxc.exe`, 7-Zip on PATH and Python 3.11 or newer for packaging. GPUI compiles the interface shaders on Windows. The packaging script checks SHA-256 hashes before extracting each pinned download.
+Use the MSVC Rust toolchain, Visual Studio C++ Build Tools, a Windows SDK with `fxc.exe`, curl and 7-Zip on PATH and Python 3.11 or newer for packaging. Install Inno Setup 6 for the installer, or omit `--installer` for a ZIP only. GPUI compiles the interface shaders on Windows. The packaging script checks SHA-256 hashes before extracting each pinned download.
 
 ```powershell
 cargo build --release --locked -p app
-python packaging/windows/package.py
+python packaging/windows/package.py --installer
 python packaging/test-playback.py target/release/Lichtsaal-windows-x64.zip
 ```
 
@@ -73,7 +73,29 @@ Update the Homebrew packages and rebuild to refresh the bundled tools. The app u
 
 ### Distribution builds
 
-The macOS CI job packages a test ZIP. To create a public build locally, set `LICHTSAAL_SIGN_IDENTITY` to a Developer ID Application identity and `LICHTSAAL_NOTARY_PROFILE` to the Keychain profile for notarytool, then run `make mac`. The build signs nested tools, submits the ZIP to Apple, staples the accepted ticket to the app and runs Gatekeeper assessment before creating the final ZIP. Omit both variables for local test builds. Verify public builds on a clean Mac before distributing them.
+Run `make mac-installers` to build the app, ZIP, DMG and PKG together. For a public build, set `LICHTSAAL_SIGN_IDENTITY` to your Developer ID Application identity, `LICHTSAAL_INSTALLER_IDENTITY` to your Developer ID Installer identity and `LICHTSAAL_NOTARY_PROFILE` to the Keychain profile for notarytool. The build signs nested tools, notarizes and staples the app, DMG and PKG, and checks the app with Gatekeeper. Leave these variables unset for local tests. CI produces test packages. Verify installation and upgrades on clean machines before distributing them.
+
+### Desktop updates and diagnostics
+
+Under **Settings → Lichtsaal**, choose **Check now** or enable **Automatic updates** for checks on launch and every 24 hours. Automatic checks are off by default. The native app checks the latest stable [GitHub release](https://github.com/Krydix/Lichtsaal/releases). Builds without a public key only announce newer versions. With a key, a check also downloads the matching installer in the background. The app verifies the signed manifest, version, package size and SHA-256 digest. Installation requires confirmation and stops playback and the remote. On Linux, a desktop handler for Debian packages is needed to open the installer.
+
+**Copy diagnostics** includes the latest playback sample, codec, output, frame timings, dropped frames, process CPU use and audio sync when available. Start a video and let it play for a few seconds first. The sample omits media names and paths.
+
+#### Preparing a signed update
+
+Use Python 3.11+ and OpenSSL 3. Keep a persistent Ed25519 private key outside the repository. Generate it once and back it up securely. Set `key` to its path. Before building the first updatable release and each subsequent one, export its public key. For CI, configure the same hex value as the repository variable `LICHTSAAL_UPDATE_PUBLIC_KEY`. Never upload the private key.
+
+```sh
+export LICHTSAAL_UPDATE_PUBLIC_KEY="$(python3 packaging/sign-updates.py --public-only --key "$key")"
+```
+
+Bump the workspace version in `Cargo.toml`, refresh `Cargo.lock` and build every target for that version. Complete platform signing and notarization first. Put only that release's finished installers in an empty staging directory. Set `staging` to that directory, then run the following locally.
+
+```sh
+python3 packaging/sign-updates.py --key "$key" --expected-public-key "$LICHTSAAL_UPDATE_PUBLIC_KEY" --directory "$staging"
+```
+
+Attach the unchanged PKG, Windows setup EXE and DEB files along with `Lichtsaal-updates.json` and `Lichtsaal-updates.json.sig` to the same draft GitHub release. Check that the stable tag matches the workspace version (for example `v0.2.1`) before publishing. The ZIP and DMG can be attached for manual installs.
 
 ## Using the desktop app
 
@@ -201,6 +223,8 @@ Pairing codes change on each server start. Household and owner credentials last 
 The built-in server uses plain HTTP. Use a trusted network, keep the port off the public internet and set `HOST=127.0.0.1` for local-only access. Direct media stream URLs contain temporary access tokens and should stay private.
 
 ## Testing the video renderer
+
+Run `python3 packaging/benchmark.py --output playback.json` to measure 1080p60 and 4K60 H.264 playback using the portable image output. Pass `--binary` with the path to the installed executable on Windows or Linux, `--quick` for a short 720p24 test or `--video` for a local file. On Mac, use `--mode image --mode metal --mode wgpu` to compare all three. Process CPU usage counts each logical CPU as 100%. GPU measurements sample the busiest available device or engine instance across the system. Unavailable counters are null. These tests run without a window or server.
 
 After `make mac`, quit any running copy of Lichtsaal. To try the experimental renderer for one launch, run the following from the repository root.
 

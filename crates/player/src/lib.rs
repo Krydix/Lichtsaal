@@ -102,6 +102,32 @@ fn cstr(value: &str) -> Result<CString> {
     CString::new(value).map_err(|_| anyhow!("text contains a NUL byte"))
 }
 
+// mpv 0.38 inserted a playlist index before the per-file options.
+// Ubuntu 24.04 still ships 0.37. Keep the options as a single argument.
+fn loadfile_args<'a>(version: &str, source: &'a str, options: &'a str) -> Vec<&'a str> {
+    let version = version.trim().trim_start_matches("mpv ").trim_start_matches('v');
+    let legacy = version.strip_prefix("0.")
+        .and_then(|v| v.split('.').next()?.parse::<u32>().ok())
+        .is_some_and(|minor| minor < 38);
+    if legacy {
+        vec!["loadfile", source, "replace", options]
+    } else {
+        vec!["loadfile", source, "replace", "-1", options]
+    }
+}
+
+#[test]
+fn loadfile_preserves_options_across_mpv_versions() {
+    let source = "/Movies/Film 01.mkv";
+    let options = "start=15.000,force-media-title=%4%a, b,audio-file=%13%https://a/b,c";
+    for version in ["mpv 0.37.0", "mpv v0.37.0-1ubuntu4", "0.36.0"] {
+        assert_eq!(loadfile_args(version, source, options), ["loadfile", source, "replace", options]);
+    }
+    for version in ["mpv 0.38.0", "mpv v0.42.0", "mpv 1.0.0", "mpv git-HEAD", ""] {
+        assert_eq!(loadfile_args(version, source, options), ["loadfile", source, "replace", "-1", options]);
+    }
+}
+
 impl Player {
     pub fn new() -> Result<Self> {
         Self::create(true)
@@ -237,7 +263,8 @@ impl Player {
             options.push(format!("audio-file=%{}%{audio}", audio.len()));
         }
         self.set("pause", "no")?;
-        self.command(&["loadfile", source, "replace", "-1", &options.join(",")])
+        let version = self.text("mpv-version").unwrap_or_default();
+        self.command(&loadfile_args(&version, source, &options.join(",")))
     }
 
     pub fn stop(&self) -> Result<()> {

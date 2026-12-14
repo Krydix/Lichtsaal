@@ -172,9 +172,11 @@ impl PlayerView {
     ) -> Self {
         let focus = cx.focus_handle();
         let desktop_mode = services.as_ref().is_some_and(Services::starts_in_desktop);
+        let diagnostics = frames::Diagnostics::default();
         let desktop = services.map(|services| {
             let desktop = cx.new(|cx| {
-                let mut d = Desktop::new(services, focus.clone());
+                let mut d = Desktop::new(services, focus.clone(), diagnostics.clone());
+                d.start_updates(cx);
                 if desktop_mode { d.browse(cx); }
                 d
             });
@@ -222,7 +224,7 @@ impl PlayerView {
         let projecting = Arc::new(AtomicBool::new(true));
         let mut error = error;
         if let Some(output) = player.clone() {
-            match frames::start(output, projecting.clone()) {
+            match frames::start(output, projecting.clone(), diagnostics) {
                 Ok(mut updates) => cx
                     .spawn(async move |view, cx| {
                         while updates.changed().await.is_ok() {

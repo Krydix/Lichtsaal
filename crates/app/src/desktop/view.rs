@@ -221,7 +221,9 @@ impl Ui<'_, '_> {
                         .when(active, |d| d.bg(rgb(0x39393c)))
                         .hover(|s| s.bg(rgb(0x343436)))
                         .child(icon(path))
-                        .child(s.title()),
+                        .child(s.title())
+                        .when(s == Settings && matches!(self.d.update_state, updates::State::Available(_) | updates::State::Ready(_)),
+                            |item| item.child(label("↑").text_color(rgb(PAPER)))),
                 );
             }
         }

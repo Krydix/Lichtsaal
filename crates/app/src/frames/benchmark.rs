@@ -29,6 +29,8 @@ pub fn run() -> Result<()> {
     player.enable_video(move || {
         let _ = wake.try_send(());
     })?;
+    let cpu = super::metrics::Cpu::start();
+    let mut video = serde_json::Value::Null;
     let start = Instant::now();
     player.play(path.to_str().context("Non-UTF8 file name")?, None, 0., None)?;
     let mut samples = Vec::new();
@@ -92,11 +94,13 @@ pub fn run() -> Result<()> {
                 }
             }
             if samples.len() == 1 {
+                video = super::metrics::details(&player);
                 decoder = player.property("hwdec-current");
                 fps = player.property("container-fps").and_then(|s| s.parse::<f64>().ok());
             }
         }
     }
+    let cpu_percent = cpu.percent();
     drop(last);
     player.stop()?;
     ensure!(samples.len() > 10, "Need more than ten frames. Use a longer video.");
@@ -105,6 +109,13 @@ pub fn run() -> Result<()> {
     let mut gaps: Vec<_> = presented[warmup..].windows(2).map(|p| p[1] - p[0]).collect();
     let over = fps.map(|f| draws.iter().filter(|ms| **ms * f > 1000.).count());
     let report = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "architecture": std::env::consts::ARCH,
+        "processCpuPercent": cpu_percent,
+        "codec": video["codec"],
+        "pixelFormat": video["pixelFormat"],
+        "transfer": video["transfer"],
         "output": format!("{requested:?}"),
         "width": size.0,
         "height": size.1,
@@ -126,7 +137,7 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-fn percentile(samples: &mut [f64], p: usize) -> f64 {
+pub(super) fn percentile(samples: &mut [f64], p: usize) -> f64 {
     samples.sort_unstable_by(f64::total_cmp);
     samples[(samples.len() * p).div_ceil(100) - 1]
 }
