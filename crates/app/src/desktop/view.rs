@@ -192,6 +192,8 @@ impl Ui<'_, '_> {
         control
             .cursor_pointer()
             .active(|s| s.opacity(0.65))
+            // A press on a control is never the start of a window drag.
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(self.cx.listener(move |v, event: &gpui::ClickEvent, window, cx| {
                 // Keep keyboard focus in place unless the page changes. A mouse
                 // click returns typing and transport shortcuts to the window.
@@ -1559,14 +1561,28 @@ impl Render for Desktop {
             .text_size(px(14.))
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|v, _, window, cx| {
+                cx.listener(|v, event: &gpui::MouseDownEvent, window, cx| {
                     window.focus(&v.focus, cx);
+                    // Empty space moves the window, as on the video.
+                    v.drag_from = (!window.is_fullscreen() && event.click_count == 1).then_some(event.position);
                     if v.editing {
                         v.blur();
                         cx.notify();
                     }
                 }),
             )
+            .on_mouse_move(cx.listener(|v, event: &gpui::MouseMoveEvent, window, _| {
+                // Start on the first movement, so a plain click stays a click.
+                if let Some(from) = v.drag_from {
+                    if event.pressed_button != Some(gpui::MouseButton::Left) {
+                        v.drag_from = None;
+                    } else if from != event.position {
+                        v.drag_from = None;
+                        window.start_window_move();
+                    }
+                }
+            }))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|v, _, _, _| v.drag_from = None))
             .on_mouse_down(
                 gpui::MouseButton::Navigate(gpui::NavigationDirection::Back),
                 cx.listener(|v, _, window, cx| {

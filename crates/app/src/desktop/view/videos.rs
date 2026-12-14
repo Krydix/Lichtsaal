@@ -97,6 +97,7 @@ impl Ui<'_, '_> {
             .hover(|s| s.bg(rgb(RAISED)))
             .active(|s| s.opacity(0.65))
             .tooltip(|_, cx| cx.new(|_| Hint("More actions")).into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(self.cx.listener(move |v, e: &ClickEvent, window, cx| {
                 v.open_menu(&video, e.position(), e.mouse_position().is_none(), window, cx);
             }))
