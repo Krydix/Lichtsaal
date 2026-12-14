@@ -111,6 +111,7 @@ enum Action {
     Backup(bool),
     LibrarySettings,
     Diagnostics,
+    UpdateYtDlp,
     CheckUpdate,
     InstallUpdate,
     Match(Option<String>),
@@ -774,10 +775,34 @@ impl Desktop {
             }
             Action::CheckUpdate => self.check_update(cx),
             Action::InstallUpdate => self.install_update(cx),
+            Action::UpdateYtDlp => {
+                let Some(updates) = self.services.api.yt_dlp_updates() else { return };
+                if self.busy {
+                    return;
+                }
+                self.busy = true;
+                self.message = "Checking for a newer yt-dlp…".into();
+                let task = self.services.runtime.spawn(async move { updates.check().await });
+                cx.spawn(async move |view, cx| {
+                    let result = task.await;
+                    let _ = view.update(cx, |v, cx| {
+                        v.busy = false;
+                        v.message = match result {
+                            Ok(Ok(version)) => format!("yt-dlp {version} is the latest tested version."),
+                            Ok(Err(e)) => format!("{e:#}"),
+                            Err(e) => e.to_string(),
+                        };
+                        v.refresh(cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
             Action::Diagnostics => {
                 let snapshot = json!({
                     "os":std::env::consts::OS, "lastPlayback": self.diagnostics.snapshot(),
                     "lichtsaal": env!("CARGO_PKG_VERSION"), "architecture":std::env::consts::ARCH,
+                    "ytDlp":self.data["ytDlp"]["active"],
                     "player":self.data["player"],"vpn":self.data["vpn"]["phase"],
                     "folders":list(&self.data["folders"]["sources"]).len(),
                     "offlineFolders":list(&self.data["folders"]["sources"]).iter().filter(|s|s["online"]==false).count(),
