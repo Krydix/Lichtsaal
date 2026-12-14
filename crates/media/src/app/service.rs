@@ -198,7 +198,40 @@ impl Service {
             return Err(AppError::conflict("idempotency key was already used for another request"));
         }
         self.publish(stored_event);
+        if command.auto_download && stored.status == RequestStatus::Requested {
+            self.download_automatically(&stored.id).await?;
+        }
         Ok(stored)
+    }
+
+    /// Queues the search for a release and its download. The job survives
+    /// restarts and waits while the VPN is down.
+    pub async fn download_automatically(&self, request_id: &str) -> AppResult<Job> {
+        let request = self.get_request(request_id).await?;
+        if request.scope.kind == ScopeKind::Show {
+            return Err(AppError::invalid("automatic downloads need a film, a season or an episode"));
+        }
+        let now = self.now();
+        let job = Job {
+            id: new_id(),
+            job_type: JOB_TYPE_AUTO_SELECT.to_string(),
+            aggregate_id: request.id.clone(),
+            dedup_key: format!("auto-select:{}", request.id),
+            payload: Some(serde_json::value::to_raw_value(&serde_json::json!({ "requestId": request.id }))?),
+            status: JobStatus::Pending,
+            priority: 50,
+            attempts: 0,
+            max_attempts: 4,
+            available_at: now,
+            lease_owner: String::new(),
+            lease_expires_at: None,
+            last_error: String::new(),
+            created_at: now,
+            started_at: None,
+            finished_at: None,
+            updated_at: now,
+        };
+        self.inner.store.enqueue_job(job).await
     }
 
     pub async fn get_request(&self, id: &str) -> AppResult<MediaRequest> {
@@ -244,7 +277,8 @@ impl Service {
     }
 
     pub async fn wake_acquisition_jobs(&self) -> AppResult<()> {
-        self.inner.store.wake_jobs(JOB_TYPE_ACQUIRE_RELEASE.to_string(), self.now()).await
+        self.inner.store.wake_jobs(JOB_TYPE_ACQUIRE_RELEASE.to_string(), self.now()).await?;
+        self.inner.store.wake_jobs(JOB_TYPE_AUTO_SELECT.to_string(), self.now()).await
     }
 
     /// Validates the transition, persists it with its event and publishes it.

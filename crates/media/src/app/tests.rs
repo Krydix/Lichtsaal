@@ -8,6 +8,7 @@ fn command(media_type: MediaType, id: &str, scope: RequestScope, profile: &str, 
         quality_profile: profile.into(),
         requested_by: by.into(),
         external_ids: ExternalIds::new(),
+        auto_download: false,
         idempotency_key: String::new(),
         correlation_id: String::new(),
     }

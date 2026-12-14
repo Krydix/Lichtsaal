@@ -72,3 +72,47 @@ impl JobHandler for AcquisitionHandler {
         }
     }
 }
+
+/// The `auto_select_release` job: search for releases of a request and start
+/// the best one, so a requested film downloads without anyone choosing.
+pub struct AutoSelectHandler {
+    service: Service,
+    gate: Arc<dyn VpnGate>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoPayload {
+    request_id: String,
+}
+
+impl AutoSelectHandler {
+    pub fn new(service: Service, gate: Arc<dyn VpnGate>) -> Self {
+        Self { service, gate }
+    }
+}
+
+#[async_trait]
+impl JobHandler for AutoSelectHandler {
+    async fn handle(&self, job: &Job) -> JobResult {
+        let payload: AutoPayload = match job.payload.as_ref().map(|raw| serde_json::from_str(raw.get())) {
+            Some(Ok(payload)) => payload,
+            _ => return JobResult::fail("decode automatic download job"),
+        };
+        let waiting = || {
+            let reason = self.gate.closed_reason();
+            JobResult::wait(if reason.trim().is_empty() { "VPN is not connected; the search is safely paused".to_string() } else { reason }, VPN_WAIT)
+        };
+        if self.gate.net().is_none() {
+            return waiting();
+        }
+        match self.service.acquire_best_release(&payload.request_id, "system:auto-download", false).await {
+            // Cancelled, or someone chose a release meanwhile: nothing left to do.
+            Ok(_) | Err(AppError::NotFound) => JobResult::Succeeded,
+            Err(AppError::VpnClosed(_)) => waiting(),
+            // No release fits. The request was failed with that reason; searching again at once finds the same.
+            Err(AppError::Conflict(_)) => JobResult::Succeeded,
+            Err(error) => JobResult::fail(error),
+        }
+    }
+}

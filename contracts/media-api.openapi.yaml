@@ -302,6 +302,62 @@ paths:
                 "409":
                     description: Request can no longer be safely cancelled
                     content: { application/json: { schema: { $ref: "#/components/schemas/APIError" } } }
+    /requests/{id}/watch:
+        post:
+            operationId: watchRequest
+            description: >
+                "Play this film." Starts the one watch session for a film or episode request, wherever the request is:
+                a request without a release gets the best well-shared one, a downloading film is fetched in playing order,
+                a finished one plays from disk. The player starts by itself once the film can play without pausing.
+                Calling it again for the same request keeps the session.
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+            requestBody:
+                required: false
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                autoPlay: { type: boolean, default: true }
+            responses:
+                "200":
+                    description: The session as it stands; poll GET /watch for progress
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/Watch" }
+                "400": { $ref: "#/components/responses/InvalidRequest" }
+                "404": { $ref: "#/components/responses/NotFound" }
+    /watch:
+        get:
+            operationId: getWatch
+            responses:
+                "200":
+                    description: The current session, or null. Changes about once per second while a film is getting ready.
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/Watch" }
+        delete:
+            operationId: stopWatching
+            description: Ends the session. The download goes on, and a film that already plays keeps playing.
+            responses:
+                "200":
+                    description: The session that was ended, or null
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/Watch" }
+    /watch/play:
+        post:
+            operationId: playNow
+            description: Starts the player now although the film may pause while the download catches up.
+            responses:
+                "200":
+                    description: The session after the player was started
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/Watch" }
+                "404": { $ref: "#/components/responses/NotFound" }
+                "409": { $ref: "#/components/responses/Conflict" }
     /requests/{id}/releases/search:
         post:
             operationId: searchRequestReleases
@@ -486,6 +542,72 @@ components:
                 scope: { $ref: "#/components/schemas/RequestScope" }
                 qualityProfile: { type: string }
                 requestedBy: { type: string }
+                autoDownload:
+                    type: boolean
+                    description: Only when creating. Find and download the best release without anyone choosing one. The search waits while the VPN is down.
+        WatchStatus:
+            description: The one "play this film" session. Everything a screen, a remote or a voice assistant needs to show or say.
+            type: object
+            required:
+                [
+                    requestId,
+                    title,
+                    phase,
+                    message,
+                    autoPlay,
+                    canPlayNow,
+                    bufferProgress,
+                    downloadProgress,
+                    downloadRate,
+                    bitrate,
+                    totalBytes,
+                    completedBytes,
+                    seeders,
+                    peers,
+                    lowSeeders,
+                    updatedAt,
+                ]
+            properties:
+                requestId: { type: string }
+                title: { type: string }
+                phase:
+                    type: string
+                    enum: [searching, waiting_vpn, preparing, buffering, slow, stalled, ready, playing, failed]
+                    description: >
+                        slow and stalled wait for the viewer: the film keeps downloading and plays once it is ready, or at once on POST /watch/play.
+                        ready only appears with autoPlay false or without a screen.
+                message: { type: string, description: One plain sentence describing the phase }
+                warning:
+                    {
+                        type: string,
+                        description: Present when streaming now would keep pausing; says why and from when the film plays in one go,
+                    }
+                autoPlay: { type: boolean }
+                canPlayNow: { type: boolean, description: POST /watch/play would start the player now }
+                bufferProgress: { type: number, description: Progress towards being able to start, 0 to 1 }
+                downloadProgress: { type: number, description: Progress of the whole film, 0 to 1 }
+                downloadRate: { type: integer, description: Bytes per second, averaged over half a minute }
+                bitrate: { type: integer, description: Bytes per second the film needs while playing }
+                totalBytes: { type: integer }
+                completedBytes: { type: integer }
+                seeders: { type: integer, description: Connected peers that have the whole film }
+                peers: { type: integer }
+                swarmSeeders: { type: integer, description: Seeders the indexer reported for the release }
+                lowSeeders: { type: boolean }
+                startsInSeconds:
+                    { type: integer, description: Until the film can play in one go; absent while nothing arrives }
+                startsAt: { type: string, format: date-time }
+                completesInSeconds: { type: integer, description: Until the whole film is on disk }
+                completesAt: { type: string, format: date-time }
+                updatedAt: { type: string, format: date-time }
+        Watch:
+            type: object
+            required: [watch]
+            properties:
+                watch:
+                    oneOf:
+                        - { $ref: "#/components/schemas/WatchStatus" }
+                        - { type: "null" }
         MediaRequest:
             allOf:
                 - { $ref: "#/components/schemas/CreateMediaRequest" }

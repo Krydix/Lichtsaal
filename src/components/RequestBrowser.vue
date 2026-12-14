@@ -104,6 +104,14 @@
                         }}
                     </button>
                     <button
+                        v-if="canManage && canWatch(item)"
+                        class="button small"
+                        :disabled="watchStarting === item.id"
+                        @click="watchNow(item)"
+                    >
+                        {{ watchStarting === item.id ? "Starting…" : "Play now" }}
+                    </button>
+                    <button
                         v-if="item.status === 'available' || item.status === 'seeding'"
                         class="button secondary small"
                         @click="emit('open-library', item.media.type === 'movie' ? 'movies' : 'tvshows')"
@@ -124,6 +132,50 @@
                 <p v-if="requestProblem(item)" class="request-activity-problem" role="alert">
                     {{ requestProblem(item) }}
                 </p>
+
+                <section
+                    v-if="watching && watching.requestId === item.id"
+                    class="request-download-panel request-watch-panel"
+                    :data-state="watching.phase"
+                    aria-live="polite"
+                >
+                    <div class="request-download-heading">
+                        <strong>{{ watchHeading(watching) }}</strong>
+                        <span>{{ watching.message }}</span>
+                    </div>
+                    <div
+                        v-if="!['playing', 'failed'].includes(watching.phase)"
+                        class="request-download-progress"
+                        role="progressbar"
+                        :aria-label="`Getting ${item.title} ready to play`"
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                        :aria-valuenow="Math.round((watching.bufferProgress || 0) * 100)"
+                    >
+                        <span :style="{ width: `${Math.min(100, (watching.bufferProgress || 0) * 100)}%` }"></span>
+                    </div>
+                    <p v-if="watching.warning" class="request-activity-problem" role="alert">{{ watching.warning }}</p>
+                    <small v-if="watchDetail(watching)" class="request-download-name">{{
+                        watchDetail(watching)
+                    }}</small>
+                    <div v-if="canManage" class="request-watch-actions">
+                        <button
+                            v-if="watching.canPlayNow && watching.phase !== 'ready'"
+                            class="button secondary small"
+                            :disabled="watchBusy"
+                            @click="playAnyway"
+                        >
+                            Play anyway
+                        </button>
+                        <button class="button secondary small" :disabled="watchBusy" @click="stopWatch">
+                            {{
+                                ["playing", "failed"].includes(watching.phase)
+                                    ? "Dismiss"
+                                    : "Keep downloading, don’t play"
+                            }}
+                        </button>
+                    </div>
+                </section>
 
                 <section
                     v-if="showDownload(item)"
@@ -684,6 +736,11 @@ let activityEvents;
 let disposed = false;
 let dirty = false;
 let detailGeneration = 0;
+// The film being played while it downloads, if any (see "Play now" below).
+const watching = ref(null);
+const watchStarting = ref("");
+const watchBusy = ref(false);
+let watchTimer = null;
 function stopActivity() {
     clearTimeout(activityTimer);
     activityTimer = null;
@@ -692,6 +749,8 @@ function stopActivity() {
     activityController?.abort();
     activityController = null;
     dirty = false;
+    clearTimeout(watchTimer);
+    watchTimer = null;
 }
 function startActivity() {
     if (disposed || document.hidden || props.section !== "activity") return;
@@ -703,6 +762,7 @@ function startActivity() {
         activityEvents.onerror = () => scheduleActivityRefresh(5000);
     }
     void loadActivity();
+    void refreshWatch();
 }
 function visibility() {
     if (document.hidden) stopActivity();
@@ -1063,6 +1123,80 @@ function scheduleActivityRefresh(delay) {
         activityTimer = null;
         void loadActivity(true);
     }, delay);
+}
+
+// --- Play now: watch a film while it downloads --------------------------------
+
+function canWatch(item) {
+    if (!["movie", "episode"].includes(item.scope.kind)) return false;
+    if (watching.value?.requestId === item.id && watching.value.phase !== "failed") return false;
+    return !["kodi_scanning", "seeding", "available", "failed", "cancelled", "importing"].includes(item.status);
+}
+
+function scheduleWatch(delay = 1000) {
+    clearTimeout(watchTimer);
+    watchTimer = null;
+    if (disposed || document.hidden || props.section !== "activity") return;
+    watchTimer = setTimeout(refreshWatch, delay);
+}
+
+async function refreshWatch() {
+    try {
+        watching.value = (await api.watchStatus()).watch ?? null;
+    } catch {
+        // The activity list reports connection problems; keep the last status until the next try.
+    }
+    // A finished session changes nothing any more; an absent one is checked for now and then.
+    const settled = !watching.value || ["playing", "failed"].includes(watching.value.phase);
+    scheduleWatch(settled ? 10000 : 1000);
+}
+
+async function watchAction(action, failure) {
+    watchBusy.value = true;
+    error.value = "";
+    try {
+        watching.value = (await action()).watch ?? null;
+    } catch (caught) {
+        error.value = `${failure} ${caught.message}`;
+    } finally {
+        watchBusy.value = false;
+        scheduleWatch();
+    }
+}
+
+async function watchNow(item) {
+    watchStarting.value = item.id;
+    await watchAction(() => api.watchMediaRequest(item.id), `Couldn’t start ${item.title}.`);
+    watchStarting.value = "";
+    scheduleActivityRefresh(500);
+}
+
+const playAnyway = () => watchAction(api.watchPlayNow, "Couldn’t start the player.");
+const stopWatch = () => watchAction(api.stopWatching, "Couldn’t stop waiting.");
+
+function watchHeading(status) {
+    return (
+        {
+            searching: "Finding a release",
+            waiting_vpn: "Waiting for the VPN",
+            preparing: "Starting",
+            buffering: formatPercent(status.bufferProgress),
+            slow: "Better to wait",
+            stalled: "Nothing arriving",
+            ready: "Ready",
+            playing: "Playing",
+            failed: "Couldn’t play",
+        }[status.phase] ?? ""
+    );
+}
+
+function watchDetail(status) {
+    if (!status.totalBytes || ["playing", "failed"].includes(status.phase)) return "";
+    const parts = [`${formatPercent(status.downloadProgress)} downloaded`];
+    if (status.downloadRate) parts.push(`${(status.downloadRate / 1048576).toFixed(1)} MB/s`);
+    if (status.bitrate) parts.push(`the film needs ${(status.bitrate / 1048576).toFixed(1)} MB/s`);
+    parts.push(status.seeders === 1 ? "1 seeder" : `${status.seeders} seeders`);
+    return parts.join(" · ");
 }
 
 async function selectRelease(item, candidate) {

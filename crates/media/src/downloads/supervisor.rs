@@ -192,6 +192,13 @@ impl Supervisor {
         self.inner.service.get_download(&download.id).await
     }
 
+    /// The engine's handle of a download that is running right now.
+    pub async fn torrent(&self, download_id: &str) -> Option<Arc<dyn RuntimeTorrent>> {
+        let managed = self.inner.state.lock().run.as_ref()?.managed.get(download_id)?.clone();
+        let torrent = managed.lock().await.torrent.clone();
+        Some(torrent)
+    }
+
     fn check_disk_space(&self, payload_bytes: i64) -> AppResult<()> {
         if self.inner.config.min_free_bytes == 0 || payload_bytes <= 0 {
             return Ok(());

@@ -121,6 +121,9 @@ pub struct PlayerView {
     bar_visible: bool,
     /// Where the left button went down on the picture; moving from there drags the window.
     drag_from: Option<Point<Pixels>>,
+    /// When the mouse last moved. Someone at the computer gets the desktop
+    /// controls, a way out of TV mode, while a remote keeps the screen minimal.
+    pointer_at: Option<Instant>,
     /// The state at the last draw and when it was taken, to spot changes made from the remote.
     seen: Option<(PlayerState, Instant)>,
     /// A short message over the picture: the new volume, or a command that failed.
@@ -283,6 +286,7 @@ impl PlayerView {
             projector_cursor: ProjectorCursor::default(),
             bar_visible: true,
             drag_from: None,
+            pointer_at: None,
             seen: None,
             notice: None,
             focus,
@@ -316,6 +320,7 @@ impl PlayerView {
         // The same position can arrive again after a redraw; only real movement counts.
         self.projector_cursor.outside = false;
         if self.pointer.replace(event.position) != Some(event.position) && !self.desktop_visible() {
+            self.pointer_at = Some(Instant::now());
             self.wake(cx);
         }
         // The move starts on the first movement rather than on the press, so a double
@@ -448,48 +453,161 @@ impl PlayerView {
         cx.notify();
     }
 
+    fn set_volume(&mut self, percent: f64, cx: &mut Context<Self>) {
+        self.wake(cx);
+        let Some(player) = &self.player else { return };
+        let state = player.playback();
+        let result = player
+            .set_volume(percent)
+            .and_then(|()| if state.muted { player.set_muted(false) } else { Ok(()) });
+        self.notice = Some((
+            match result {
+                Ok(()) => format!("Volume {percent:.0}%"),
+                Err(problem) => problem.to_string(),
+            },
+            Instant::now(),
+        ));
+        cx.notify();
+    }
+
+    /// The desktop transport, drawn like the phone remote: icon buttons in
+    /// frosted groups, with a volume meter you can click.
     fn desktop_controls(&self, state: &PlayerState, window: &Window, cx: &Context<Self>) -> Div {
-        let button = |title: &'static str| {
-            div()
-                .id(title)
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .cursor_pointer()
-                .bg(rgba(0x191919ef))
-                .text_color(rgb(0xfafafa))
-                .text_sm()
-                .hover(|s| s.bg(rgb(0x444444)))
-                .active(|s| s.opacity(0.65))
-                .child(title)
+        let glyph = |path: &str| {
+            let source = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+            );
+            gpui::svg().data(source.as_bytes()).size(px(20.)).flex_none().text_color(rgb(0xe6e9ed))
         };
-        let mut controls = div()
+        let button = |id: &'static str, path: &str| {
+            div()
+                .id(id)
+                .relative()
+                .size(px(42.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgba(0xffffff1a)))
+                .active(|s| s.opacity(0.65))
+                .child(glyph(path))
+        };
+        // Seek buttons carry the step inside the circular arrow.
+        let seek = |id: &'static str, path: &str| {
+            button(id, path).child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .pt(px(1.))
+                    .text_size(px(8.))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(0xe6e9ed))
+                    .child("10"),
+            )
+        };
+        let group = || {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .p(px(4.))
+                .rounded(px(16.))
+                .bg(rgba(0x171b20eb))
+                .border_1()
+                .border_color(rgba(0xffffff14))
+        };
+        let level = if state.muted { 0. } else { state.volume.clamp(0., 100.) };
+        let mut meter = div().flex().items_end().gap(px(2.)).h(px(18.)).px_1();
+        for step in 1..=20u32 {
+            let value = f64::from(step) * 5.;
+            meter = meter.child(
+                div()
+                    .id(("volume", step))
+                    .w(px(4.))
+                    .h(px(6. + step as f32 * 0.6))
+                    .rounded(px(1.))
+                    .cursor_pointer()
+                    .bg(if value <= level + 0.5 { rgba(0xf4f5f7ff) } else { rgba(0xffffff2e) })
+                    .on_click(cx.listener(move |v, _, _, cx| v.set_volume(value, cx))),
+            );
+        }
+        let fullscreen = window.is_fullscreen();
+        div()
             .absolute()
-            .bottom(px(BAR_HEIGHT + 8.))
+            .bottom(px(BAR_HEIGHT + 10.))
             .left_3()
             .right_3()
             .flex()
             .flex_wrap()
-            .gap_1()
-            .child(button("‹  Browse").on_click(cx.listener(|v, _, _, cx| v.show_desktop(false, cx))))
-            .child(button("Stop").on_click(cx.listener(|v, _, _, cx| {
-                if let Some(d) = &v.desktop {
-                    d.update(cx, |d, cx| d.stop(cx));
-                }
-            })))
-            .child(button("Playback").on_click(cx.listener(|v, _, _, cx| v.show_desktop(true, cx))));
-        for (label, key) in [
-            ("−10 s", "left"),
-            ("+10 s", "right"),
-            ("−", "down"),
-            (if state.muted { "Unmute" } else { "Mute" }, "m"),
-            ("+", "up"),
-        ] {
-            controls = controls.child(button(label).on_click(cx.listener(move |v, _, _, cx| v.transport(key, cx))));
-        }
-        controls.child(
-            button(if window.is_fullscreen() { "Window" } else { "Full screen" }).on_click(|_, window, _| window.toggle_fullscreen()),
-        )
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                group()
+                    .child(
+                        button("browse", "M15 18l-6-6 6-6")
+                            .on_click(cx.listener(|v, _, _, cx| v.show_desktop(false, cx))),
+                    )
+                    .child(button("stop", "M7 7h10v10H7z").on_click(cx.listener(|v, _, _, cx| {
+                        if let Some(d) = &v.desktop {
+                            d.update(cx, |d, cx| d.stop(cx));
+                        }
+                    })))
+                    .child(
+                        button("tracks", "M3 5h18v14H3z M7 12h3 M13 12h4 M7 15h7 M16 15h1")
+                            .on_click(cx.listener(|v, _, _, cx| v.show_desktop(true, cx))),
+                    ),
+            )
+            .child(
+                group()
+                    .child(
+                        seek("back", "M4 12a8 8 0 1 0 2.4-5.7 M4 4v4h4")
+                            .on_click(cx.listener(|v, _, _, cx| v.transport("left", cx))),
+                    )
+                    .child(
+                        seek("forward", "M20 12a8 8 0 1 1-2.4-5.7 M20 4v4h-4")
+                            .on_click(cx.listener(|v, _, _, cx| v.transport("right", cx))),
+                    ),
+            )
+            .child(
+                group()
+                    .child(
+                        button(
+                            "mute",
+                            if state.muted || state.volume <= 0. {
+                                "M4 9h4l5-4v14l-5-4H4z M17 9l5 6 M22 9l-5 6"
+                            } else {
+                                "M4 9h4l5-4v14l-5-4H4z M16.5 9a4 4 0 0 1 0 6 M19 6.5a7.5 7.5 0 0 1 0 11"
+                            },
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| v.transport("m", cx))),
+                    )
+                    .child(meter)
+                    .child(
+                        div()
+                            .w(px(30.))
+                            .text_size(px(12.))
+                            .text_color(rgb(0x9aa3ae))
+                            .child(format!("{level:.0}")),
+                    )
+                    .child(
+                        button(
+                            "fullscreen",
+                            if fullscreen {
+                                "M9 4v5H4 M15 4v5h5 M9 20v-5H4 M15 20v-5h5"
+                            } else {
+                                "M4 9V4h5 M20 9V4h-5 M4 15v5h5 M20 15v5h-5"
+                            },
+                        )
+                        .on_click(|_, window, _| window.toggle_fullscreen()),
+                    ),
+            )
     }
 
     fn bar_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -789,7 +907,7 @@ impl Render for PlayerView {
                     .h(px(6.0))
                     .rounded_full()
                     .bg(rgba(0xffffff26))
-                    .child(div().h_full().rounded_full().bg(rgb(0xff4d4f)).w(gpui::relative(progress))),
+                    .child(div().h_full().rounded_full().bg(rgb(0xff334f)).w(gpui::relative(progress))),
             )
             .child(div().w(px(TIME_WIDTH)).flex().justify_end().text_sm().child(format!(
                 "{} / {}",
@@ -832,7 +950,12 @@ impl Render for PlayerView {
             .children(target)
             .children(notice)
             .children(self.bar_visible.then_some(bar))
-            .children((self.desktop_mode && self.bar_visible).then(|| self.desktop_controls(&state, window, cx)))
+            .children(
+                (self.desktop.is_some()
+                    && self.bar_visible
+                    && (self.desktop_mode || self.pointer_at.is_some_and(|at| at.elapsed() < BAR_LINGER)))
+                .then(|| self.desktop_controls(&state, window, cx)),
+            )
             .children(((state.active || sharing) && display.invite).then(|| {
                 div()
                     .absolute()

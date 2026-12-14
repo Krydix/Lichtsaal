@@ -38,7 +38,7 @@ fn file_season(path: &str) -> Option<i32> {
     (!parsed.episodes.is_empty()).then_some(parsed.season)
 }
 
-fn is_video(path: &str) -> bool {
+pub(crate) fn is_video(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.rsplit_once('.').is_some_and(|(_, extension)| VIDEO_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
 }
