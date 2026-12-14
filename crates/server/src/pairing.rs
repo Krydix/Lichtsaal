@@ -241,6 +241,10 @@ mod tests {
         assert_eq!(access(app.clone(), "/api/account/session", &admin).await.unwrap().status(), 200);
         let quality = Request::put("/api/settings/quality").header("cookie", &cookie).body(Body::empty()).unwrap();
         assert_eq!(app.clone().oneshot(quality).await.unwrap().status(), 403);
+        for path in ["/api/settings/languages", "/api/settings/series-option"] {
+            let req = Request::put(path).header("cookie", &cookie).body(Body::empty()).unwrap();
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 403);
+        }
         let restored = Pairing::new(pairing.path.clone()).unwrap().protect(routes());
         assert_eq!(access(restored.clone(), "/api/status", &cookie).await.unwrap().status(), 200);
         let remove = Request::delete("/api/pair?others=1").header("cookie", admin).body(Body::empty()).unwrap();
@@ -286,11 +290,21 @@ mod tests {
         };
         assert_eq!(read(app.clone(), "/api/account/session").await, info);
         assert_eq!(read(app.clone(), "/api/status").await["playerInfo"]["player"], "builtin");
-        let change = Request::put("/api/settings/quality").header("cookie", cookie).body(Body::from(r#"{"maxHeight":1440}"#)).unwrap();
+        let prefs = json!({"audio":"de","subtitles":"always","subtitleLanguage":"fr"});
+        let change = Request::put("/api/settings/languages")
+            .header("cookie", cookie)
+            .body(Body::from(prefs.to_string()))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(change).await.unwrap().status(), 200);
+        let change = Request::put("/api/settings/quality")
+            .header("cookie", cookie)
+            .body(Body::from(r#"{"maxHeight":1440}"#))
+            .unwrap();
         assert_eq!(app.oneshot(change).await.unwrap().status(), 200);
         gateway.shutdown();
         drop(gateway);
         let restarted = Gateway::new(config).await.unwrap();
+        assert_eq!(read(pairing.protect(restarted.router()), "/api/settings/languages").await["preferences"], prefs);
         assert_eq!(read(pairing.protect(restarted.router()), "/api/player/options").await["maxHeight"], 1440);
     }
 }

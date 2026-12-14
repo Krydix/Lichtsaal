@@ -121,6 +121,7 @@ impl MetadataSource for CatalogMetadata {
             if let Ok(details) = self.0.catalog_details(media_type, id).await {
                 let known = |namespace: &str| details.external_ids.get(namespace).filter(|value| !value.is_empty()).cloned();
                 return Some(TitleMetadata {
+                    original_language: details.original_language,
                     title: details.title,
                     year: (details.year > 0).then_some(i64::from(details.year)),
                     overview: details.overview,
@@ -174,6 +175,9 @@ pub struct Server {
 }
 
 impl Server {
+    pub fn playback_gateway(&self) -> Gateway {
+        self.gateway.clone()
+    }
     pub fn artwork_player(&self) -> Arc<dyn Player> {
         self.gateway.player()
     }

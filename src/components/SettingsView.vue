@@ -42,6 +42,7 @@
                         : "Open the KodiYT app on this computer to play videos. The library and downloads work without it."
                 }}
             </p>
+            <PlaybackLanguages />
             <PlayerOptions v-if="!kodiRemote" quality />
             <p v-if="playerError" class="error-text">{{ playerError }}</p>
             <template v-if="playerInfo.player === 'kodi'">
@@ -280,6 +281,7 @@ import { onMounted, ref, watch } from "vue";
 import { api } from "../api.js";
 import { forget } from "../stores/pairing.ts";
 import UiIcon from "./UiIcon.js";
+import PlaybackLanguages from "./PlaybackLanguages.vue";
 import PlayerOptions from "./PlayerOptions.vue";
 import IndexerSettings from "./IndexerSettings.vue";
 import VPNSettings from "./VPNSettings.vue";

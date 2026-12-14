@@ -8,6 +8,8 @@ export interface Video {
     poster?: string;
 }
 export interface Playback {
+    optionsRevision?: number;
+    nextEpisode?: { token: number; title: string; meta: string; art: string; seconds: number } | null;
     currentTime: number;
     duration: number;
     speed?: number;
@@ -53,11 +55,18 @@ export async function request<T = unknown>(path: string, options: RequestInit = 
 
 type PlayerChange =
     | { kind: "speed"; speed: number }
+    | { kind: "subtitlesize"; scale: number }
+    | { kind: "subtitledelay"; seconds: number }
     | { kind: "sub"; id: number | null }
     | { kind: "audio"; id: number }
     | { maxHeight: 720 | 1080 | 1440 | 2160 };
 
-export function playerOptions(change?: PlayerChange) {
-    const path = change && "maxHeight" in change ? "/api/settings/quality" : "/api/player/options";
-    return request<Options>(path, change ? { method: "PUT", body: JSON.stringify(change) } : {});
+export function playerOptions(change?: PlayerChange, identity?: string, remember = false) {
+    const path =
+        change && "maxHeight" in change
+            ? "/api/settings/quality"
+            : remember
+              ? "/api/settings/series-option"
+              : "/api/player/options";
+    return request<Options>(path, change ? { method: "PUT", body: JSON.stringify({ ...change, identity }) } : {});
 }

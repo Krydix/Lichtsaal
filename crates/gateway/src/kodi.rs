@@ -181,6 +181,59 @@ impl KodiPlayer {
         kodi_rpc(&self.http, &self.config(), ENRICH_TIMEOUT, method, Some(params)).await
     }
 
+    // Kodi numbers streams from zero. The phone reserves zero for subtitles off.
+    pub(crate) async fn options(&self) -> Result<Value> {
+        let Some(id) = self.active_player_id().await? else { return Ok(json!({"tracks":[]})) };
+        let props = self
+            .rpc_quick(
+                "Player.GetProperties",
+                json!({"playerid":id,"properties":[
+                    "audiostreams","currentaudiostream","subtitles","currentsubtitle","subtitleenabled"
+                ]}),
+            )
+            .await?;
+        Ok(Self::track_options(&props))
+    }
+
+    fn track_options(props: &Value) -> Value {
+        let mut tracks = Vec::new();
+        for (kind, key, current) in
+            [("audio", "audiostreams", "currentaudiostream"), ("sub", "subtitles", "currentsubtitle")]
+        {
+            for stream in props[key].as_array().into_iter().flatten() {
+                let Some(index) = stream["index"].as_u64().filter(|n| *n < 65536) else { continue };
+                tracks.push(json!({
+                    "id":index+1, "kind":kind, "title":text(stream,"name"),"language":text(stream,"language"),
+                    "selected":props[current]["index"]==index && (kind=="audio" || props["subtitleenabled"]==true),
+                    "forced":stream["isforced"]==true,"default":stream["isdefault"]==true,
+                    "hearingImpaired":stream["isimpaired"]==true && kind=="sub" || stream["ishearingimpaired"]==true,
+                    "visualImpaired":stream["isvisualimpaired"]==true,
+                    "channels":stream["channels"].as_u64().unwrap_or_default()
+                }));
+            }
+        }
+        json!({"tracks":tracks,"speed":1})
+    }
+
+    pub(crate) async fn set_option(&self, option: crate::OutputOption) -> Result<()> {
+        let player = self.active_player_id().await?.ok_or_else(|| anyhow!("No video is playing."))?;
+        let (method, params) = Self::track_command(player, option)?;
+        self.rpc_quick(method, params).await.map(drop)
+    }
+
+    fn track_command(player: Value, option: crate::OutputOption) -> Result<(&'static str, Value)> {
+        use crate::OutputOption::*;
+        let (method, params) = match option {
+            Audio { id: track @ 1..=65536 } => ("Player.SetAudioStream", json!({"playerid":player,"stream":track-1})),
+            Sub { id: Some(track @ 1..=65536) } => {
+                ("Player.SetSubtitle", json!({"playerid":player,"subtitle":track-1,"enable":true}))
+            }
+            Sub { id: None } => ("Player.SetSubtitle", json!({"playerid":player,"subtitle":"off"})),
+            _ => bail!("Unsupported Kodi option"),
+        };
+        Ok((method, params))
+    }
+
     async fn active_player_id(&self) -> Result<Option<Value>> {
         let players = self.rpc("Player.GetActivePlayers", None).await?;
         Ok(players
@@ -284,6 +337,7 @@ pub fn library_now_playing(item: &Value) -> Option<LibraryNowPlaying> {
         "Kodi library".to_string()
     };
     Some(LibraryNowPlaying {
+        series_id: item["tvshowid"].as_i64().filter(|n| *n > 0),
         id: item.get("id").cloned().unwrap_or(Value::Null),
         media_type: media_type.to_string(),
         title: first_text(&[text(item, "title"), text(item, "label"), "Now playing"]).to_string(),
@@ -490,7 +544,7 @@ impl Player for KodiPlayer {
                 "Player.GetItem",
                 Some(json!({
                     "playerid": playerid,
-                    "properties": ["title", "showtitle", "season", "episode", "thumbnail", "art", "file"],
+                    "properties": ["title", "showtitle", "tvshowid", "season", "episode", "thumbnail", "art", "file"],
                 })),
             ),
         )?;
@@ -955,6 +1009,57 @@ mod tests {
         let message = unreachable.ping().await.unwrap_err().to_string();
         assert!(message.starts_with("Unable to reach Kodi"), "{message}");
         assert!(!message.contains("pw"), "{message}");
+    }
+
+    #[test]
+    fn first_kodi_track_and_subtitles_off_are_distinct() {
+        use crate::OutputOption::*;
+        let options = KodiPlayer::track_options(&json!({"subtitles":[{"index":0,"language":"eng","isforced":true}],
+            "currentsubtitle":{"index":0},"subtitleenabled":true}));
+        assert_eq!(options["tracks"][0]["id"], 1);
+        assert_eq!(options["tracks"][0]["forced"], true);
+        assert_eq!(options["tracks"][0]["selected"], true);
+        let command = |option| KodiPlayer::track_command(json!(2), option).unwrap();
+        assert_eq!(command(Audio { id: 1 }), ("Player.SetAudioStream", json!({"playerid":2,"stream":0})));
+        assert_eq!(
+            command(Sub { id: Some(1) }),
+            ("Player.SetSubtitle", json!({"playerid":2,"subtitle":0,"enable":true}))
+        );
+        assert_eq!(command(Sub { id: None }), ("Player.SetSubtitle", json!({"playerid":2,"subtitle":"off"})));
+        assert!(KodiPlayer::track_command(json!(2), Sub { id: Some(0) }).is_err());
+    }
+
+    #[tokio::test]
+    async fn tracks_translate_zero_based_kodi_indices_and_enable_subtitles() {
+        use crate::OutputOption::*;
+        let mock=MockKodi::start(|method,_|match method {
+            "Player.GetActivePlayers"=>json!([{"playerid":1,"type":"video"}]),
+            "Player.GetProperties"=>json!({"audiostreams":[{"index":0,"language":"eng"}],"currentaudiostream":{"index":0},
+                "subtitles":[{"index":0,"language":"ger","isforced":true}],"currentsubtitle":{"index":0},"subtitleenabled":false}),
+            _=>json!("OK"),
+        }).await;
+        let kodi = player(&mock, "", "");
+        let options = kodi.options().await.unwrap();
+        assert_eq!(options["tracks"][0]["id"], 1);
+        assert_eq!(options["tracks"][0]["selected"], true);
+        assert_eq!(options["tracks"][1]["selected"], false);
+        kodi.set_option(Audio { id: 1 }).await.unwrap();
+        kodi.set_option(Sub { id: Some(1) }).await.unwrap();
+        kodi.set_option(Sub { id: None }).await.unwrap();
+        let calls: Vec<_> = mock
+            .calls()
+            .into_iter()
+            .filter(|c| c.body["method"].as_str().unwrap().starts_with("Player.Set"))
+            .map(|c| c.body["params"].clone())
+            .collect();
+        assert_eq!(
+            calls,
+            vec![
+                json!({"playerid":1,"stream":0}),
+                json!({"playerid":1,"subtitle":0,"enable":true}),
+                json!({"playerid":1,"subtitle":"off"})
+            ]
+        );
     }
 
     #[tokio::test]

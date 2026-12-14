@@ -376,6 +376,8 @@ pub struct CatalogSeason {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogDetails {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub original_language: String,
     pub media: MediaRef,
     /// External ids the catalog knows for this item (`imdb`, `tmdb`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

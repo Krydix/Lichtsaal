@@ -30,9 +30,13 @@ use tokio_util::sync::CancellationToken;
 /// The connected YouTube account's cookies for stream lookups, in the data folder.
 pub(crate) const COOKIES_FILE: &str = "youtube-cookies.txt";
 
+mod episodes;
 mod progress;
+mod tracks;
+pub use episodes::NextEpisode;
 
 pub(crate) struct Runtime {
+    next: tokio::sync::watch::Sender<Option<NextEpisode>>,
     pub app: AppState,
     tracking: Tracking,
     skipped_segments: HashSet<usize>,
@@ -43,6 +47,8 @@ pub(crate) struct Runtime {
     play_generation: u64,
     youtube_started: bool,
     progress_saved_at: u64,
+    track_attempts: u8,
+    options_revision: u64,
     cancel: CancellationToken,
     /// A video is being looked up and handed to the player. Until that is done the
     /// player still shows the previous item, which must not be taken for the new one.
@@ -57,10 +63,12 @@ impl Runtime {
         if let Some(timer) = self.skip_timer.take() {
             timer.abort()
         }
+        self.next.send_if_modified(|item| item.take().is_some());
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
         self.play_generation += 1;
         self.youtube_started = false;
+        self.track_attempts = 4;
         self.switching = false;
         self.app.playback.buffering = false;
         self.app.sponsor_segments.clear();
@@ -104,7 +112,7 @@ pub(crate) fn library_now_playing_value(source: &str, item: &LibraryNowPlaying) 
         Value::String(text) => text.clone(),
         other => other.to_string(),
     };
-    json!({
+    let mut value = json!({
         "id": item.id,
         "identity": format!("{}:{}", item.media_type, id_text),
         "source": source,
@@ -114,7 +122,11 @@ pub(crate) fn library_now_playing_value(source: &str, item: &LibraryNowPlaying) 
         "thumbnail": image_url(&item.thumbnail),
         "poster": image_url(&item.poster),
         "libraryId": item.id,
-    })
+    });
+    if let Some(id) = item.series_id {
+        value["seriesId"] = json!(id);
+    }
+    value
 }
 
 impl Core {
@@ -156,6 +168,7 @@ impl Core {
             ),
             runtime: Mutex::new(Runtime {
                 app,
+                next: tokio::sync::watch::channel(None).0,
                 tracking: Tracking::default(),
                 skipped_segments: HashSet::new(),
                 skip_timer: None,
@@ -163,6 +176,8 @@ impl Core {
                 youtube_started: false,
                 progress_saved_at: 0,
                 play_generation: 0,
+                track_attempts: 4,
+                options_revision: 0,
                 cancel: CancellationToken::new(),
                 switching: false,
                 stopped: false,
@@ -247,6 +262,7 @@ impl Core {
         if let Some(speed) = self.builtin_speed() {
             state["playback"]["speed"] = json!(speed);
         }
+        self.decorate(&mut state["playback"]);
         state
     }
 
@@ -265,16 +281,14 @@ impl Core {
         })
     }
 
-    pub async fn set_option(&self, option: crate::OutputOption) -> Result<()> {
-        let _command = self.commands.lock().await;
-        let switch = self
-            .switch
-            .as_ref()
-            .filter(|s| s.choice() == PlayerChoice::Builtin)
-            .ok_or_else(|| anyhow!("Select the built-in player first."))?;
-        switch.local().set_option(option)?;
-        self.poll_now.notify_one();
-        Ok(())
+    fn decorate(&self, playback: &mut Value) {
+        let rt = self.runtime.lock();
+        if self.switch.is_some() {
+            playback["nextEpisode"] = json!(*rt.next.borrow());
+        }
+        if rt.options_revision > 0 {
+            playback["optionsRevision"] = json!(rt.options_revision);
+        }
     }
 
     /// `PUT /api/player`
@@ -321,6 +335,7 @@ impl Core {
         if let Some(speed) = self.builtin_speed() {
             playback["speed"] = json!(speed);
         }
+        self.decorate(&mut playback);
         self.events.broadcast("playback", &playback);
     }
 
@@ -358,6 +373,10 @@ impl Core {
 
     pub async fn play_library(&self, kind: LibraryKind, id: i64, resume: bool) -> Result<()> {
         let _command = self.commands.lock().await;
+        self.play_library_locked(kind, id, resume).await
+    }
+
+    async fn play_library_locked(&self, kind: LibraryKind, id: i64, resume: bool) -> Result<()> {
         {
             let mut rt = self.runtime.lock();
             rt.supersede();
@@ -550,7 +569,11 @@ impl Core {
             (youtube, runtime.app.queue.first().cloned())
         };
         if !youtube {
-            return self.player.skip(direction).await;
+            let _command = self.commands.lock().await;
+            self.runtime.lock().supersede();
+            let result = self.player.skip(direction).await;
+            self.poll_now.notify_one();
+            return result;
         }
         match (direction, next) {
             (crate::player::SkipDirection::Next, Some(video)) => self.play_video(video).await.map(drop),
@@ -635,6 +658,17 @@ impl Core {
                 result?;
                 return Ok(());
             }
+            let episode = {
+                let rt = self.runtime.lock();
+                rt.app
+                    .now_playing
+                    .as_ref()
+                    .filter(|v| v["mediaType"] == "episode")
+                    .and_then(|v| v["libraryId"].as_i64())
+            };
+            if let Some(id) = episode {
+                self.offer_next(id).await;
+            }
             let state_changed = {
                 let mut runtime = self.runtime.lock();
                 runtime.had_active_player = false;
@@ -667,6 +701,7 @@ impl Core {
                 media_changed = previous_identity != now_playing.get("identity");
                 runtime.app.now_playing = Some(now_playing);
                 if media_changed {
+                    runtime.track_attempts = 4;
                     runtime.app.sponsor_segments.clear();
                     runtime.skipped_segments.clear();
                 }
@@ -722,6 +757,13 @@ impl Core {
         if checkpoint {
             self.persist().await?;
         }
+        if active.library_item.is_some()
+            && self.runtime.lock().track_attempts > 0
+            && let Err(error) = self.apply_languages().await
+        {
+            tracing::warn!("Track selection unavailable: {error}");
+            self.runtime.lock().track_attempts = 0;
+        }
         if media_changed || checkpoint {
             self.broadcast_state();
         }
@@ -733,6 +775,10 @@ impl Core {
         let seconds = || body.get("seconds").map(js_number).unwrap_or(f64::NAN);
         let or_zero = |value: f64| if value.is_finite() { value } else { 0.0 };
         match body["action"].as_str().unwrap_or("") {
+            action @ ("playNextEpisode" | "cancelNextEpisode") => {
+                let token = body["token"].as_u64().ok_or_else(|| anyhow!("Missing episode token."))?;
+                return self.answer_next(token, action == "playNextEpisode").await;
+            }
             "playpause" => self.play_pause().await?,
             "seek" => {
                 let _command = self.commands.lock().await;

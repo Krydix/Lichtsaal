@@ -223,6 +223,10 @@ impl PlayerView {
         }
         self.wake(cx);
         let key = event.keystroke.key.as_str();
+        if !self.latest.state.active && self.scene.next.is_some() && matches!(key, "enter" | "space" | "escape") {
+            self.scene.respond(key != "escape");
+            return;
+        }
         match key {
             "p" if !self.latest.state.active => {
                 self.show_admin = !self.show_admin;
@@ -343,6 +347,10 @@ impl Render for PlayerView {
                     .child(div().text_color(rgb(0x8a8f98)).child(if state.paused { "Paused" } else { "Playing" })),
             ),
             (None, None) if state.active => stage.child(div().text_color(rgb(0x8a8f98)).child("Loading…")),
+            (None, None) if self.scene.next.is_some() => {
+                self.painted_art = self.scene.images.values().cloned().collect();
+                stage.child(self.scene.render_next(self.scene.next.as_ref().unwrap(), window))
+            }
             (None, None) if !self.show_admin && self.scene.display.phones > 0 && !self.scene.display.invite => {
                 self.painted_art = self.scene.images.values().cloned().collect();
                 stage.child(self.scene.render(window))

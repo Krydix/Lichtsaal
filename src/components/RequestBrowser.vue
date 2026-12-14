@@ -12,25 +12,27 @@
                     }}
                 </p>
             </div>
-            <form v-if="section !== 'activity'" class="library-tools request-tools" @submit.prevent="search">
-                <input
-                    v-model.trim="query"
-                    type="search"
-                    enterkeyhint="search"
+            <form
+                v-if="section !== 'activity'"
+                class="library-tools request-tools search-dock"
+                role="search"
+                @submit.prevent="search"
+            >
+                <SearchField
+                    ref="requestSearch"
+                    v-model="query"
                     :aria-label="`Search requestable ${title.toLowerCase()}`"
                     :placeholder="`Search ${title.toLowerCase()}`"
-                    autocomplete="off"
+                    @update:model-value="onQueryEdit"
                 />
-                <select v-model="qualityProfile" aria-label="Quality to request" title="Quality to request">
-                    <option value="1080p">1080p</option>
-                    <option value="4k">4K</option>
-                    <option value="any">Any quality</option>
-                </select>
-                <button class="button primary" :disabled="loading || !query">
-                    {{ loading && query ? "Searching…" : "Search" }}
-                </button>
-                <button v-if="query" class="button secondary request-clear" type="button" @click="clearSearch">
-                    Clear
+                <ChoicePicker v-model="qualityProfile" label="Quality to request" :options="qualityChoices" />
+                <button
+                    class="button primary dock-action"
+                    aria-label="Search requests"
+                    :disabled="loading || !query.trim()"
+                    @mousedown.prevent
+                >
+                    <UiIcon name="search" /><span>{{ loading && query ? "Searching…" : "Search" }}</span>
                 </button>
             </form>
             <div v-else class="heading-actions">
@@ -410,14 +412,14 @@
                         </div>
 
                         <div class="request-detail-actions">
-                            <label>
+                            <div class="request-quality">
                                 <span>Quality</span>
-                                <select v-model="qualityProfile" aria-label="Request quality profile">
-                                    <option value="1080p">1080p</option>
-                                    <option value="4k">4K</option>
-                                    <option value="any">Any quality</option>
-                                </select>
-                            </label>
+                                <ChoicePicker
+                                    v-model="qualityProfile"
+                                    label="Request quality profile"
+                                    :options="qualityChoices"
+                                />
+                            </div>
                             <button
                                 v-if="selected.inLibrary && selected.media.type === 'movie'"
                                 class="button secondary"
@@ -573,6 +575,11 @@
                             </article>
                         </section>
                     </div>
+                    <footer class="request-return">
+                        <button type="button" class="button secondary" @click="closeDetails">
+                            <UiIcon name="chevron-left" /> Back to results
+                        </button>
+                    </footer>
                 </section>
             </div>
         </Teleport>
@@ -581,6 +588,9 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import ChoicePicker from "./ChoicePicker.vue";
+import SearchField from "./SearchField.vue";
+import UiIcon from "./UiIcon.js";
 import { browse, card, details } from "../screen.js";
 import { api } from "../api.js";
 
@@ -608,7 +618,13 @@ function catalogPage(section) {
     return props.catalogMemory.get(section);
 }
 const query = ref("");
+const requestSearch = ref(null);
 const submitted = ref("");
+const qualityChoices = [
+    { value: "1080p", label: "1080p" },
+    { value: "4k", label: "4K" },
+    { value: "any", label: "Any quality" },
+];
 const qualityProfile = ref(readQualityProfile());
 const results = ref([]);
 const requests = ref([]);
@@ -782,16 +798,17 @@ async function catalog(term = "") {
         if (!signal.aborted) loading.value = false;
     }
 }
-function loadDiscover() {
-    return catalog();
-}
 function search() {
-    if (query.value) return catalog(query.value);
+    requestSearch.value?.blur();
+    if (!query.value.trim()) return;
+    window.scrollTo({ top: 0, behavior: "instant" });
+    return catalog(query.value.trim());
 }
 
-async function clearSearch() {
-    query.value = "";
-    await loadDiscover();
+function onQueryEdit(value) {
+    if (value) return;
+    window.scrollTo({ top: 0, behavior: "instant" });
+    if (submitted.value) return catalog();
 }
 
 function readQualityProfile() {
@@ -899,9 +916,9 @@ function handleDialogKeydown(event) {
         return;
     }
     if (event.key !== "Tab" || !dialogPanel.value) return;
-    const focusable = [
-        ...dialogPanel.value.querySelectorAll("button:not(:disabled), select:not(:disabled), [tabindex='0']"),
-    ];
+    const focusable = [...dialogPanel.value.querySelectorAll("button:not(:disabled), [tabindex='0']")].filter(
+        element => element.getClientRects().length,
+    );
     if (!focusable.length) return;
     const first = focusable[0];
     const last = focusable.at(-1);

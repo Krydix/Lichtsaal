@@ -61,10 +61,12 @@ const START_GRACE: Duration = Duration::from_secs(20);
 // Host-facing contract
 // ---------------------------------------------------------------------------
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum OutputOption {
     Speed { speed: f64 },
+    SubtitleSize { scale: f64 },
+    SubtitleDelay { seconds: f64 },
     Audio { id: i64 },
     Sub { id: Option<i64> },
 }
@@ -91,6 +93,12 @@ pub trait VideoOutput: Send + Sync {
     }
     fn set_option(&self, _option: OutputOption) -> Result<()> {
         bail!("Unsupported player option")
+    }
+    fn take_finished(&self) -> bool {
+        false
+    }
+    fn loaded(&self, _file: &Path) -> bool {
+        true
     }
     fn buffering(&self) -> bool {
         false
@@ -121,6 +129,8 @@ pub trait MetadataSource: Send + Sync {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TitleMetadata {
+    #[serde(default)]
+    pub original_language: String,
     pub title: String,
     pub year: Option<i64>,
     pub overview: String,
@@ -1022,6 +1032,8 @@ struct Current {
     /// Watch-file key.
     key: String,
     item: LibraryNowPlaying,
+    file: PathBuf,
+    original_language: String,
     /// (show id, episode id) for episodes.
     episode: Option<(i64, i64)>,
     start: f64,
@@ -1088,6 +1100,31 @@ impl LocalPlayer {
 
     pub fn set_metadata_source(&self, source: Arc<dyn MetadataSource>) {
         *self.inner.metadata_source.write() = Some(source);
+    }
+
+    pub fn context(&self) -> Option<(Option<String>, String)> {
+        let guard = self.inner.current.lock();
+        let current = guard.as_ref()?;
+        if !current.settled || !self.inner.output.as_ref()?.loaded(&current.file) {
+            return None;
+        }
+        Some((current.episode.map(|(show, _)| format!("builtin:{show}")), current.original_language.clone()))
+    }
+    pub fn take_finished(&self) -> bool {
+        self.inner.output.as_ref().is_some_and(|o| o.take_finished())
+    }
+    pub async fn following(&self, id: i64) -> Option<Value> {
+        let library = self.inner.library().await.ok()?;
+        let (show, previous) = library.episode(id)?;
+        let index = show.episodes.iter().position(|e| e.id == id)?;
+        let next = show.episodes.get(index + 1)?;
+        if previous.season == 0
+            || !((next.season == previous.season && next.episode == previous.episode + 1)
+                || (next.season == previous.season + 1 && next.episode == 1))
+        {
+            return None;
+        }
+        self.inner.view(|view| view.episode(show, next).ok())
     }
 
     pub fn options(&self) -> Result<Value> {
@@ -1321,7 +1358,7 @@ impl Inner {
         let output = self.output()?.clone();
         let library = self.library().await?;
         let unknown = || anyhow!("Unknown library item.");
-        let (key, file, title, item, episode) = match kind {
+        let (key, file, title, item, episode, original_language) = match kind {
             LibraryKind::Movies => {
                 let movie = library.movie(id).ok_or_else(unknown)?;
                 self.view(|view| {
@@ -1330,6 +1367,7 @@ impl Inner {
                     let poster = metadata.map_or("", |metadata| metadata.poster_url.as_str());
                     let backdrop = metadata.map_or("", |metadata| metadata.backdrop_url.as_str());
                     let item = LibraryNowPlaying {
+                        series_id: None,
                         id: json!(movie.id),
                         media_type: "movie".into(),
                         title: title.clone(),
@@ -1337,7 +1375,14 @@ impl Inner {
                         thumbnail: if backdrop.is_empty() { poster } else { backdrop }.to_string(),
                         poster: poster.to_string(),
                     };
-                    (movie.key.clone(), movie.file.clone(), title, item, None)
+                    (
+                        movie.key.clone(),
+                        movie.file.clone(),
+                        title,
+                        item,
+                        None,
+                        metadata.map(|m| m.original_language.clone()).unwrap_or_default(),
+                    )
                 })
             }
             LibraryKind::Episodes => {
@@ -1353,6 +1398,7 @@ impl Inner {
                     let episode_title = view.episode_title(show, episode);
                     let subtitle = format!("{} · S{} E{}", view.show_title(show), episode.season, episode.episode);
                     let item = LibraryNowPlaying {
+                        series_id: Some(show.id),
                         id: json!(episode.id),
                         media_type: "episode".into(),
                         title: episode_title.clone(),
@@ -1361,7 +1407,14 @@ impl Inner {
                         poster: first([poster, still, ""]),
                     };
                     let title = format!("{subtitle} · {episode_title}");
-                    (episode.key.clone(), episode.file.clone(), title, item, Some((show.id, episode.id)))
+                    (
+                        episode.key.clone(),
+                        episode.file.clone(),
+                        title,
+                        item,
+                        Some((show.id, episode.id)),
+                        show_metadata.map(|m| m.original_language.clone()).unwrap_or_default(),
+                    )
                 })
             }
             LibraryKind::TvShows => return Err(unknown()),
@@ -1374,6 +1427,8 @@ impl Inner {
             *self.current.lock() = Some(Current {
                 key,
                 item,
+                file,
+                original_language,
                 episode,
                 start,
                 started: now,

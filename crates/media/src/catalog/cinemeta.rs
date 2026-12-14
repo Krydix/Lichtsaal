@@ -112,6 +112,7 @@ impl Client {
             }
         }
         Ok(CatalogDetails {
+            original_language: String::new(),
             media: MediaRef::new(SOURCE_IMDB, media_type, &id),
             external_ids,
             title: text(&meta, &["name"]),

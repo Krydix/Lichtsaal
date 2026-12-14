@@ -56,6 +56,11 @@ fn plays_a_local_file_and_renders_frames() {
     assert!((state.duration - 3.0).abs() < 0.2, "duration {}", state.duration);
     assert!(state.position >= 0.9, "start offset was ignored: {}", state.position);
 
+    player.set_subtitle_size(1.3).unwrap();
+    assert!((player.subtitle_size() - 1.3).abs() < 0.001);
+    player.set_subtitle_delay(-0.25).unwrap();
+    assert_eq!(player.subtitle_delay(), -0.25);
+    assert!(player.set_subtitle_delay(11.).is_err());
     assert!(player.set_speed(f64::NAN).is_err());
     player.set_speed(1.5).unwrap();
     assert_eq!(player.speed(), 1.5);
@@ -71,6 +76,8 @@ fn plays_a_local_file_and_renders_frames() {
             PlayerEvent::Loaded => {}
         }
     }
+    assert!(player.take_finished());
+    assert!(!player.take_finished());
     drop(player);
     let _ = std::fs::remove_dir_all(&dir);
 }

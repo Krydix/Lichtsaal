@@ -18,6 +18,9 @@ const SOUTH_PARK_15: &str = "TV Shows/South Park {tmdb=2190}/Season 15/South Par
 
 #[derive(Default)]
 struct FakeOutput {
+    finished: AtomicBool,
+    tracks: Mutex<Vec<Value>>,
+    selections: Mutex<Vec<OutputOption>>,
     calls: Mutex<Vec<String>>,
     state: Mutex<OutputState>,
 }
@@ -36,6 +39,17 @@ impl FakeOutput {
 }
 
 impl VideoOutput for FakeOutput {
+    fn take_finished(&self) -> bool {
+        self.finished.swap(false, Ordering::AcqRel)
+    }
+    fn options(&self) -> Value {
+        json!({"tracks":*self.tracks.lock(),"speed":1})
+    }
+    fn set_option(&self, option: OutputOption) -> Result<()> {
+        self.selections.lock().push(option);
+        Ok(())
+    }
+
     fn play(&self, source: &str, title: Option<&str>, start_seconds: f64) -> anyhow::Result<()> {
         self.calls.lock().push(format!("play {source} | {} | {start_seconds}", title.unwrap_or("-")));
         let mut state = self.state.lock();
@@ -86,6 +100,7 @@ impl MetadataSource for FakeMetadata {
         self.lookups.fetch_add(1, Ordering::SeqCst);
         match (kind, tmdb_id) {
             ("movie", Some("603")) => Some(TitleMetadata {
+                original_language: "en".into(),
                 title: "The Matrix".into(),
                 year: Some(1999),
                 overview: "A hacker learns the truth.".into(),
@@ -95,6 +110,7 @@ impl MetadataSource for FakeMetadata {
                 imdb_id: Some("tt0133093".into()),
             }),
             ("tv", Some("2190")) => Some(TitleMetadata {
+                original_language: "en".into(),
                 title: "South Park".into(),
                 year: Some(1997),
                 overview: "Four boys.".into(),
@@ -556,6 +572,7 @@ async fn plays_movies_with_and_without_resume() {
     assert_eq!(
         active.library_item,
         Some(LibraryNowPlaying {
+            series_id: None,
             id: json!(id),
             media_type: "movie".into(),
             title: "The Matrix".into(),
@@ -663,6 +680,7 @@ async fn episodes_play_with_a_full_title_and_skip_to_their_neighbours() {
     assert_eq!(
         item,
         LibraryNowPlaying {
+            series_id: Some(show_id),
             id: json!(ids[0]),
             media_type: "episode".into(),
             title: "Medicinal Fried Chicken".into(),
@@ -1279,6 +1297,84 @@ async fn switching_output_cancels_pending_youtube() {
     assert_eq!(yt.await.unwrap().unwrap().status(), 200);
     assert!(!fixture.output.calls().iter().any(|call| call.starts_with("play ")));
     assert_eq!(g.core.snapshot()["playerInfo"]["player"], "kodi");
+}
+
+#[tokio::test]
+async fn series_choices_are_durable_but_guest_changes_are_transient() {
+    let fixture = Fixture::standard();
+    let server = Server::start(&fixture.data, Some(fixture.config(true, None))).await;
+    let core = &server.gateway.core;
+    let local = core.switch.as_ref().unwrap().local();
+    let (_, episodes) = show(local).await;
+    let first = episodes[0]["id"].as_i64().unwrap();
+    let second = episodes[1]["id"].as_i64().unwrap();
+    let tracks = |id: i64| {
+        vec![
+            json!({"kind":"audio","id":1,"language":"eng","selected":true}),
+            json!({"kind":"audio","id":id,"language":"ger"}),
+        ]
+    };
+    *fixture.output.tracks.lock() = tracks(2);
+    core.play_library(LibraryKind::Episodes, first, false).await.unwrap();
+    core.poll().await;
+    let identity = format!("episode:{first}");
+    let update = |id| json!({"kind":"audio","id":id,"identity":identity});
+    assert_eq!(server.send(reqwest::Method::PUT, "/api/settings/series-option", update(2)).await.0, 200);
+    assert_eq!(server.send(reqwest::Method::PUT, "/api/player/options", update(1)).await.0, 200);
+    assert!(saved_state(&fixture.data)["seriesTracks"].to_string().contains("de"));
+    *fixture.output.tracks.lock() = tracks(7);
+    core.play_library(LibraryKind::Episodes, second, false).await.unwrap();
+    core.poll().await;
+    core.poll().await;
+    assert_eq!(
+        fixture.output.selections.lock().as_slice(),
+        [OutputOption::Audio { id: 2 }, OutputOption::Audio { id: 1 }, OutputOption::Audio { id: 7 }]
+    );
+    assert_eq!(server.send(reqwest::Method::PUT, "/api/settings/series-option", update(2)).await.0, 400);
+}
+
+#[tokio::test]
+async fn only_natural_episode_end_offers_a_single_shared_countdown() {
+    let fixture = Fixture::standard();
+    let server = Server::start(&fixture.data, Some(fixture.config(true, None))).await;
+    let core = &server.gateway.core;
+    let local = core.switch.as_ref().unwrap().local();
+    let (_, episodes) = show(local).await;
+    let first = episodes[0]["id"].as_i64().unwrap();
+    let next = server.gateway.upcoming();
+    let finish = async |natural: bool| {
+        core.play_library(LibraryKind::Episodes, first, false).await.unwrap();
+        core.poll().await;
+        age(local, 60);
+        fixture.output.set(true, 1199., 1200.);
+        core.poll().await;
+        fixture.output.finished.store(natural, Ordering::Release);
+        fixture.output.set(false, 0., 0.);
+        core.poll().await;
+    };
+    finish(false).await;
+    assert!(next.borrow().is_none());
+    finish(true).await;
+    let token = next.borrow().as_ref().unwrap().token;
+    assert_eq!(core.snapshot()["playback"]["nextEpisode"]["id"], episodes[1]["id"]);
+    let respond = async |action: &str, token: u64| {
+        let reply =
+            server.send(reqwest::Method::POST, "/api/playback/control", json!({"action":action,"token":token})).await;
+        assert_eq!(reply.0, 200, "{reply:?}");
+    };
+    respond("cancelNextEpisode", token).await;
+    core.answer_next(token, true).await.unwrap();
+    assert!(next.borrow().is_none());
+    assert_eq!(fixture.output.calls().len(), 2);
+    finish(true).await;
+    let fresh = next.borrow().as_ref().unwrap().token;
+    core.answer_next(token, false).await.unwrap();
+    assert!(next.borrow().is_some());
+    respond("playNextEpisode", fresh).await;
+    core.answer_next(fresh, true).await.unwrap();
+    assert_eq!(fixture.output.calls().len(), 4);
+    assert!(fixture.output.calls().last().unwrap().contains("S14E04"));
+    assert!(next.borrow().is_none());
 }
 
 #[tokio::test]

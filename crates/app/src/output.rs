@@ -24,12 +24,21 @@ impl VideoOutput for Screen {
     fn set_volume(&self, percent: f64) -> anyhow::Result<()> {
         self.0.set_volume(percent)
     }
+    fn take_finished(&self) -> bool {
+        self.0.take_finished()
+    }
+    fn loaded(&self, file: &std::path::Path) -> bool {
+        self.0.property("path").as_deref() == file.to_str()
+    }
     fn options(&self) -> serde_json::Value {
-        serde_json::json!({"speed":self.0.speed(),"tracks":self.0.state().tracks})
+        serde_json::json!({"speed":self.0.speed(),"tracks":self.0.state().tracks,
+            "subtitleSize":self.0.subtitle_size(),"subtitleDelay":self.0.subtitle_delay()})
     }
     fn set_option(&self, option: gateway::OutputOption) -> anyhow::Result<()> {
         use gateway::OutputOption::*;
         match option {
+            SubtitleSize { scale } => self.0.set_subtitle_size(scale),
+            SubtitleDelay { seconds } => self.0.set_subtitle_delay(seconds),
             Speed { speed } => self.0.set_speed(speed),
             Audio { id } => self.0.select_track("audio", Some(id)),
             Sub { id } => self.0.select_track("sub", id),

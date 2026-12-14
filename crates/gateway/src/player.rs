@@ -79,6 +79,7 @@ pub enum SkipDirection {
 /// the gateway handed it).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryNowPlaying {
+    pub series_id: Option<i64>,
     pub id: Value,
     /// "movie", "episode" or "musicvideo".
     pub media_type: String,

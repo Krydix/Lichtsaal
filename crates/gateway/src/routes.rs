@@ -87,6 +87,8 @@ pub(crate) fn router(core: Arc<Core>) -> Router {
         .route("/api/kodi/play", api(post(kodi_play)))
         .route("/api/kodi/watched", api(post(kodi_watched)))
         .route("/api/kodi/input", api(post(kodi_input)))
+        .route("/api/settings/languages", api(get(languages).put(update_languages)))
+        .route("/api/settings/series-option", api(put(update_series_option)))
         .route("/api/settings/quality", api(put(update_quality)))
         .route("/api/player/options", api(get(player_options).put(update_options)))
         .route("/api/player", api(get(player_get).put(player_put)))
@@ -450,15 +452,30 @@ async fn kodi_input(State(core): Shared, body: Body) -> ApiResult {
 // --- player choice ------------------------------------------------------------
 
 async fn player_options(State(core): Shared) -> ApiResult {
-    let mut options = json!({"tracks": [], "speed": 1.0});
-    if let Some(switch) = &core.switch
-        && switch.choice() == PlayerChoice::Builtin
-        && switch.local().screen_attached()
+    Ok(ok_json(&core.options().await?))
+}
+
+async fn languages(State(core): Shared) -> ApiResult {
+    Ok(ok_json(&json!({"preferences":core.languages(),"codes":crate::languages::codes().collect::<Vec<_>>()})))
+}
+async fn update_languages(State(core): Shared, body: Body) -> ApiResult {
+    let prefs: crate::languages::Languages =
+        serde_json::from_value(read_json(body).await?).map_err(|_| ApiError::new("Invalid playback preferences"))?;
+    if (prefs.audio != "original" && !crate::languages::codes().any(|c| c == prefs.audio))
+        || !crate::languages::codes().any(|c| c == prefs.subtitle_language)
     {
-        options = switch.local().options()?;
+        return Err(ApiError::new("Unknown language"));
     }
-    options["maxHeight"] = json!(core.ytdlp.max_height());
-    Ok(ok_json(&options))
+    core.save_languages(prefs).await?;
+    languages(State(core)).await
+}
+
+async fn update_series_option(State(core): Shared, body: Body) -> ApiResult {
+    let body = read_json(body).await?;
+    let identity = body["identity"].as_str().ok_or_else(|| ApiError::new("Missing episode"))?;
+    let option = serde_json::from_value(body.clone()).map_err(|_| ApiError::new("Invalid player option"))?;
+    core.set_option(option, true, Some(identity)).await?;
+    player_options(State(core)).await
 }
 
 async fn update_quality(State(core): Shared, body: Body) -> ApiResult {
@@ -472,8 +489,9 @@ async fn update_quality(State(core): Shared, body: Body) -> ApiResult {
 }
 
 async fn update_options(State(core): Shared, body: Body) -> ApiResult {
-    let option = serde_json::from_value(read_json(body).await?).map_err(|_| ApiError::new("Invalid player option"))?;
-    core.set_option(option).await?;
+    let body = read_json(body).await?;
+    let option = serde_json::from_value(body.clone()).map_err(|_| ApiError::new("Invalid player option"))?;
+    core.set_option(option, false, body["identity"].as_str()).await?;
     player_options(State(core)).await
 }
 

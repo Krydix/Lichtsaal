@@ -95,7 +95,7 @@ async function withRemote(t, run, screenAttached = false) {
         "/api/player": { player: "builtin", screenAttached },
         "/api/screen": { phones: 1, mine: false, claimed: false, revision: 0 },
         "/api/catalog/home": { items: [video, { ...video, id: "another1234", title: "Another" }] },
-        "/api/player/options": { tracks: [], speed: 1 },
+        "/api/player/options": { tracks: [], speed: 1, maxHeight: 1080 },
     };
     t.mock.method(globalThis, "fetch", (path, options) => {
         calls.push({ path, options });
@@ -124,6 +124,9 @@ async function withRemote(t, run, screenAttached = false) {
         history: { replaceState: noop, pushState: (_, __, hash) => (location.hash = hash) },
         localStorage: { getItem: () => null, setItem: noop },
         WebSocket: class {
+            constructor() {
+                win.socket = this;
+            }
             close() {}
         },
     };
@@ -428,6 +431,208 @@ test("search follows the visible keyboard, keeps clear in the field and dismisse
         await flush();
         viewport.dispatchEvent(new Event("resize"));
         assert.equal(styles.size, 0);
+    }));
+
+test("library filters immediately and clearing a submitted request returns to discovery", t =>
+    withRemote(t, async ({ root, button, pages, calls, win }) => {
+        const input = () => all(root).find(n => n.tag === "input" && n.props.type === "search");
+        const posters = () => all(root).filter(n => n.props.class === "poster-card");
+        pages["/api/kodi/library/movies"] = {
+            items: [
+                { id: 1, title: "Arrival" },
+                { id: 2, title: "Dune" },
+            ],
+        };
+        button("Library").props.onClick();
+        await flush();
+        assert.equal(posters().length, 2);
+        win.scrollY = 950;
+        input().props["onUpdate:modelValue"]("Dune");
+        await nextTick();
+        assert.equal(win.scrollY, 0);
+        assert.equal(posters().length, 1);
+        button("Clear search").props.onClick();
+        await nextTick();
+        assert.equal(posters().length, 2);
+        button("Requests").props.onClick();
+        await flush();
+        const discoverCount = () => calls.filter(c => c.path.includes("/catalog/discover")).length;
+        assert.equal(discoverCount(), 1);
+        input().props["onUpdate:modelValue"]("  Arrival  ");
+        await nextTick();
+        let blurred = false;
+        input().blur = () => {
+            blurred = true;
+        };
+        win.scrollY = 880;
+        await input().parent.parent.props.onSubmit({ preventDefault: noop });
+        await flush();
+        assert.ok(blurred);
+        assert.equal(win.scrollY, 0);
+        assert.ok(calls.some(c => c.path.endsWith("/catalog/search?q=Arrival&type=movie")));
+        button("Clear search").props.onClick();
+        await flush();
+        assert.equal(discoverCount(), 2);
+        assert.equal(input().value, "");
+    }));
+
+function choices(parent) {
+    return all(parent).filter(node => node.props.role === "option");
+}
+
+test("the custom library menu supports keyboard selection and the request menus share one quality", t =>
+    withRemote(t, async ({ root, button, pages, win }) => {
+        pages["/api/kodi/library/movies"] = {
+            items: [
+                { id: 1, title: "Dune", watched: true },
+                { id: 2, title: "Arrival", watched: false },
+            ],
+        };
+        button("Library").props.onClick();
+        await flush();
+        const trigger = button("Filter by watched state: All");
+        assert.ok(trigger);
+        assert.equal(trigger.props.type, "button");
+        assert.equal(
+            all(root).some(n => n.tag === "select"),
+            false,
+        );
+        await trigger.props.onClick();
+        const list = all(root).find(n => n.props.role === "listbox");
+        assert.equal(choices(list)[0].props["aria-selected"], true);
+        const key = key => list.props.onKeydown({ key, preventDefault: noop });
+        key("End");
+        await nextTick();
+        assert.equal(list.props["aria-activedescendant"], choices(list)[2].props.id);
+        win.scrollY = 665;
+        key("Enter");
+        await nextTick();
+        assert.equal(win.scrollY, 0);
+        assert.equal(trigger.props["aria-expanded"], false);
+        assert.ok(button("Filter by watched state: Watched"));
+        assert.equal(all(root).filter(n => n.props.class === "poster-card").length, 1);
+
+        const movie = { title: "Arrival", media: { type: "movie", id: "42", source: "tmdb" } };
+        pages["/api/media/v1/catalog/discover?type=movie&limit=24"] = { items: [movie] };
+        pages["/api/media/v1/catalog/movie/42"] = movie;
+        button("Requests").props.onClick();
+        await flush();
+        await button("Quality to request: 1080p").props.onClick();
+        choices(root)[1].props.onClick();
+        await nextTick();
+        assert.ok(button("Quality to request: 4K"));
+        const detail = button("View details for Arrival");
+        await detail.props.onClick({ currentTarget: detail });
+        await flush();
+        const inDetails = label => all(document.body).find(n => n.props["aria-label"] === label);
+        await inDetails("Request quality profile: 4K").props.onClick();
+        const menu = all(document.body).find(n => n.tag === "dialog");
+        let stopped = false;
+        for (const handler of [menu.props.onKeydown].flat())
+            handler({ key: "Escape", stopPropagation: () => (stopped = true), preventDefault: noop });
+        await nextTick();
+        assert.ok(stopped);
+        assert.equal(inDetails("Request quality profile: 4K").props["aria-expanded"], false);
+        await inDetails("Request quality profile: 4K").props.onClick();
+        choices(document.body)[2].props.onClick();
+        await nextTick();
+        inDetails("Close details").props.onClick();
+        await nextTick();
+        assert.ok(button("Quality to request: Any quality"));
+    }));
+
+test("player menus preserve numeric speeds and track IDs, subtitle Off and resolution limits", t =>
+    withRemote(t, async ({ root, button, pages, calls }) => {
+        const options = pages["/api/player/options"];
+        options.tracks = [
+            { id: 12, kind: "audio", title: "English", selected: true },
+            { id: 41, kind: "audio", language: "de" },
+            { id: 33, kind: "sub", language: "fr", selected: true },
+        ];
+        button("Remote").props.onClick();
+        await flush();
+        const pick = async (label, index, command, path = "/api/player/options") => {
+            const trigger = button(label);
+            assert.ok(trigger, label);
+            await trigger.props.onClick();
+            const list = all(root).find(n => n.props.role === "listbox");
+            choices(list)[index].props.onClick();
+            await flush();
+            const request = calls.findLast(c => c.path === path && c.options.method === "PUT");
+            assert.deepEqual(JSON.parse(request.options.body), command);
+            assert.equal(trigger.props["aria-expanded"], false);
+        };
+        await pick("Speed: 1×", 3, { kind: "speed", speed: 1.25 });
+        await pick("Audio: English", 1, { kind: "audio", id: 41 });
+        await pick("Subtitles: French", 0, { kind: "sub", id: null });
+        const prefs = { audio: "original", subtitles: "automatic", subtitleLanguage: "en" };
+        const settings = "/api/settings/languages";
+        pages[settings] = { preferences: prefs, codes: ["en", "de", "fr"] };
+        button("Settings (App not open)").props.onClick();
+        await flush();
+        if (button("Unlock")) {
+            pages["/api/pair"] = { paired: true, admin: true };
+            await all(root)
+                .find(n => n.tag === "form")
+                .props.onSubmit({ preventDefault: noop });
+            await flush();
+        }
+        assert.ok(button("Subtitle language: English"));
+        pages[settings] = { ...pages[settings], preferences: { ...prefs, subtitles: "off" } };
+        await pick("Subtitles: Automatic", 0, { ...prefs, subtitles: "off" }, settings);
+        assert.equal(button("Subtitle language: English"), undefined);
+        assert.ok(button("Audio language: Original"));
+        pages["/api/settings/quality"] = { ...options, maxHeight: 2160 };
+        await pick("YouTube quality: Up to 1080p", 3, { maxHeight: 2160 }, "/api/settings/quality");
+        assert.ok(button("YouTube quality: Up to 2160p · 4K"));
+    }));
+
+test("the TV countdown is shared across tabs and disappears on cancellation", t =>
+    withRemote(t, async ({ button, win, calls }) => {
+        const push = (type, payload) => win.socket.onmessage({ data: JSON.stringify({ type, payload }) });
+        const nextEpisode = { token: 12, meta: "Test · S1 E2", title: "A second episode", seconds: 10, art: "" };
+        push("state", { nowPlaying: null, playback: { nextEpisode } });
+        await nextTick();
+        assert.ok(button("Play now · 10s"));
+        button("Remote").props.onClick();
+        push("playback", { nextEpisode: { ...nextEpisode, seconds: 7 } });
+        await nextTick();
+        assert.ok(button("Play now · 7s"));
+        await button("Cancel").props.onClick();
+        assert.deepEqual(JSON.parse(calls.findLast(c => c.path === "/api/playback/control").options.body), {
+            action: "cancelNextEpisode",
+            token: 12,
+        });
+        push("playback", { nextEpisode: null });
+        await nextTick();
+        assert.equal(button("Play now · 7s"), undefined);
+    }));
+
+test("Kodi offers readable subtitle choices while hiding a single audio track and mpv controls", t =>
+    withRemote(t, async ({ win, button, pages, root, calls }) => {
+        pages["/api/player/options"].tracks = [
+            { id: 1, kind: "audio", language: "de", selected: true },
+            { id: 1, kind: "sub", language: "en", forced: true, selected: true },
+        ];
+        win.socket.onmessage({
+            data: JSON.stringify({
+                type: "state",
+                payload: {
+                    playerInfo: { player: "kodi" },
+                    nowPlaying: { source: "kodi", mediaType: "movie", id: 2, identity: "movie:2" },
+                },
+            }),
+        });
+        button("Remote").props.onClick();
+        await flush();
+        assert.equal(button("Audio: German"), undefined);
+        assert.equal(button("Speed: 1×"), undefined);
+        await button("Subtitles: English · Foreign dialogue").props.onClick();
+        assert.equal(button("Show subtitles earlier"), undefined);
+        choices(all(root).find(n => n.props.role === "listbox"))[0].props.onClick();
+        await flush();
+        const cmd = calls.findLast(c => c.path === "/api/player/options" && c.options.method === "PUT");
+        assert.deepEqual(JSON.parse(cmd.options.body), { kind: "sub", id: null, identity: "movie:2" });
     }));
 
 test("pasting a timed link resolves only that video, preserves time through Play next and undoes the exact row", t =>

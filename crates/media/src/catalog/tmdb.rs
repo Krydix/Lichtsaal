@@ -56,6 +56,8 @@ struct SearchItem {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct DetailsResponse {
+    #[serde(deserialize_with = "nullable")]
+    original_language: String,
     id: i64,
     #[serde(deserialize_with = "nullable")]
     title: String,
@@ -245,6 +247,7 @@ impl Client {
             external_ids.insert(SOURCE_IMDB.to_string(), imdb.to_string());
         }
         Ok(CatalogDetails {
+            original_language: payload.original_language,
             media: MediaRef::new(SOURCE_TMDB, media_type, &tmdb_id),
             external_ids,
             title,

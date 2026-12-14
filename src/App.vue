@@ -462,18 +462,29 @@
                             <small>{{ filteredLibrary.length }}</small>
                         </h1>
                     </div>
-                    <div class="library-tools">
-                        <input
+                    <form class="library-tools search-dock" role="search" @submit.prevent="librarySearch.blur()">
+                        <SearchField
+                            ref="librarySearch"
                             v-model="libraryQuery"
-                            type="search"
                             :aria-label="`Search ${libraryType === 'movies' ? 'movies' : 'shows'}`"
                             :placeholder="`Search ${libraryType === 'movies' ? 'movies' : 'shows'}`"
-                        /><select v-model="libraryFilter" aria-label="Filter by watched state">
-                            <option value="all">All</option>
-                            <option value="unwatched">Unwatched</option>
-                            <option value="watched">Watched</option></select
-                        ><button class="button secondary" @click="loadKodiLibrary(true)">Refresh</button>
-                    </div>
+                            @update:model-value="startResults"
+                        />
+                        <ChoicePicker
+                            v-model="libraryFilter"
+                            label="Filter by watched state"
+                            :options="watchFilters"
+                            @update:model-value="startResults"
+                        />
+                        <button
+                            type="button"
+                            class="button secondary dock-action"
+                            aria-label="Refresh library"
+                            @click="loadKodiLibrary(true)"
+                        >
+                            <UiIcon name="refresh" /><span>Refresh</span>
+                        </button>
+                    </form>
                 </div>
                 <div v-if="libraryLoading" class="poster-grid">
                     <div v-for="i in 12" :key="i" class="poster-card skeleton"><div class="poster-placeholder" /></div>
@@ -545,8 +556,20 @@
                                         class="button primary"
                                         @click="playKodiItem(selectedItem, selectedItem.progress > 0)"
                                     >
-                                        {{ selectedItem.progress ? "Resume" : "Play" }}</button
-                                    ><button class="button secondary" @click="toggleWatched(selectedItem)">
+                                        {{
+                                            selectedItem.progress
+                                                ? "Resume " + formatTime(selectedItem.resume?.position)
+                                                : "Play"
+                                        }}
+                                    </button>
+                                    <button
+                                        v-if="libraryType === 'movies' && selectedItem.progress"
+                                        class="button secondary"
+                                        @click="playKodiItem(selectedItem, false)"
+                                    >
+                                        Start over
+                                    </button>
+                                    <button class="button secondary" @click="toggleWatched(selectedItem)">
                                         {{ selectedItem.watched ? "Mark unwatched" : "Mark watched" }}
                                     </button>
                                 </div>
@@ -588,12 +611,23 @@
                                             ><span
                                                 ><strong>{{ episode.title }}</strong
                                                 ><small>{{
-                                                    episode.runtime ? formatRuntime(episode.runtime) : ""
+                                                    episode.progress
+                                                        ? "Resume " + formatTime(episode.resume?.position)
+                                                        : episode.runtime
+                                                          ? formatRuntime(episode.runtime)
+                                                          : ""
                                                 }}</small></span
-                                            ><span class="episode-play"
-                                                ><UiIcon name="play" class="solid"
-                                            /></span></button
-                                        ><button
+                                            ><span class="episode-play"><UiIcon name="play" class="solid" /></span>
+                                        </button>
+                                        <button
+                                            v-if="episode.progress"
+                                            class="episode-restart"
+                                            :aria-label="'Start over ' + episode.title"
+                                            @click="playKodiItem(episode, false)"
+                                        >
+                                            Start over
+                                        </button>
+                                        <button
                                             class="watch-button"
                                             :aria-label="episode.watched ? 'Mark unwatched' : 'Mark watched'"
                                             @click="toggleWatched(episode)"
@@ -760,8 +794,12 @@
                 </div>
 
                 <PlayerOptions
-                    v-if="!kodiRemote && state.nowPlaying"
-                    :media-key="String(state.nowPlaying.id)"
+                    v-if="state.nowPlaying && (!kodiRemote || activeSource !== 'youtube')"
+                    :kodi="kodiRemote"
+                    :remember="identity.admin && !!state.nowPlaying.seriesId && !!state.nowPlaying.identity"
+                    :identity="state.nowPlaying.identity"
+                    :revision="state.playback.optionsRevision"
+                    :media-key="state.nowPlaying.identity || String(state.nowPlaying.id)"
                     :loading="!!state.playback.buffering"
                 />
                 <div class="remote-extras" :class="{ pair: !kodiRemote }">
@@ -843,6 +881,21 @@
             <i class="mini-progress" :style="{ width: progress + '%' }" />
         </div>
 
+        <aside v-if="upNext" class="up-next" aria-label="Next episode">
+            <img v-if="upNext.art" :src="upNext.art" alt="" />
+            <div class="next-copy">
+                <strong>{{ upNext.title }}</strong
+                ><small>{{ upNext.meta }}</small>
+            </div>
+            <div class="next-actions">
+                <button class="button secondary" @click="control({ action: 'cancelNextEpisode', token: upNext.token })">
+                    Cancel
+                </button>
+                <button class="button primary" @click="control({ action: 'playNextEpisode', token: upNext.token })">
+                    Play now · {{ upNext.seconds }}s
+                </button>
+            </div>
+        </aside>
         <div class="toast-region" role="status" aria-live="polite">
             <Transition name="toast">
                 <div v-if="toast" class="toast" :class="toast.error ? 'toast-error' : ''">
@@ -938,6 +991,12 @@ const searchChannel = ref(null),
     paging = ref(false),
     searchError = ref("");
 const searchInput = ref(null);
+const librarySearch = ref(null);
+const watchFilters = [
+    { value: "all", label: "All" },
+    { value: "unwatched", label: "Unwatched" },
+    { value: "watched", label: "Watched" },
+];
 function startResults() {
     window.scrollTo({ top: 0, behavior: "instant" });
 }
@@ -982,6 +1041,7 @@ const status = ref(null);
 const offline = useConnection(applyState, refreshStatus);
 const { state, progress, activeSource, scrubberPosition, scrubbing, volumePosition, adjustingVolume, merge } =
     usePlayback();
+const upNext = computed(() => (offline.value || state.value.nowPlaying ? null : state.value.playback.nextEpisode));
 const { enqueue, remove, move, moveTo } = useQueue(applyState, showToast);
 const playerInfo = ref({ player: "builtin", builtinAvailable: true, screenAttached: false });
 const playerError = ref("");

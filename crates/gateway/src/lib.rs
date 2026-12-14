@@ -13,6 +13,7 @@ mod error;
 mod events;
 mod jsutil;
 mod kodi;
+mod languages;
 mod local;
 mod playback;
 mod player;
@@ -44,6 +45,7 @@ use state::PlayerChoice;
 use config::Settings;
 use local::SwitchPlayer;
 use playback::Core;
+pub use playback::NextEpisode;
 
 /// Makes stream lookups run as an account that is already connected: writes
 /// the lookup cookie file from the stored session unless one exists.
@@ -143,6 +145,14 @@ impl Gateway {
             switch.local().flush().await;
         }
         self.core.persist().await
+    }
+
+    /// Live countdown for the native player window.
+    pub fn upcoming(&self) -> tokio::sync::watch::Receiver<Option<NextEpisode>> {
+        self.core.upcoming()
+    }
+    pub async fn answer_next(&self, token: u64, play: bool) -> anyhow::Result<()> {
+        self.core.answer_next(token, play).await
     }
 
     /// The active player, for other crates (e.g. library scan after import).

@@ -16,6 +16,8 @@ type Artwork = Arc<RenderImage>;
 #[derive(Clone, Default)]
 pub struct Scene {
     pub display: Display,
+    pub next: Option<gateway::NextEpisode>,
+    answer: Option<tokio::sync::mpsc::Sender<(u64, bool)>>,
     pub images: HashMap<String, Artwork>,
 }
 
@@ -93,6 +95,16 @@ fn decode(bytes: &[u8]) -> Option<Artwork> {
 pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Receiver<Scene> {
     let mut display = server.pairing.screen.subscribe();
     let player = server.artwork_player();
+    let gateway = server.playback_gateway();
+    let mut next = gateway.upcoming();
+    let (answer, mut commands) = tokio::sync::mpsc::channel(2);
+    runtime.spawn(async move {
+        while let Some((token, play)) = commands.recv().await {
+            if let Err(e) = gateway.answer_next(token, play).await {
+                eprintln!("Next episode: {e}");
+            }
+        }
+    });
     let (tx, rx) = watch::channel(Scene::default());
     runtime.spawn(async move {
         let client = reqwest::Client::builder()
@@ -102,13 +114,20 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
             .ok();
         let mut scene = Scene {
             display: display.borrow_and_update().clone(),
+            next: next.borrow_and_update().clone(),
+            answer: Some(answer),
             ..Default::default()
         };
         let mut jobs = JoinSet::new();
         let mut attempted = HashSet::new();
         let mut pending = HashMap::<String, tokio::task::AbortHandle>::new();
         loop {
-            let cards = scene.display.browse.as_ref().map(|b| b.cards.as_slice()).unwrap_or_default();
+            let upcoming = scene.next.as_ref().map(next_card);
+            let cards = if let Some(card) = upcoming.as_ref() {
+                std::slice::from_ref(card)
+            } else {
+                scene.display.browse.as_ref().map(|b| b.cards.as_slice()).unwrap_or_default()
+            };
             let wanted = |url: &String| cards.iter().any(|c| c.art == *url);
             pending.retain(|url, job| {
                 if !wanted(url) {
@@ -142,6 +161,10 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
                 break;
             }
             tokio::select! {
+                result=next.changed()=>{
+                    if result.is_err(){break;}
+                    scene.next=next.borrow_and_update().clone();
+                },
                 result = display.changed() => {
                     if result.is_err() {break;}
                     scene.display = display.borrow_and_update().clone();
@@ -168,7 +191,64 @@ fn label(text: impl Into<String>, size: f32, color: u32) -> Div {
         .child(text.into())
 }
 
+fn next_card(next: &gateway::NextEpisode) -> Card {
+    Card { title: next.title.clone(), meta: next.meta.clone(), art: next.art.clone(), ..Default::default() }
+}
+
 impl Scene {
+    pub fn respond(&self, play: bool) {
+        if let (Some(next), Some(answer)) = (&self.next, &self.answer) {
+            let _ = answer.try_send((next.token, play));
+        }
+    }
+    pub fn render_next(&self, next: &gateway::NextEpisode, window: &Window) -> Div {
+        let u = (f32::from(window.viewport_size().width) / 900.)
+            .min(f32::from(window.viewport_size().height) / 540.)
+            .clamp(0.55, 2.);
+        let button = |play: bool| {
+            let tx = self.answer.clone();
+            let token = next.token;
+            div()
+                .px_5()
+                .py_3()
+                .rounded_lg()
+                .cursor_pointer()
+                .bg(rgb(if play { 0xff334f } else { 0x303641 }))
+                .child(
+                    label(if play { "Play now" } else { "Cancel" }, 18. * u, PAPER).font_weight(FontWeight::SEMIBOLD),
+                )
+                .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(tx) = &tx {
+                        let _ = tx.try_send((token, play));
+                    }
+                })
+        };
+        div().size_full().flex().items_center().justify_center().bg(rgb(0x0b0d10)).child(
+            div()
+                .flex()
+                .items_center()
+                .p_6()
+                .gap_6()
+                .rounded_xl()
+                .bg(rgb(0x171b20))
+                .child(self.art(&next_card(next), 288. * u, 162. * u))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .w(px(380. * u))
+                        .child(
+                            label(format!("UP NEXT IN {}s", next.seconds), 15. * u, RED).font_weight(FontWeight::BOLD),
+                        )
+                        .child(label(next.title.clone(), 29. * u, PAPER).truncate().font_weight(FontWeight::BOLD))
+                        .child(label(next.meta.clone(), 18. * u, SOFT).truncate())
+                        .child(div().mt_3().flex().gap_3().child(button(true)).child(button(false))),
+                ),
+        )
+    }
+
     fn art(&self, card: &Card, w: f32, h: f32) -> Div {
         let mut panel = div()
             .flex_none()

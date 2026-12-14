@@ -40,6 +40,11 @@ pub struct Track {
     pub title: String,
     pub language: String,
     pub selected: bool,
+    pub forced: bool,
+    pub default: bool,
+    pub hearing_impaired: bool,
+    pub visual_impaired: bool,
+    pub channels: i64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
@@ -75,6 +80,7 @@ struct Inner {
     frame_ready: Arc<AtomicBool>,
     on_frame: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     listeners: Mutex<Vec<EventListener>>,
+    finished: AtomicBool,
     closed: AtomicBool,
 }
 
@@ -131,6 +137,7 @@ impl Player {
             frame_ready: Arc::new(AtomicBool::new(false)),
             on_frame: Mutex::new(None),
             listeners: Mutex::new(Vec::new()),
+            finished: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         });
         // A weak reference lets the player shut down when its last owner goes away.
@@ -190,7 +197,9 @@ impl Player {
         if !local && !source.starts_with("http://") && !source.starts_with("https://") {
             bail!("only local files and http(s) streams can be played");
         }
-        let mut options = Vec::new();
+        // Do not carry a manually selected numeric track into a different file.
+        let mut options = vec!["aid=auto,sid=auto,sub-scale=1,sub-delay=0".to_string()];
+        self.inner.finished.store(false, Ordering::Release);
         if start_seconds > 0.0 {
             options.push(format!("start={start_seconds:.3}"));
         }
@@ -242,6 +251,28 @@ impl Player {
         self.set(property, &id.map(|id| id.to_string()).unwrap_or_else(|| "no".into()))
     }
 
+    pub fn take_finished(&self) -> bool {
+        self.inner.finished.swap(false, Ordering::AcqRel)
+    }
+    pub fn subtitle_size(&self) -> f64 {
+        self.number("sub-scale").unwrap_or(1.)
+    }
+    pub fn subtitle_delay(&self) -> f64 {
+        self.number("sub-delay").unwrap_or(0.)
+    }
+    pub fn set_subtitle_size(&self, scale: f64) -> Result<()> {
+        if ![0.8, 1., 1.3].contains(&scale) {
+            bail!("Invalid subtitle size");
+        }
+        self.set("sub-scale", &scale.to_string())
+    }
+    pub fn set_subtitle_delay(&self, seconds: f64) -> Result<()> {
+        if !(-10.0..=10.0).contains(&seconds) {
+            bail!("Subtitle delay must be within ten seconds");
+        }
+        self.set("sub-delay", &seconds.to_string())
+    }
+
     pub fn set_speed(&self, speed: f64) -> Result<()> {
         if !(0.25..=3.0).contains(&speed) {
             bail!("Choose a speed between 0.25 and 3.");
@@ -275,6 +306,11 @@ impl Player {
                         kind,
                         title: field("title"),
                         language: field("lang"),
+                        forced: field("forced") == "yes",
+                        default: field("default") == "yes",
+                        hearing_impaired: field("hearing-impaired") == "yes",
+                        visual_impaired: field("visual-impaired") == "yes",
+                        channels: self.integer(&format!("track-list/{index}/demux-channel-count")).unwrap_or(0),
                         selected: self.flag(&format!("track-list/{index}/selected")).unwrap_or(false),
                     });
                 }
@@ -394,11 +430,17 @@ fn event_loop(weak: std::sync::Weak<Inner>) {
         let notice = match event.event_id {
             ffi::EVENT_NONE => continue,
             ffi::EVENT_SHUTDOWN => return,
-            ffi::EVENT_FILE_LOADED => PlayerEvent::Loaded,
+            ffi::EVENT_FILE_LOADED => {
+                inner.finished.store(false, Ordering::Release);
+                PlayerEvent::Loaded
+            }
             ffi::EVENT_END_FILE if !event.data.is_null() => {
                 let end = unsafe { &*(event.data as *const ffi::mpv_event_end_file) };
                 match end.reason {
-                    ffi::END_FILE_EOF => PlayerEvent::Finished,
+                    ffi::END_FILE_EOF => {
+                        inner.finished.store(true, Ordering::Release);
+                        PlayerEvent::Finished
+                    }
                     ffi::END_FILE_ERROR => {
                         let message = unsafe { CStr::from_ptr(ffi::mpv_error_string(end.error)) }.to_string_lossy().into_owned();
                         PlayerEvent::Failed(message)
