@@ -421,6 +421,11 @@ impl Ui<'_, '_> {
             .child(row().flex_wrap().when(self.d.tv_mode(), |r| r.child(self.button("TV mode", Action::Theatre))).child(self.button(
                 "Forget all remotes",confirm("Revoke every paired phone and browser?", Action::Forget))));
         let mut navigation = row().flex_wrap();
+        // General holds TV mode and the player, so it needs a tab of its own
+        // rather than appearing only while no other tab is open.
+        if !self.d.welcome {
+            navigation = navigation.child(self.choice("General", self.d.setup.is_none(), Action::Setup(None)));
+        }
         for label in ["Library", "YouTube", "Downloads", "Pair phone"] {
             navigation = navigation.child(self.choice(label, self.d.setup == Some(label), Action::Setup(Some(label))));
         }

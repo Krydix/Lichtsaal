@@ -1221,7 +1221,11 @@ impl Ui<'_, '_> {
                     ));
                 }
                 body.when(!found, |b| {
-                    b.child(label("No matching releases yet. Press R to check again once the search finishes."))
+                    b.child(label(if cfg!(target_os = "macos") {
+                        "No matching releases yet. Press ⌘R to check again once the search finishes."
+                    } else {
+                        "No matching releases yet. Press Ctrl+R to check again once the search finishes."
+                    }))
                 })
             }
             Page::Main(Youtube | Films | Series) | Page::Channel(_) => {
