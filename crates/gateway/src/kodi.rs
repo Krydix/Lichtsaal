@@ -405,6 +405,14 @@ impl Player for KodiPlayer {
         self.rpc("Player.Open", Some(json!({ "item": { "file": url } }))).await.map(drop)
     }
 
+    async fn play_stream(&self, url: &str, _audio: Option<&str>, start: f64) -> Result<()> {
+        if start <= 0. {
+            return self.play_url(url).await;
+        }
+        let params = json!({"item": {"file":url}, "options":{"resume":kodi_seek_value(start)["time"]}});
+        self.rpc("Player.Open", Some(params)).await.map(drop)
+    }
+
     async fn play_library_item(&self, kind: LibraryKind, id: i64, resume: bool) -> Result<()> {
         let key = if kind == LibraryKind::Movies { "movieid" } else { "episodeid" };
         let mut params = json!({ "item": { key: id } });

@@ -30,6 +30,8 @@ use tokio_util::sync::CancellationToken;
 /// The connected YouTube account's cookies for stream lookups, in the data folder.
 pub(crate) const COOKIES_FILE: &str = "youtube-cookies.txt";
 
+mod progress;
+
 pub(crate) struct Runtime {
     pub app: AppState,
     tracking: Tracking,
@@ -39,6 +41,8 @@ pub(crate) struct Runtime {
     had_active_player: bool,
     /// Counts every start and stop, so a slow lookup can tell it was overtaken.
     play_generation: u64,
+    youtube_started: bool,
+    progress_saved_at: u64,
     cancel: CancellationToken,
     /// A video is being looked up and handed to the player. Until that is done the
     /// player still shows the previous item, which must not be taken for the new one.
@@ -56,6 +60,7 @@ impl Runtime {
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
         self.play_generation += 1;
+        self.youtube_started = false;
         self.switching = false;
         self.app.playback.buffering = false;
         self.app.sponsor_segments.clear();
@@ -155,6 +160,8 @@ impl Core {
                 skipped_segments: HashSet::new(),
                 skip_timer: None,
                 had_active_player: false,
+                youtube_started: false,
+                progress_saved_at: 0,
                 play_generation: 0,
                 cancel: CancellationToken::new(),
                 switching: false,
@@ -372,9 +379,9 @@ impl Core {
     }
 
     async fn start_video(self: &Arc<Self>, video: Value, expected: Option<u64>) -> Result<Value> {
-        let normalized = normalize_video(&video).ok_or_else(|| anyhow!("A valid YouTube video is required."))?;
+        let mut normalized = normalize_video(&video).ok_or_else(|| anyhow!("A valid YouTube video is required."))?;
         let video_id = normalized["id"].as_str().unwrap_or_default().to_string();
-        let (generation, cancel, separate_audio) = {
+        let (generation, cancel, separate_audio, start) = {
             let _command = self.commands.lock().await;
             let mut runtime = self.runtime.lock();
             if expected.is_some_and(|id| id != runtime.play_generation) {
@@ -384,23 +391,30 @@ impl Core {
             runtime.switching = true;
             runtime.stopped = false;
             crate::queue::take_for_playback(&mut runtime.app.queue, &video);
+            let start = progress::start(&runtime.app, &normalized);
+            // A link timestamp belongs to this play only.
+            normalized.as_object_mut().unwrap().remove("startSeconds");
+            if start > 0. {
+                normalized["startedFrom"] = json!(start);
+                normalized["startToken"] = json!(runtime.play_generation);
+            }
             let playback = &mut runtime.app.playback;
             playback.buffering = true;
             playback.paused = false;
-            playback.current_time = 0.0;
+            playback.current_time = start;
             playback.duration = js_number_or_zero(normalized.get("duration"));
             runtime.app.playback.error = Some(None);
             runtime.app.now_playing = Some(normalized);
             runtime.app.sponsor_segments.clear();
             runtime.skipped_segments.clear();
             runtime.tracking = Tracking::for_video(&video_id);
-            (runtime.play_generation, runtime.cancel.clone(), self.player.separate_audio())
+            (runtime.play_generation, runtime.cancel.clone(), self.player.separate_audio(), start)
         };
         self.broadcast_state();
         // Keep resolving after a client disconnects, including Next and replay.
         // Register the intent above before dispatching any background work.
         let core = self.clone();
-        tokio::spawn(async move { core.resolve_video(video_id, generation, cancel, separate_audio).await }).await?
+        tokio::spawn(async move { core.resolve_video(video_id, generation, cancel, separate_audio, start).await }).await?
     }
 
     async fn resolve_video(
@@ -409,6 +423,7 @@ impl Core {
         generation: u64,
         cancel: CancellationToken,
         separate_audio: bool,
+        start: f64,
     ) -> Result<Value> {
         let current = || self.runtime.lock().play_generation == generation;
 
@@ -434,7 +449,7 @@ impl Core {
             core.poll_now.notify_one();
         });
         let started: Result<bool> = async {
-            let (stream_url, audio_url) = tokio::select! {
+            let (stream_url, audio_url, chapters) = tokio::select! {
                 _ = cancel.cancelled() => return Ok(false),
                 result = self.ytdlp.resolve_streams(&video_id, separate_audio) => result?,
             };
@@ -448,15 +463,19 @@ impl Core {
                 // pieces and so gets far ahead of playback.
                 let local = |url: &str| format!("{}{}", self.config.public_base_url, self.streams.register(url));
                 let audio = audio_url.as_deref().map(local);
-                self.player.play_stream(&local(&stream_url), audio.as_deref()).await?;
+                self.player.play_stream(&local(&stream_url), audio.as_deref(), start).await?;
             } else {
-                self.player.play_stream(&stream_url, audio_url.as_deref()).await?;
+                self.player.play_stream(&stream_url, audio_url.as_deref(), start).await?;
             }
             {
                 let mut runtime = self.runtime.lock();
                 if runtime.play_generation != generation {
                     return Ok(false);
                 }
+                if let Some(item) = &mut runtime.app.now_playing && !chapters.is_empty() {
+                    item["chapters"] = Value::Array(chapters);
+                }
+                runtime.youtube_started = true;
                 // Only now is the player on this video, so only now do its segments apply.
                 runtime.skipped_segments.clear();
                 runtime.app.playback.buffering = false;
@@ -548,7 +567,10 @@ impl Core {
             runtime.app.now_playing.clone().filter(|now_playing| ended && now_playing["source"] == "youtube")
         };
         match replay {
-            Some(video) => self.play_video(video).await.map(drop),
+            Some(mut video) => {
+                video["startSeconds"] = json!(0);
+                self.play_video(video).await.map(drop)
+            }
             None => self.player.play_pause().await,
         }
     }
@@ -680,7 +702,7 @@ impl Core {
             self.player.seek(end).await?;
             current_time = end;
         }
-        {
+        let checkpoint = {
             let mut runtime = self.runtime.lock();
             let playback = &mut runtime.app.playback;
             playback.paused = active.paused;
@@ -694,8 +716,13 @@ impl Core {
             }
             playback.error = Some(None);
             self.sync_tracking(&mut runtime, true);
+            // The output may report zero time and no duration while loading a new stream.
+            active.duration > 0. && runtime.record_progress(now_ms())
+        };
+        if checkpoint {
+            self.persist().await?;
         }
-        if media_changed {
+        if media_changed || checkpoint {
             self.broadcast_state();
         }
         Ok(())
@@ -707,7 +734,13 @@ impl Core {
         let or_zero = |value: f64| if value.is_finite() { value } else { 0.0 };
         match body["action"].as_str().unwrap_or("") {
             "playpause" => self.play_pause().await?,
-            "seek" => self.player.seek(or_zero(seconds())).await?,
+            "seek" => {
+                let _command = self.commands.lock().await;
+                if let Some(token) = body["startToken"].as_u64() && self.runtime.lock().play_generation != token {
+                    return Ok(());
+                }
+                self.player.seek(or_zero(seconds())).await?;
+            }
             "seekBy" => {
                 let current = self.runtime.lock().app.playback.current_time;
                 self.player.seek(or_zero(current) + or_zero(seconds())).await?;

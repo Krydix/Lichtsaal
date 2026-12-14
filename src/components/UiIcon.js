@@ -19,6 +19,8 @@ const iconPaths = {
     info: "M12 11v6 M12 7.5v.1 M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
     osd: "M4 5h16v14H4z M7 9h10 M7 13h6 M7 16h4",
     keyboard: "M3 7h18v11H3z M6 10h.1 M9 10h.1 M12 10h.1 M15 10h.1 M18 10h.1 M7 14h10",
+    history: "M4 5v5h5 M4 10a8 8 0 1 1 1 7 M12 8v5l3 2",
+    share: "M12 15V3 M8 7l4-4 4 4 M7 10H4v11h16V10h-3",
     search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M16.5 16.5 20 20",
     queue: "M4 7h11 M4 12h11 M4 17h7 M16 14l5 3-5 3z",
     add: "M12 5v14 M5 12h14",

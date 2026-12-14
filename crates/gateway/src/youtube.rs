@@ -52,10 +52,8 @@ pub fn normalize_video(item: &Value) -> Option<Value> {
     if !is_video_id(&id) {
         return None;
     }
-    let text = |keys: &[&str], fallback: &str| {
-        first_present(item, keys).map(js_string).unwrap_or_else(|| fallback.to_string())
-    };
-    Some(json!({
+    let text = |keys: &[&str], fallback: &str| first_present(item, keys).map(js_string).unwrap_or_else(|| fallback.to_string());
+    let mut video = json!({
         "id": id,
         "source": "youtube",
         "title": text(&["title"], "Untitled video"),
@@ -65,7 +63,14 @@ pub fn normalize_video(item: &Value) -> Option<Value> {
         "duration": num(js_number_or_zero(first_present(item, &["duration"]))),
         "viewCount": num(js_number_or_zero(first_present(item, &["view_count", "views", "viewCount"]))),
         "publishedText": text(&["upload_date", "publishedText"], ""),
-    }))
+    });
+    let duration = video["duration"].as_f64().unwrap_or_default();
+    if let Some(seconds) = item["startSeconds"].as_u64().filter(|v| *v <= 604800)
+        && (duration <= 0. || (seconds as f64) < duration)
+    {
+        video["startSeconds"] = json!(seconds);
+    }
+    Some(video)
 }
 
 /// Normalize an item from the YouTube session connector (Piped-like shape).
@@ -98,10 +103,33 @@ pub fn normalize_entries(payload: &Value) -> Vec<Value> {
 }
 
 pub fn normalize_connector_items(items: Option<&Value>) -> Vec<Value> {
-    items
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(normalize_connector_video).collect())
-        .unwrap_or_default()
+    items.and_then(Value::as_array).map(|items| items.iter().filter_map(normalize_connector_video).collect()).unwrap_or_default()
+}
+
+// Count raw entries, including playlists and channels omitted from the video grid.
+fn add_continuation(page: &mut Value, payload: &Value, offset: usize, size: usize) {
+    if payload["entries"].as_array().is_some_and(|entries| entries.len() >= size) && offset + size <= 3000 {
+        page["nextOffset"] = json!(offset + size);
+    }
+}
+
+fn matching_channel(payload: &Value, query: &str) -> Option<Value> {
+    let key = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let wanted = key(query);
+    if wanted.is_empty() {
+        return None;
+    }
+    payload["entries"].as_array()?.iter().find_map(|entry| {
+        let id = entry["channel_id"].as_str()?;
+        let title = entry["channel"].as_str()?;
+        let handle = entry["uploader_id"].as_str().unwrap_or("");
+        let exact = key(title) == wanted || key(handle) == wanted;
+        let direct = entry["id"] == id && id.starts_with("UC");
+        if !is_channel_id(id) || !(exact || direct && wanted.len() >= 3 && key(title).starts_with(&wanted)) {
+            return None;
+        }
+        Some(json!({"channelId":id, "channelName":title}))
+    })
 }
 
 /// Build the channel response from yt-dlp's flat playlist dump.
@@ -116,7 +144,8 @@ pub fn channel_from_payload(channel_id: &str, payload: &Value) -> Value {
 }
 
 pub fn channel_url(channel_id: &str) -> Result<String> {
-    if !is_channel_id(channel_id) {
+    let channel_id = channel_id.strip_prefix('@').unwrap_or(channel_id);
+    if !is_channel_id(&channel_id.replace('.', "_")) {
         bail!("Invalid channel id.");
     }
     Ok(if channel_id.starts_with("UC") {
@@ -159,13 +188,37 @@ pub fn download_filenames(requested_title: Option<&str>) -> (String, String) {
 fn friendly_lookup_error(error: anyhow::Error) -> anyhow::Error {
     let text = error.to_string();
     if text.contains("not a bot") {
-        anyhow!("YouTube asked for a sign-in check and refused this video for now. Try again in a moment; connecting your YouTube account in Settings avoids this, and updating yt-dlp often helps.")
+        anyhow!(
+            "YouTube asked for a sign-in check and refused this video for now. Try again in a moment; connecting your YouTube account in Settings avoids this, and updating yt-dlp often helps."
+        )
     } else {
         error
     }
 }
 
+fn chapters_from_output(stdout: &str) -> Vec<Value> {
+    let Some(rows) =
+        stdout.lines().find(|line| line.starts_with('[')).and_then(|line| serde_json::from_str::<Vec<Value>>(line).ok())
+    else {
+        return vec![];
+    };
+    let mut last = -1.;
+    rows.iter()
+        .filter_map(|row| {
+            let start = row["start_time"].as_f64()?;
+            let title = row["title"].as_str()?.trim();
+            if start < 0. || start <= last || title.is_empty() {
+                return None;
+            }
+            last = start;
+            Some(json!({"start":start, "title":title.chars().take(160).collect::<String>()}))
+        })
+        .take(300)
+        .collect()
+}
+
 struct CachedStream {
+    chapters: Vec<Value>,
     url: String,
     audio: Option<String>,
     expires_at: Instant,
@@ -289,12 +342,61 @@ impl YtDlp {
         Ok(normalize_entries(&payload))
     }
 
-    pub async fn channel(&self, channel_id: &str) -> Result<Value> {
+    pub async fn video(&self, id: &str) -> Result<Value> {
+        if !is_video_id(id) {
+            bail!("Invalid video id.");
+        }
+        let url = format!("https://www.youtube.com/watch?v={id}");
+        let mut args = vec![
+            "--no-playlist",
+            "--no-warnings",
+            "--skip-download",
+            "--ignore-no-formats-error",
+            "--print",
+            "%(.{id,title,channel,channel_id,thumbnail,duration,view_count,upload_date})j",
+            &url,
+        ];
+        let first = self.run_json(&args).await;
+        let item = match (first, self.cookies_file.as_ref().filter(|path| path.is_file())) {
+            (Err(_), Some(path)) => {
+                let cookies = path.to_string_lossy();
+                args.extend(["--cookies", cookies.as_ref()]);
+                self.run_json(&args).await.map_err(friendly_lookup_error)?
+            }
+            (other, _) => other.map_err(friendly_lookup_error)?,
+        };
+        normalize_video(&item).filter(|v| v["id"] == id).ok_or_else(|| anyhow!("Video unavailable."))
+    }
+
+    pub async fn results(&self, query: &str, offset: usize) -> Result<Value> {
+        let clean = clean_query(query);
+        if clean.is_empty() {
+            return Ok(json!({"items":[]}));
+        }
+        // Unlike ytsearch, the normal results page also includes channel cards.
+        let url = format!("https://www.youtube.com/results?search_query={}", crate::jsutil::encode_uri_component(&clean));
+        let payload = self.page(&url, offset, 24).await?;
+        let mut page = json!({"items":normalize_entries(&payload)});
+        if offset == 0
+            && let Some(channel) = matching_channel(&payload, &clean)
+        {
+            page["channel"] = channel;
+        }
+        add_continuation(&mut page, &payload, offset, 24);
+        Ok(page)
+    }
+
+    async fn page(&self, url: &str, offset: usize, size: usize) -> Result<Value> {
+        let range = format!("{}:{}", offset + 1, offset + size);
+        self.run_json(&["--dump-single-json", "--flat-playlist", "--playlist-items", &range, "--no-warnings", url]).await
+    }
+
+    pub async fn channel(&self, channel_id: &str, offset: usize) -> Result<Value> {
         let url = channel_url(channel_id)?;
-        let payload = self
-            .run_json(&["--dump-single-json", "--flat-playlist", "--playlist-end", "30", "--no-warnings", &url])
-            .await?;
-        Ok(channel_from_payload(channel_id, &payload))
+        let payload = self.page(&url, offset, 30).await?;
+        let mut page = channel_from_payload(channel_id, &payload);
+        add_continuation(&mut page, &payload, offset, 30);
+        Ok(page)
     }
 
     /// Resolve a direct, single-file stream URL (cached for 15 minutes).
@@ -307,7 +409,7 @@ impl YtDlp {
     /// the picture and the sound may come as two URLs, which is the only way
     /// YouTube serves most videos above 360p; without it a single muxed file
     /// is required.
-    pub async fn resolve_streams(&self, video_id: &str, separate_audio: bool) -> Result<(String, Option<String>)> {
+    pub async fn resolve_streams(&self, video_id: &str, separate_audio: bool) -> Result<(String, Option<String>, Vec<Value>)> {
         if !is_video_id(video_id) {
             bail!("A valid YouTube video is required.");
         }
@@ -316,7 +418,7 @@ impl YtDlp {
             .map_err(|_| anyhow!("Video lookup timed out. Try again."))?
     }
 
-    async fn lookup(&self, video_id: &str, separate_audio: bool) -> Result<(String, Option<String>)> {
+    async fn lookup(&self, video_id: &str, separate_audio: bool) -> Result<(String, Option<String>, Vec<Value>)> {
         let height = self.max_height();
         let epoch = self.epoch.load(Ordering::SeqCst);
         let key = format!("{epoch}:{video_id}:{separate_audio}:{height}");
@@ -335,7 +437,7 @@ impl YtDlp {
         if let Some(cached) = self.stream_cache.lock().get(&key)
             && cached.expires_at > Instant::now()
         {
-            return Ok((cached.url.clone(), cached.audio.clone()));
+            return Ok((cached.url.clone(), cached.audio.clone(), cached.chapters.clone()));
         }
         let watch = format!("https://www.youtube.com/watch?v={video_id}");
         let stdout = if separate_audio {
@@ -343,12 +445,25 @@ impl YtDlp {
             let format = selection.as_str();
             // The JavaScript challenge only lifts a download throttle, which the stream proxy
             // already avoids, and the manifests are never played; skipping both saves seconds.
-            let quick = ["--no-warnings", "--no-playlist", "--no-js-runtimes", "--extractor-args", "youtube:skip=hls,dash,translated_subs", "-f", format, "-g", &watch];
-            let full = ["--no-warnings", "--no-playlist", "-f", format, "-g", &watch];
+            let quick = [
+                "--no-warnings",
+                "--no-playlist",
+                "--no-js-runtimes",
+                "--extractor-args",
+                "youtube:skip=hls,dash,translated_subs",
+                "-f",
+                format,
+                "-g",
+                &watch,
+                "--print",
+                "%(chapters)j",
+            ];
+            let full = ["--no-warnings", "--no-playlist", "-f", format, "-g", &watch, "--print", "%(chapters)j"];
             // Anonymous lookups are the fastest. When YouTube refuses one (its "not a bot"
             // check), the connected account is used, which is not challenged that way, and it
             // stays first choice for a while. Account lookups need the full, slower path.
-            let cookies = self.cookies_file.as_ref().filter(|path| path.is_file()).map(|path| path.to_string_lossy().into_owned());
+            let cookies =
+                self.cookies_file.as_ref().filter(|path| path.is_file()).map(|path| path.to_string_lossy().into_owned());
             let as_account = || async {
                 let cookies = cookies.as_deref()?;
                 let mut args = full.to_vec();
@@ -364,7 +479,8 @@ impl YtDlp {
                     }
                 }
             };
-            let prefer_account = cookies.is_some() && self.prefer_account_until.lock().is_some_and(|until| until > Instant::now());
+            let prefer_account =
+                cookies.is_some() && self.prefer_account_until.lock().is_some_and(|until| until > Instant::now());
             let first = if prefer_account { as_account().await } else { None };
             match first {
                 Some(stdout) => stdout,
@@ -388,7 +504,8 @@ impl YtDlp {
                 },
             }
         } else {
-            self.run(&["--no-warnings", "--no-playlist", "-f", "best[ext=mp4]/best", "-g", &watch]).await?
+            self.run(&["--no-warnings", "--no-playlist", "-f", "best[ext=mp4]/best", "-g", &watch, "--print", "%(chapters)j"])
+                .await?
         };
         let mut urls = stdout.lines().map(str::trim).filter(|line| line.starts_with("http://") || line.starts_with("https://"));
         let Some(url) = urls.next().map(str::to_string) else { bail!("No playable stream was found.") };
@@ -399,8 +516,17 @@ impl YtDlp {
             bail!("Account changed during lookup.");
         }
         cache.retain(|_, entry| entry.expires_at > now);
-        cache.insert(key, CachedStream { url: url.clone(), audio: audio.clone(), expires_at: now + STREAM_CACHE_TTL });
-        Ok((url, audio))
+        let chapters = chapters_from_output(&stdout);
+        cache.insert(
+            key,
+            CachedStream {
+                chapters: chapters.clone(),
+                url: url.clone(),
+                audio: audio.clone(),
+                expires_at: now + STREAM_CACHE_TTL,
+            },
+        );
+        Ok((url, audio, chapters))
     }
 
     /// Start `yt-dlp | ffmpeg` and return the fragmented-MP4 output as a
@@ -483,9 +609,8 @@ impl YtDlp {
                 let _ = sender.send(Err(std::io::Error::other("Video conversion failed."))).await;
             }
         });
-        let stream = futures::stream::unfold(receiver, |mut receiver| async move {
-            receiver.recv().await.map(|item| (item, receiver))
-        });
+        let stream =
+            futures::stream::unfold(receiver, |mut receiver| async move { receiver.recv().await.map(|item| (item, receiver)) });
         Ok(Body::from_stream(stream))
     }
 }
@@ -607,6 +732,31 @@ mod tests {
     }
 
     #[test]
+    fn mixed_search_keeps_only_strong_matches_and_counts_raw_entries() {
+        let payload = json!({"entries":[
+            {"id":"UC123","channel_id":"UC123","channel":"A Channel"},
+            {"id":"abcdefghijk","channel":"Other","channel_id":"UC321","uploader_id":"@othername"}
+        ]});
+        assert!(matching_channel(&payload, "weather").is_none());
+        assert_eq!(matching_channel(&payload, "a chan").unwrap()["channelId"], "UC123");
+        assert_eq!(matching_channel(&payload, "@othername").unwrap()["channelId"], "UC321");
+        let mut result = json!({});
+        add_continuation(&mut result, &payload, 24, 2);
+        assert_eq!(result["nextOffset"], 26);
+    }
+
+    #[test]
+    fn chapter_metadata_is_optional_and_ordered() {
+        assert!(chapters_from_output("NA\nhttps://cdn.example/a").is_empty());
+        let output = r#"[{"title":"Intro","start_time":0},{"title":"","start_time":10},{"title":"Song","start_time":20.5},{"title":"Invalid","start_time":15}]
+https://cdn.example/video"#;
+        assert_eq!(
+            chapters_from_output(output),
+            vec![json!({"title":"Intro","start":0.0}), json!({"title":"Song","start":20.5})]
+        );
+    }
+
+    #[test]
     fn query_and_filename_cleaning() {
         assert_eq!(clean_query("  cats  "), "cats");
         assert_eq!(clean_query(&"x".repeat(500)).len(), 160);
@@ -623,7 +773,7 @@ mod tests {
         let yt = YtDlp::new("/nonexistent/yt-dlp".into(), "/nonexistent/ffmpeg".into(), Duration::from_secs(1));
         assert!(yt.search("cats", 5).await.unwrap_err().to_string().starts_with("Unable to run yt-dlp"));
         assert!(yt.search("   ", 5).await.unwrap().is_empty());
-        assert_eq!(yt.channel("bad id").await.unwrap_err().to_string(), "Invalid channel id.");
+        assert_eq!(yt.channel("bad id", 0).await.unwrap_err().to_string(), "Invalid channel id.");
         assert!(yt.resolve_stream("nope").await.is_err());
         assert!(yt.download("nope").is_err());
     }
@@ -661,7 +811,7 @@ mod tests {
         yt.set_max_height(2160).unwrap();
         yt.resolve_streams("abcdefghijk", true).await.unwrap();
         assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 4);
-        assert_eq!(yt.channel("failchannel").await.unwrap_err().to_string(), "yt-dlp failed: ERROR: boom");
+        assert_eq!(yt.channel("failchannel", 0).await.unwrap_err().to_string(), "yt-dlp failed: ERROR: boom");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -683,7 +833,8 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cookies = dir.path().join("cookies.txt");
-        let yt = YtDlp::new(script.to_string_lossy().into_owned(), "ffmpeg".into(), Duration::from_secs(10)).with_cookies_file(cookies.clone());
+        let yt = YtDlp::new(script.to_string_lossy().into_owned(), "ffmpeg".into(), Duration::from_secs(10))
+            .with_cookies_file(cookies.clone());
 
         // Without an account the refusal is reported in plain words.
         let error = yt.resolve_streams("abcdefghijk", true).await.unwrap_err().to_string();
@@ -691,7 +842,7 @@ mod tests {
 
         std::fs::write(&cookies, "# Netscape HTTP Cookie File\n").unwrap();
         std::fs::write(&log, "").unwrap();
-        let (video, audio) = yt.resolve_streams("abcdefghijk", true).await.unwrap();
+        let (video, audio, _) = yt.resolve_streams("abcdefghijk", true).await.unwrap();
         assert_eq!((video.as_str(), audio.as_deref()), ("https://cdn.example/v", Some("https://cdn.example/a")));
         yt.resolve_streams("bbbbbbbbbbb", true).await.unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "anonymous\naccount\naccount\n");

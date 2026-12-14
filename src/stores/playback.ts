@@ -26,6 +26,7 @@ export function usePlayback() {
             if ("paused" in playback && "duration" in playback) state.value.playback.speed = playback.speed ?? 1;
             Object.assign(state.value.playback, playback);
         }
+        if (value.youtubeProgress !== undefined) state.value.youtubeProgress = value.youtubeProgress;
         if (queue) state.value.queue = queue;
         if (nowPlaying !== undefined) state.value.nowPlaying = nowPlaying;
         if (sponsorSegments) state.value.sponsorSegments = sponsorSegments;

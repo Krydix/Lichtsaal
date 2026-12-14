@@ -2855,6 +2855,7 @@ a.button.secondary {
     --good: #35d07f;
     --topbar-h: 60px;
     --nav-h: 62px;
+    --dock-space: 0px;
     --nav-gap: max(10px, env(safe-area-inset-bottom));
     --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
 }
@@ -2888,10 +2889,10 @@ input[type="range"]:focus-visible {
 
 /* --- shell ---------------------------------------------------------------- */
 .app-shell {
-    padding-bottom: calc(var(--nav-h) + var(--nav-gap) + 24px);
+    padding-bottom: calc(var(--nav-h) + var(--nav-gap) + var(--dock-space) + 24px);
 }
 .app-shell:has(.mini-player) {
-    padding-bottom: calc(var(--nav-h) + var(--nav-gap) + 92px);
+    padding-bottom: calc(var(--nav-h) + var(--nav-gap) + var(--dock-space) + 92px);
 }
 .topbar {
     height: var(--topbar-h);
@@ -3038,7 +3039,7 @@ input[type="range"]:focus-visible {
     position: fixed;
     z-index: 29;
     left: 50%;
-    bottom: calc(var(--nav-h) + var(--nav-gap) + 10px);
+    bottom: calc(var(--nav-h) + var(--nav-gap) + var(--dock-space) + 10px);
     display: flex;
     align-items: center;
     gap: 6px;
@@ -3113,10 +3114,10 @@ input[type="range"]:focus-visible {
     background: var(--accent);
 }
 .toast {
-    bottom: calc(var(--nav-h) + var(--nav-gap) + 16px);
+    bottom: calc(var(--nav-h) + var(--nav-gap) + var(--dock-space) + 16px);
 }
 .app-shell:has(.mini-player) .toast {
-    bottom: calc(var(--nav-h) + var(--nav-gap) + 82px);
+    bottom: calc(var(--nav-h) + var(--nav-gap) + var(--dock-space) + 82px);
 }
 
 /* --- shared pieces -------------------------------------------------------- */
@@ -4049,9 +4050,45 @@ input[type="range"]:focus-visible {
     opacity: 0.45;
     transition: opacity 0.2s;
 }
-input[type="search"]::-webkit-search-cancel-button {
-    filter: invert(0.7);
+/* Keep the clear target inside the field so a second search needs no reach. */
+.search-field {
+    position: relative;
+    min-width: 0;
+}
+.searchbox .search-field {
+    flex: 1;
+}
+.search-field input {
+    width: 100%;
+    min-width: 0;
+    appearance: none;
+}
+.search-field:has(.clear-search) input {
+    padding-right: 42px;
+}
+.search-field input::-webkit-search-cancel-button {
+    display: none;
+}
+.clear-search {
+    position: absolute;
+    top: 50%;
+    right: 0;
+    transform: translateY(-50%);
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    background: transparent;
+    color: var(--text-dim);
     cursor: pointer;
+}
+.clear-search .ui-icon {
+    width: 18px;
+    height: 18px;
+}
+.dock-action .ui-icon {
+    display: none;
 }
 .vpn-status-grid strong {
     overflow-wrap: anywhere;
@@ -4117,7 +4154,7 @@ input[type="search"]::-webkit-search-cancel-button {
 }
 .media-card .action-menu {
     top: 44px;
-    width: min(190px, calc(50vw - 12px));
+    width: min(176px, calc(50vw - 20px));
 }
 .settings-links {
     display: flex;
@@ -4211,4 +4248,185 @@ input[type="search"]::-webkit-search-cancel-button {
     .topbar:has(.screen-trigger) .section-tabs button {
         padding-inline: 7px;
     }
+}
+
+/* Phone search lives immediately above the tabs. Reserve its space for
+   results, playback controls and toasts, even at the end of long lists. */
+@media (max-width: 650px) {
+    .app-shell:has(.search-dock) {
+        --dock-space: 64px;
+    }
+    .search-header {
+        margin: 0;
+    }
+    .search-header .eyebrow,
+    .dock-action span {
+        display: none;
+    }
+    .search-dock {
+        position: fixed;
+        z-index: 31;
+        bottom: calc(var(--nav-gap) + var(--nav-h) + 10px);
+        inset-inline: 0;
+        margin: 0 auto;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        width: min(440px, calc(100% - 20px));
+        padding: 5px;
+        border: 1px solid var(--line);
+        border-radius: 20px;
+        background: #171b20f7;
+        box-shadow: 0 8px 26px #0006;
+        backdrop-filter: blur(18px);
+    }
+    .search-dock .search-field {
+        flex: 1 1 0;
+        min-width: 0;
+    }
+    .search-dock input {
+        height: 44px;
+        min-height: 44px;
+        padding-inline: 10px;
+        font-size: 16px;
+        border-radius: 14px;
+    }
+    .search-dock .dock-action {
+        display: grid;
+        place-items: center;
+        flex: none;
+        width: 44px;
+        height: 44px;
+        padding: 0;
+        border-radius: 14px;
+    }
+    .dock-action .ui-icon {
+        display: block;
+        width: 21px;
+        height: 21px;
+    }
+    .search-dock.raised {
+        bottom: calc(var(--keyboard-inset) + 6px);
+    }
+    .app-shell:has(.search-dock.raised) {
+        padding-bottom: calc(var(--keyboard-inset) + var(--dock-space) + 12px);
+    }
+    .app-shell:has(.search-dock.raised) .toast {
+        bottom: calc(var(--keyboard-inset) + var(--dock-space) + 8px);
+    }
+    .app-shell:has(.search-dock.raised) :is(.bottom-nav, .mini-player) {
+        visibility: hidden;
+    }
+    .recommendation-queue,
+    .quick-queue {
+        width: 44px;
+        height: 44px;
+    }
+}
+
+/* YouTube actions reuse the card, player and search surfaces. */
+.channel-result {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    padding: 14px;
+    border-radius: 14px;
+    color: var(--text-dim);
+    font-size: 13px;
+    margin-bottom: 18px;
+    cursor: pointer;
+}
+.channel-result span {
+    flex: 1;
+    text-align: left;
+    font-weight: 600;
+    color: var(--text);
+    font-size: 16px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.now-info .channel-link {
+    margin-bottom: 16px;
+    min-height: 32px;
+}
+.time-row {
+    align-items: center;
+}
+.time-row .chapter-picker {
+    max-width: 60%;
+    margin: -8px 0;
+}
+.chapter-picker button.choice-trigger {
+    background: transparent;
+    border: 0;
+    color: var(--text);
+    font-size: 13px;
+    gap: 5px;
+}
+.recommendation-art {
+    position: relative;
+    border-radius: 8px;
+    overflow: hidden;
+}
+.recommendation-art img {
+    display: block;
+}
+.recommendation-art b {
+    position: absolute;
+    bottom: 4px;
+    right: 4px;
+    padding: 2px 4px;
+    background: #000c;
+    border-radius: 4px;
+    color: white;
+    font-size: 10px;
+    font-weight: 500;
+}
+:is(.quick-queue, .recommendation-queue):disabled {
+    color: var(--accent);
+    opacity: 1;
+    cursor: default;
+}
+.quick-queue:disabled {
+    background: #0b0c10da;
+}
+.media-card .action-menu.above {
+    top: auto;
+    bottom: 100%;
+    right: -2px;
+}
+.action-menu button {
+    min-height: 44px;
+}
+.comments-section summary {
+    cursor: pointer;
+    min-height: 44px;
+    list-style: none;
+}
+.comments-section summary::-webkit-details-marker {
+    display: none;
+}
+.comments-section[open] summary .ui-icon {
+    transform: rotate(180deg);
+}
+.toast:has(button) {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: max-content;
+    padding: 3px 14px;
+}
+.toast button {
+    background: none;
+    color: var(--accent);
+    font-weight: 600;
+    border: 0;
+    padding: 0;
+    min-height: 44px;
+    min-width: 44px;
+    cursor: pointer;
 }

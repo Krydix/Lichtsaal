@@ -67,6 +67,8 @@ pub(crate) fn router(core: Arc<Core>) -> Router {
         .route("/api/account/browser/complete", api(post(browser_complete)))
         .route("/api/catalog/home", any(catalog_home))
         .route("/api/catalog/search", any(catalog_search))
+        .route("/api/catalog/video/{id}", api(get(catalog_video)))
+        .route("/api/catalog/suggestions", api(get(catalog_suggestions)))
         .route("/api/catalog/download/{file}", api(get(catalog_download)))
         .route("/api/catalog/channel/{id}", any(catalog_channel))
         .route("/api/catalog/watch/{id}", api(get(watch_context)))
@@ -192,7 +194,44 @@ async fn catalog_home(State(core): Shared, uri: Uri) -> ApiResult {
 
 async fn catalog_search(State(core): Shared, uri: Uri) -> ApiResult {
     let query = query_param(&uri, "q").unwrap_or_default();
-    Ok(ok_json(&json!({ "items": core.ytdlp.search(&query, 24).await? })))
+    Ok(ok_json(&core.ytdlp.results(&query, offset(&uri)?).await?))
+}
+
+fn offset(uri: &Uri) -> ApiResult<usize> {
+    query_param(uri, "offset")
+        .as_deref()
+        .unwrap_or("0")
+        .parse()
+        .ok()
+        .filter(|n| *n <= 3000)
+        .ok_or_else(|| ApiError::new("Invalid page."))
+}
+
+async fn catalog_video(State(core): Shared, Path(id): Path<String>) -> ApiResult {
+    Ok(ok_json(&json!({"items":[core.ytdlp.video(&id).await?]})))
+}
+
+async fn catalog_suggestions(State(core): Shared, uri: Uri) -> Response {
+    let query = query_param(&uri, "q").unwrap_or_default();
+    let term = query.trim();
+    let empty = || ok_json(&json!([]));
+    if !(2..=100).contains(&term.chars().count()) || term.contains("://") {
+        return empty();
+    }
+    // Public, unauthenticated predictions. An outage should never block submitting the search.
+    let response = core
+        .http
+        .get("https://suggestqueries.google.com/complete/search")
+        .query(&[("client", "firefox"), ("ds", "yt"), ("q", term), ("oe", "utf-8")])
+        .timeout(std::time::Duration::from_secs(2))
+        .send()
+        .await;
+    let Ok(response) = response else { return empty() };
+    let Ok(data) = response.json::<Value>().await else { return empty() };
+    let Some(list) = data[1].as_array() else { return empty() };
+    let suggestions: Vec<_> =
+        list.iter().filter_map(Value::as_str).filter(|s| !s.is_empty() && s.chars().count() <= 160).take(5).collect();
+    ok_json(&json!(suggestions))
 }
 
 async fn catalog_download(State(core): Shared, Path(file): Path<String>, uri: Uri) -> ApiResult {
@@ -214,8 +253,8 @@ async fn catalog_download(State(core): Shared, Path(file): Path<String>, uri: Ur
     Ok(response)
 }
 
-async fn catalog_channel(State(core): Shared, Path(id): Path<String>) -> ApiResult {
-    Ok(ok_json(&core.ytdlp.channel(&id).await?))
+async fn catalog_channel(State(core): Shared, Path(id): Path<String>, uri: Uri) -> ApiResult {
+    Ok(ok_json(&core.ytdlp.channel(&id, offset(&uri)?).await?))
 }
 
 async fn watch_context(State(core): Shared, Path(video_id): Path<String>) -> ApiResult {
@@ -254,10 +293,16 @@ async fn queue_changed(core: &Core, status: StatusCode) -> ApiResult {
 }
 
 async fn queue_add(State(core): Shared, body: Body) -> ApiResult {
-    let video = normalize_video(&read_json(body).await?).ok_or_else(|| ApiError::new("Invalid video."))?;
-    crate::queue::enqueue(&mut core.runtime.lock().app.queue, video);
+    let body = read_json(body).await?;
+    let video = normalize_video(&body).ok_or_else(|| ApiError::new("Invalid video."))?;
+    let inserted = crate::queue::add(&mut core.runtime.lock().app.queue, video, body["playNext"] == true);
     core.prepare_next();
-    queue_changed(&core, StatusCode::CREATED).await
+    core.persist().await?;
+    core.broadcast_state();
+    let mut result = core.snapshot();
+    let status = if inserted.is_some() { StatusCode::CREATED } else { StatusCode::OK };
+    result["addedQueueId"] = json!(inserted);
+    Ok(json_response(status, &result))
 }
 
 async fn queue_remove(State(core): Shared, Path(id): Path<String>) -> ApiResult {

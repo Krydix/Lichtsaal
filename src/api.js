@@ -6,8 +6,12 @@ export const api = {
     status: () => request("/api/status"),
     home: continuation =>
         request(`/api/catalog/home${continuation ? `?continuation=${encodeURIComponent(continuation)}` : ""}`),
-    search: query => request(`/api/catalog/search?q=${encodeURIComponent(query)}`),
-    channel: id => request(`/api/catalog/channel/${encodeURIComponent(id)}`),
+    suggest: (term, signal) => request(`/api/catalog/suggestions?q=${encodeURIComponent(term)}`, { signal }),
+    video: id => request(`/api/catalog/video/${encodeURIComponent(id)}`),
+    search: (query, offset) =>
+        request(`/api/catalog/search?q=${encodeURIComponent(query)}` + (offset ? "&offset=" + offset : "")),
+    channel: (id, offset) =>
+        request(`/api/catalog/channel/${encodeURIComponent(id)}` + (offset ? "?offset=" + offset : "")),
     watchContext: id => request(`/api/catalog/watch/${encodeURIComponent(id)}`),
     watchContextContinuation: (id, continuation, replies = false) =>
         request(`/api/catalog/watch/${encodeURIComponent(id)}/continuation`, {

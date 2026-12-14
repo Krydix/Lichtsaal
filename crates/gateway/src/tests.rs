@@ -47,7 +47,7 @@ fn stub_yt_dlp(dir: &std::path::Path) -> String {
     let script = dir.join("yt-dlp-stub");
     std::fs::write(
         &script,
-        "#!/bin/sh\ncase \"$*\" in\n  *ytsearch*) echo '{\"entries\":[{\"id\":\"abcdefghijk\",\"title\":\"Search hit\",\"channel\":\"Chan\"}]}' ;;\n  *avc1*) printf 'MP4BYTES' ;;\n  *BROKENVIDEO*) echo 'ERROR: Video unavailable' >&2; exit 1 ;;\n  *) echo \"https://cdn.example/stream.mp4?src=$6\" ;;\nesac\n",
+        "#!/bin/sh\ncase \"$*\" in\n  *ytsearch*|*search_query=*) echo '{\"entries\":[{\"id\":\"abcdefghijk\",\"title\":\"Search hit\",\"channel\":\"Chan\"}]}' ;;\n  *avc1*) printf 'MP4BYTES' ;;\n  *BROKENVIDEO*) echo 'ERROR: Video unavailable' >&2; exit 1 ;;\n  *) echo \"https://cdn.example/stream.mp4?src=$6\" ;;\nesac\n",
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();

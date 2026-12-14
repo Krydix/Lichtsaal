@@ -1010,12 +1010,15 @@ fn kodi_matchers_also_compare_imdb_ids() {
 
 struct Server {
     gateway: Gateway,
-    base: String,
-    http: reqwest::Client,
+    router: axum::Router,
 }
 
 impl Server {
     async fn start(data_dir: &Path, local: Option<LocalConfig>) -> Self {
+        Self::with_binary(data_dir, local, "/nonexistent/yt-dlp".into()).await
+    }
+
+    async fn with_binary(data_dir: &Path, local: Option<LocalConfig>, yt_dlp_bin: String) -> Self {
         let config = GatewayConfig {
             data_dir: data_dir.to_path_buf(),
             yt_sync_base_url: "http://127.0.0.1:1".into(),
@@ -1023,7 +1026,7 @@ impl Server {
             local,
         };
         let settings = Settings {
-            yt_dlp_bin: "/nonexistent/yt-dlp".into(),
+            yt_dlp_bin,
             ffmpeg_bin: "/nonexistent/ffmpeg".into(),
             resolve_timeout: Duration::from_secs(2),
             kodi_timeout: Duration::from_secs(2),
@@ -1035,14 +1038,20 @@ impl Server {
             poll_interval: Duration::from_secs(3600),
         };
         let gateway = Gateway::with_settings(config, settings).await.unwrap();
-        let base = serve(gateway.router()).await;
-        Self { gateway, base, http: reqwest::Client::new() }
+        Self { router: gateway.router(), gateway }
     }
 
     async fn send(&self, method: reqwest::Method, path: &str, body: Value) -> (u16, Value) {
-        let request = self.http.request(method, format!("{}{path}", self.base)).body(body.to_string());
-        let response = request.send().await.unwrap();
-        (response.status().as_u16(), response.json().await.unwrap_or(Value::Null))
+        use tower::ServiceExt;
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
     async fn get(&self, path: &str) -> (u16, Value) {
@@ -1270,4 +1279,58 @@ async fn switching_output_cancels_pending_youtube() {
     assert_eq!(yt.await.unwrap().unwrap().status(), 200);
     assert!(!fixture.output.calls().iter().any(|call| call.starts_with("play ")));
     assert_eq!(g.core.snapshot()["playerInfo"]["player"], "kodi");
+}
+
+#[tokio::test]
+async fn youtube_link_queue_chapters_and_resume_through_the_router() {
+    use reqwest::Method;
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::empty();
+    let script = f.root.join("youtube-fixture");
+    std::fs::write(&script, r#"#!/bin/sh
+case "$*" in
+  *search_query=*) echo '{"entries":[{"id":"UC123","channel_id":"UC123","channel":"A Channel"},{"id":"abcdefghijk","title":"Video"}]}' ;;
+  *--skip-download*) echo '{"id":"abcdefghijk","title":"Video","duration":600}' ;;
+  *) echo '[{"title":"Intro","start_time":0},{"title":"Main","start_time":90}]'
+     echo 'https://cdn.example/video'
+     echo 'https://cdn.example/audio' ;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let server = Server::with_binary(&f.data, Some(f.config(true, None)), script.to_string_lossy().into_owned()).await;
+    assert_eq!(server.get("/api/catalog/video/bad").await.0, 400);
+    assert_eq!(server.get("/api/catalog/search?q=cats&offset=99999").await.0, 400);
+    let (_, search) = server.get("/api/catalog/search?q=A%20Channel").await;
+    assert_eq!(search["channel"]["channelId"], "UC123");
+    assert_eq!(search["items"].as_array().unwrap().len(), 1);
+    let (_, result) = server.get("/api/catalog/video/abcdefghijk").await;
+    let mut video = result["items"][0].clone();
+    assert_eq!(video["title"], "Video");
+    assert!(f.output.calls().is_empty());
+    video["startSeconds"] = json!(42);
+    let (_, added) = server.send(Method::POST, "/api/queue", video.clone()).await;
+    assert_eq!(added["queue"][0]["startSeconds"], 42);
+    assert_eq!(added["queue"][0]["queueId"], added["addedQueueId"]);
+    server.send(Method::POST, "/api/queue", json!({"id":"mnopqrstuvw"})).await;
+    let (_, next) = server.send(Method::POST, "/api/queue", json!({"id":"mnopqrstuvw","playNext":true})).await;
+    assert_eq!(next["queue"][0]["id"], "mnopqrstuvw");
+    assert_eq!(next["queue"].as_array().unwrap().len(), 2);
+    assert!(next["addedQueueId"].is_null());
+    let (code, started) = server.send(Method::POST, "/api/playback/play", next["queue"][1].clone()).await;
+    assert_eq!(code, 200, "{started}");
+    assert_eq!(started["nowPlaying"]["chapters"][1]["title"], "Main");
+    assert_eq!(started["queue"].as_array().unwrap().len(), 1);
+    assert_eq!(f.output.state().position, 42.);
+    f.output.set(true, 145., 600.);
+    server.gateway.core.poll().await;
+    server.gateway.core.stop().await.unwrap();
+    assert_eq!(saved_state(&f.data)["youtubeProgress"]["abcdefghijk"][0], 145.);
+    let (_, resumed) = server.send(Method::POST, "/api/playback/play", result["items"][0].clone()).await;
+    assert_eq!(resumed["nowPlaying"]["startedFrom"], 145.);
+    assert_eq!(f.output.state().position, 145.);
+    let seek = |token: &Value| json!({"action":"seek","seconds":0,"startToken":token});
+    server.gateway.core.control(&seek(&started["nowPlaying"]["startToken"])).await.unwrap();
+    assert_eq!(f.output.state().position, 145.);
+    server.gateway.core.control(&seek(&resumed["nowPlaying"]["startToken"])).await.unwrap();
+    assert_eq!(f.output.state().position, 0.);
 }

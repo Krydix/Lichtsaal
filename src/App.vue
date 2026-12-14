@@ -18,7 +18,7 @@
                     :key="tab.id"
                     :class="{ active: tab.active }"
                     :aria-current="tab.active ? 'page' : undefined"
-                    @click="tab.go()"
+                    @click="switchTab(tab.go)"
                 >
                     {{ tab.label }}<i v-if="tab.badge">{{ tab.badge }}</i>
                 </button>
@@ -48,7 +48,6 @@
             <section v-if="view === 'home'" class="page">
                 <div class="page-heading">
                     <div>
-                        <p class="eyebrow">Browse</p>
                         <h1>{{ home.personalized ? "For you" : "Discover" }}</h1>
                     </div>
                     <div class="heading-actions">
@@ -80,8 +79,11 @@
                     :items="home.items"
                     :loading="loading"
                     :rich="richView"
+                    :status="videoStatus"
                     @play="play"
                     @queue="enqueue"
+                    @next="enqueue($event, true)"
+                    @share="shareVideo"
                     @download="downloadVideo"
                     @channel="openChannel"
                 />
@@ -94,24 +96,35 @@
             <section v-else-if="view === 'search'" class="page">
                 <div class="search-header">
                     <p class="eyebrow">Find something to watch</p>
-                    <form class="searchbox" @submit.prevent="runSearch">
-                        <input
+                    <form class="searchbox search-dock" role="search" @submit.prevent="runSearch">
+                        <SearchField
                             ref="searchInput"
                             v-model="query"
-                            type="search"
                             aria-label="Search YouTube"
-                            placeholder="Search videos and channels"
-                            autocomplete="off"
-                            enterkeyhint="search"
+                            youtube
+                            placeholder="Search or paste a YouTube link"
+                            @search="runSearch"
                         />
-                        <button class="button primary" :disabled="searching">
-                            {{ searching ? "Searching…" : "Search" }}
+                        <button
+                            class="button primary dock-action"
+                            aria-label="Search YouTube"
+                            :disabled="searching"
+                            @mousedown.prevent
+                        >
+                            <UiIcon name="search" /><span>{{ searching ? "Searching…" : "Search" }}</span>
                         </button>
                     </form>
                 </div>
-                <div v-if="!searching && !searchResults.length" class="empty-state">
+                <button v-if="searchChannel" class="channel-result" @click="openChannel(searchChannel)">
+                    <span>{{ searchChannel.channelName }}</span> Channel <UiIcon name="chevron-right" />
+                </button>
+                <div v-if="!searching && !searchResults.length && !searchChannel && !searchOffset" class="empty-state">
                     <UiIcon name="search" />
-                    <template v-if="searchedQuery">
+                    <template v-if="searchError"
+                        ><h2>Couldn’t load results</h2>
+                        <p>{{ searchError }}</p></template
+                    >
+                    <template v-else-if="searchedQuery">
                         <h2>No results for “{{ searchedQuery }}”</h2>
                         <p>Check the spelling or try fewer words.</p>
                     </template>
@@ -126,11 +139,19 @@
                     :loading="searching"
                     :rich="richView"
                     :class="{ refreshing: searching && searchResults.length }"
+                    :status="videoStatus"
                     @play="play"
                     @queue="enqueue"
+                    @next="enqueue($event, true)"
+                    @share="shareVideo"
                     @download="downloadVideo"
                     @channel="openChannel"
                 />
+                <div v-if="searchOffset" class="feed-sentinel">
+                    <button class="button secondary" :disabled="paging" @click="moreVideos">
+                        {{ paging ? "Loading…" : "More results" }}
+                    </button>
+                </div>
             </section>
 
             <section v-else-if="view === 'channel'" class="page">
@@ -154,11 +175,19 @@
                     :items="channel.items"
                     :loading="channelLoading"
                     :rich="richView"
+                    :status="videoStatus"
                     @play="play"
                     @queue="enqueue"
+                    @next="enqueue($event, true)"
+                    @share="shareVideo"
                     @download="downloadVideo"
                     @channel="openChannel"
                 />
+                <div v-if="channel.nextOffset" class="feed-sentinel">
+                    <button class="button secondary" :disabled="paging" @click="moreVideos">
+                        {{ paging ? "Loading…" : "More videos" }}
+                    </button>
+                </div>
             </section>
 
             <section v-else-if="view === 'queue'" class="page watch-page">
@@ -173,7 +202,14 @@
                         <img v-if="state.nowPlaying.thumbnail" :src="state.nowPlaying.thumbnail" alt="" />
                         <div class="now-info">
                             <h2>{{ state.nowPlaying.title }}</h2>
-                            <p>{{ state.nowPlaying.channelName }}</p>
+                            <button
+                                v-if="activeSource === 'youtube' && state.nowPlaying.channelId"
+                                class="channel-link"
+                                @click="openChannel(state.nowPlaying)"
+                            >
+                                {{ state.nowPlaying.channelName }}
+                            </button>
+                            <p v-else>{{ state.nowPlaying.channelName }}</p>
                         </div>
                         <input
                             v-model.number="scrubberPosition"
@@ -189,8 +225,18 @@
                             @change="commitScrub"
                         />
                         <div class="time-row">
-                            <span>{{ formatTime(scrubberPosition) }}</span
-                            ><span>{{ formatTime(state.playback.duration) }}</span>
+                            <span>{{ formatTime(scrubberPosition) }}</span>
+                            <ChoicePicker
+                                v-if="chapters.length"
+                                :key="state.nowPlaying.id"
+                                class="chapter-picker"
+                                label="Chapters"
+                                reselect
+                                :options="chapters"
+                                :model-value="currentChapter"
+                                @update:model-value="seconds => control({ action: 'seek', seconds })"
+                            />
+                            <span>{{ formatTime(state.playback.duration) }}</span>
                         </div>
                         <div class="transport">
                             <button
@@ -242,7 +288,9 @@
                     <div class="queue-block">
                         <div class="section-heading">
                             <h2>Up next</h2>
-                            <span v-if="state.queue.length">{{ state.queue.length }}</span>
+                            <span v-if="state.queue.length"
+                                >{{ state.queue.length }}{{ queueDuration ? " · " + queueDuration : "" }}</span
+                            >
                         </div>
                         <QueueList
                             v-if="state.queue.length"
@@ -258,9 +306,6 @@
                     <aside v-if="activeSource === 'youtube'" class="recommendations-panel">
                         <div class="context-heading">
                             <h2>Recommended</h2>
-                            <span v-if="watchContext.source" class="source-badge">{{
-                                watchContext.source === "youtube-auth" ? "Personalized" : "Public"
-                            }}</span>
                         </div>
                         <div v-if="contextLoading" class="context-loading"><span /><span /><span /></div>
                         <div v-else-if="watchContext.recommendations.length" class="recommendation-list">
@@ -271,18 +316,25 @@
                                 data-tv-row="recommended"
                             >
                                 <button class="recommendation-main" @click="play(item)">
-                                    <img :src="item.thumbnail" alt="" loading="lazy" /><span
+                                    <span class="recommendation-art"
+                                        ><img :src="item.thumbnail" alt="" loading="lazy" /><b v-if="item.duration">{{
+                                            formatTime(item.duration)
+                                        }}</b>
+                                        <i
+                                            v-if="videoStatus.progress[item.id]"
+                                            class="mini-progress"
+                                            :style="{ width: videoStatus.progress[item.id] + '%' }" /></span
+                                    ><span
                                         ><strong>{{ item.title }}</strong
                                         ><small>{{ item.channelName }}</small></span
                                     >
                                 </button>
-                                <button
+                                <QueueButton
                                     class="recommendation-queue"
-                                    :aria-label="`Add ${item.title} to queue`"
-                                    @click="enqueue(item)"
-                                >
-                                    <UiIcon name="add" />
-                                </button>
+                                    :item="item"
+                                    :status="videoStatus"
+                                    @add="enqueue(item)"
+                                />
                             </article>
                         </div>
                         <div v-else-if="contextError" class="context-empty">
@@ -292,11 +344,15 @@
                         <p v-else class="muted">No recommendations available.</p>
                     </aside>
 
-                    <section v-if="state.nowPlaying && activeSource === 'youtube'" class="comments-section">
-                        <div class="section-heading">
+                    <details
+                        v-if="state.nowPlaying && activeSource === 'youtube'"
+                        :key="state.nowPlaying.id"
+                        class="comments-section"
+                    >
+                        <summary class="section-heading">
                             <h2>Comments</h2>
-                            <span v-if="watchContext.comments.length">{{ watchContext.comments.length }}</span>
-                        </div>
+                            <UiIcon name="chevron-down" />
+                        </summary>
                         <div v-if="contextLoading" class="comment-skeleton"><div v-for="i in 3" :key="i" /></div>
                         <div v-else-if="watchContext.comments.length" class="comment-list">
                             <article v-for="comment in watchContext.comments" :key="comment.id" class="comment-thread">
@@ -310,7 +366,11 @@
                                         <strong>{{ comment.author }}</strong
                                         ><small>{{ comment.publishedText }}</small>
                                     </div>
-                                    <p>{{ comment.text }}</p>
+                                    <CommentText
+                                        :text="comment.text"
+                                        :duration="state.playback.duration"
+                                        @seek="seconds => control({ action: 'seek', seconds })"
+                                    />
                                     <div class="comment-stats">
                                         <span v-if="comment.likeCount">♡ {{ comment.likeCount }}</span
                                         ><button
@@ -324,7 +384,7 @@
                                                     ? "Loading replies…"
                                                     : comment.expanded
                                                       ? "Hide replies"
-                                                      : `${comment.replyCount || comment.replies.length} replies`
+                                                      : replyLabel(comment)
                                             }}
                                         </button>
                                     </div>
@@ -340,7 +400,11 @@
                                                     <strong>{{ reply.author }}</strong
                                                     ><small>{{ reply.publishedText }}</small>
                                                 </div>
-                                                <p>{{ reply.text }}</p>
+                                                <CommentText
+                                                    :text="reply.text"
+                                                    :duration="state.playback.duration"
+                                                    @seek="seconds => control({ action: 'seek', seconds })"
+                                                />
                                                 <span v-if="reply.likeCount" class="reply-likes"
                                                     >♡ {{ reply.likeCount }}</span
                                                 >
@@ -385,7 +449,7 @@
                                 Try again
                             </button>
                         </div>
-                    </section>
+                    </details>
                 </div>
             </section>
 
@@ -781,7 +845,18 @@
 
         <div class="toast-region" role="status" aria-live="polite">
             <Transition name="toast">
-                <div v-if="toast" class="toast" :class="toast.error ? 'toast-error' : ''">{{ toast.message }}</div>
+                <div v-if="toast" class="toast" :class="toast.error ? 'toast-error' : ''">
+                    {{ toast.message
+                    }}<button
+                        v-if="toast.action"
+                        @click="
+                            toast.action.run();
+                            toast = null;
+                        "
+                    >
+                        {{ toast.action.label }}
+                    </button>
+                </div>
             </Transition>
         </div>
 
@@ -831,10 +906,14 @@
 
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import ChoicePicker from "./components/ChoicePicker.vue";
+import SearchField from "./components/SearchField.vue";
 import ScreenControl from "./components/ScreenControl.vue";
 import { browse, card, details } from "./screen.js";
 import UiIcon from "./components/UiIcon.js";
 import MediaGrid from "./components/MediaGrid.js";
+import CommentText from "./components/CommentText.vue";
+import QueueButton from "./components/QueueButton.vue";
 import QueueList from "./components/QueueList.vue";
 import LibraryGrid from "./components/LibraryGrid.vue";
 import PlayerOptions from "./components/PlayerOptions.vue";
@@ -852,8 +931,16 @@ import RequestBrowser from "./components/RequestBrowser.vue";
 import SettingsView from "./components/SettingsView.vue";
 const view = ref("home");
 const previousView = ref("home");
-const query = ref(loadLastSearch());
+import { youtubeLink, looksLikeLink, rememberQuery } from "./youtube.js";
+const query = ref("");
+const searchChannel = ref(null),
+    searchOffset = ref(null),
+    paging = ref(false),
+    searchError = ref("");
 const searchInput = ref(null);
+function startResults() {
+    window.scrollTo({ top: 0, behavior: "instant" });
+}
 const mode = ref(localStorage.getItem("kodiyt-remote:mode") || "youtube");
 const richView = ref(localStorage.getItem("kodiyt-remote:youtube-view") === "rich");
 const requestSection = ref("movies");
@@ -1077,6 +1164,50 @@ function toggleRichView() {
     richView.value = !richView.value;
     localStorage.setItem("kodiyt-remote:youtube-view", richView.value ? "rich" : "compact");
 }
+const chapters = computed(() =>
+    (state.value.nowPlaying?.chapters ?? []).map(({ title, start }) => ({
+        label: formatTime(start) + " · " + title,
+        shortLabel: title,
+        value: start,
+    })),
+);
+const currentChapter = computed(
+    () =>
+        chapters.value.findLast(chapter => chapter.value <= scrubberPosition.value)?.value ?? chapters.value[0]?.value,
+);
+const videoStatus = computed(() => ({
+    queued: new Set(state.value.queue.map(item => item.id)),
+    playing: activeSource.value === "youtube" ? state.value.nowPlaying.id : null,
+    next: state.value.queue[0]?.id,
+    progress: Object.fromEntries(
+        Object.entries(state.value.youtubeProgress ?? {}).map(([id, [position, duration]]) => [
+            id,
+            Math.min(100, (position / duration) * 100),
+        ]),
+    ),
+}));
+const queueDuration = computed(() => {
+    const queue = state.value.queue;
+    if (!queue.length || queue.some(item => !(item.duration > 0))) return "";
+    const seconds = queue.reduce(
+        (n, item) =>
+            n + Math.max(0, item.duration - (item.startSeconds ?? state.value.youtubeProgress?.[item.id]?.[0] ?? 0)),
+        0,
+    );
+    return seconds < 60 ? formatTime(seconds) : formatRuntime(seconds);
+});
+async function shareVideo(item) {
+    const url = "https://youtu.be/" + item.id + (item.startSeconds != null ? "?t=" + item.startSeconds : "");
+    try {
+        if (navigator.share) await navigator.share({ title: item.title, url });
+        else if (navigator.clipboard) {
+            await navigator.clipboard.writeText(url);
+            showToast("Link copied");
+        } else window.prompt("Copy video link", url);
+    } catch (error) {
+        if (error.name !== "AbortError") window.prompt("Copy video link", url);
+    }
+}
 function downloadVideo(item) {
     showToast(`Preparing “${item.title}” for download`);
     const link = document.createElement("a");
@@ -1086,29 +1217,35 @@ function downloadVideo(item) {
     link.click();
     link.remove();
 }
-function loadLastSearch() {
-    try {
-        return sessionStorage.getItem("kodiyt-remote:last-search") ?? "";
-    } catch {
-        return "";
-    }
-}
-function saveLastSearch(value) {
-    try {
-        sessionStorage.setItem("kodiyt-remote:last-search", value);
-    } catch {
-        /* Storage may be unavailable in private browsing. */
-    }
-}
-function showToast(message, error = false) {
-    toast.value = { message, error };
+function showToast(message, error = false, action) {
+    toast.value = { message, error, action };
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (toast.value = null), 3200);
+    toastTimer = setTimeout(() => (toast.value = null), action ? 6000 : 3200);
 }
+let lastStart;
 function applyState(value) {
     if (value.playerInfo) updatePlayer(value.playerInfo);
     liveRevision++;
     merge(value);
+    const item = state.value.nowPlaying;
+    if (
+        item?.startedFrom &&
+        !state.value.playback.buffering &&
+        !state.value.playback.error &&
+        item.startToken !== lastStart
+    ) {
+        const token = item.startToken;
+        lastStart = token;
+        if (Math.abs(state.value.playback.currentTime - item.startedFrom) < 3) {
+            showToast("Playing from " + formatTime(item.startedFrom), false, {
+                label: "Start over",
+                run: () => {
+                    if (state.value.nowPlaying?.startToken === token)
+                        return control({ action: "seek", seconds: 0, startToken: token });
+                },
+            });
+        }
+    }
     nowPlayingSession?.sync();
 }
 async function refreshStatus() {
@@ -1193,6 +1330,10 @@ async function loadWatchContext(force = false) {
         if (requestId === contextRequest) contextLoading.value = false;
     }
 }
+function replyLabel(comment) {
+    const count = comment.replyCount || comment.replies.length;
+    return count ? count + (count === 1 ? " reply" : " replies") : "Show replies";
+}
 function prepareComment(comment) {
     return {
         ...comment,
@@ -1208,6 +1349,7 @@ async function loadMoreComments() {
     commentsLoadingMore.value = true;
     try {
         const page = await api.watchContextContinuation(videoId, token);
+        if (state.value.nowPlaying?.id !== videoId || watchContext.value.nextPageToken !== token) return;
         const known = new Set(watchContext.value.comments.map(comment => comment.id));
         watchContext.value.comments.push(
             ...(page.comments ?? []).filter(comment => !known.has(comment.id)).map(prepareComment),
@@ -1238,22 +1380,73 @@ async function loadReplies(comment) {
         comment.repliesLoading = false;
     }
 }
+watch(query, value => {
+    if (value.trim()) return;
+    searchGeneration++;
+    searching.value = false;
+    searchResults.value = [];
+    searchedQuery.value = "";
+    searchChannel.value = null;
+    searchOffset.value = null;
+    searchError.value = "";
+});
 async function runSearch() {
     searchInput.value?.blur();
-    const searchQuery = query.value.trim();
-    if (!searchQuery) return;
-    saveLastSearch(searchQuery);
+    const term = query.value.trim();
+    if (!term) return;
+    const link = youtubeLink(term);
+    if (link?.channelId) {
+        query.value = "";
+        return openChannel(link);
+    }
+    startResults();
     const generation = ++searchGeneration;
     searching.value = true;
+    searchError.value = "";
+    searchChannel.value = null;
+    searchOffset.value = null;
+    searchResults.value = [];
+    searchedQuery.value = term;
     try {
-        const results = await api.search(searchQuery);
+        if (!link && looksLikeLink(term)) throw new Error("Paste a YouTube video or channel link.");
+        const results = link ? await api.video(link.id) : await api.search(term);
         if (generation !== searchGeneration) return;
-        searchResults.value = results.items ?? [];
-        searchedQuery.value = searchQuery;
+        if (!link) rememberQuery(term);
+        searchResults.value = (results.items ?? []).map(item =>
+            link?.start != null && (!item.duration || link.start < item.duration)
+                ? { ...item, startSeconds: link.start }
+                : item,
+        );
+        searchChannel.value = results.channel;
+        searchOffset.value = results.nextOffset;
     } catch (error) {
-        if (generation === searchGeneration) showToast(error.message, true);
+        if (generation === searchGeneration) searchError.value = error.message;
     } finally {
         if (generation === searchGeneration) searching.value = false;
+    }
+}
+async function moreVideos() {
+    const isSearch = view.value === "search";
+    const current = isSearch ? searchResults.value : channel.value.items;
+    const offset = isSearch ? searchOffset.value : channel.value.nextOffset;
+    if (!offset || paging.value) return;
+    paging.value = true;
+    try {
+        const page = isSearch
+            ? await api.search(searchedQuery.value, offset)
+            : await api.channel(channelId.value, offset);
+        if (current !== (isSearch ? searchResults.value : channel.value.items)) return;
+        const seen = new Set(current.map(item => item.id));
+        for (const item of page.items ?? []) {
+            if (!seen.has(item.id)) current.push(item);
+            seen.add(item.id);
+        }
+        if (isSearch) searchOffset.value = page.nextOffset;
+        else channel.value.nextOffset = page.nextOffset;
+    } catch (error) {
+        showToast(error.message, true);
+    } finally {
+        paging.value = false;
     }
 }
 async function play(item) {
@@ -1261,11 +1454,12 @@ async function play(item) {
         page = navigation;
     try {
         showToast(`Loading “${item.title}”…`);
-        const result = await api.play(item);
+        const queued = state.value.queue.find(row => row.id === item.id);
+        const result = await api.play(queued ? { ...queued, ...item } : item);
         if (request !== intent || result.nowPlaying?.id !== item.id) return;
         applyState(result);
         if (page === navigation) navigate("queue");
-        showToast(`Playing “${item.title}”`);
+        if (!result.nowPlaying.startedFrom) showToast(`Playing “${item.title}”`);
     } catch (error) {
         if (request === intent) showToast(error.message, true);
     }
@@ -1346,13 +1540,12 @@ async function openChannel(item) {
     }
 }
 function navigate(next) {
-    const focusSearch = next === "search" && view.value === "search";
+    const focusSearch = next === "search" && (view.value === "search" || (!searchedQuery.value && !searching.value));
     if (next === "settings" && view.value !== "settings") settingsReturn.value = view.value;
     if (["home", "search", "queue"].includes(next)) lastYoutubeView.value = next;
     view.value = next;
     if (focusSearch) nextTick(() => searchInput.value?.focus());
     if (next === "home" && !homeLoaded.value) void loadHome();
-    if (focusSearch) window.scrollTo({ top: 0 });
 }
 // --- addresses -------------------------------------------------------------
 // Every page has its own address, so the browser's Back button and the phone's

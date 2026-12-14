@@ -17,6 +17,26 @@ pub fn enqueue(queue: &mut Vec<Value>, mut video: Value) -> String {
     queue_id
 }
 
+/// Simultaneous adds from different phones must not create duplicates.
+/// Only the client that inserted the row gets an id for Undo.
+pub fn add(queue: &mut Vec<Value>, video: Value, next: bool) -> Option<String> {
+    if let Some(index) = queue.iter().position(|row| row["id"] == video["id"]) {
+        if next {
+            let mut row = queue.remove(index);
+            if let Some(start) = video.get("startSeconds") {
+                row["startSeconds"] = start.clone();
+            }
+            queue.insert(0, row);
+        }
+        return None;
+    }
+    let id = enqueue(queue, video);
+    if next {
+        queue.rotate_right(1);
+    }
+    Some(id)
+}
+
 pub fn remove(queue: &mut Vec<Value>, queue_id: &str) {
     queue.retain(|item| !has_queue_id(item, queue_id));
 }

@@ -33,7 +33,10 @@ Scan the QR code in the idle Mac window, or open the displayed address on port `
 For settings, press **P** while the Mac player is idle. Enter the ten-digit administrator code under **Settings** on the phone. Press **P** again to hide it. The headless server prints both codes in the terminal.
 
 - Tap the active bottom tab again to cycle through its sections in the order shown at the top. On a library detail or channel page, the first tap returns to the list. Switching back to a tab restores your last section and scroll position.
-- Tap **+** on a video to queue it. Drag the numbered handle to reorder, swipe left to remove, or use the arrow and remove buttons.
+- In **YouTube → Search**, type a query or paste a video link to preview it. Pasting never starts playback. Links to channels open the channel. The last five text searches stay in this browser. After two characters the server requests suggestions from Google without your YouTube account.
+- Tap **+** to queue a video or choose **Play next** from its menu. A checkmark means it’s already queued. **Undo** removes the entry you just added. Drag the numbered handle to reorder, swipe left to remove, or use the arrow and remove buttons.
+- The server remembers up to 500 unfinished YouTube videos across paired remotes. Playback resumes after 20 seconds watched unless you reached 95% or the last ten seconds. A timestamp in a pasted link takes priority, even in the queue. Tap **Start over** to go back to the beginning.
+- In **Queue**, tap the current chapter between the timestamps to jump to another chapter. Timestamps in comments and replies also seek the video.
 - The built-in remote offers speed, audio and subtitle controls when tracks are available. Kodi keeps its navigation pad. Choose a YouTube resolution limit under **Settings → Player**. The default is 1080p.
 - The built-in library uses watch progress and file timestamps for Continue watching, Next episode and Recently added. Kodi shelves depend on the metadata Kodi returns.
 

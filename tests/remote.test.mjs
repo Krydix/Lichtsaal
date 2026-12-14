@@ -94,7 +94,7 @@ async function withRemote(t, run, screenAttached = false) {
         "/api/status": initial,
         "/api/player": { player: "builtin", screenAttached },
         "/api/screen": { phones: 1, mine: false, claimed: false, revision: 0 },
-        "/api/catalog/home": { items: [video] },
+        "/api/catalog/home": { items: [video, { ...video, id: "another1234", title: "Another" }] },
         "/api/player/options": { tracks: [], speed: 1 },
     };
     t.mock.method(globalThis, "fetch", (path, options) => {
@@ -180,9 +180,10 @@ test("a late Play keeps Remote open, local media skips YouTube, leaving Activity
         win.dispatchEvent(new Event("popstate"));
         await flush();
         assert.equal(win.scrollY, 680);
-        const entry = { ...video, queueId: "a" };
+        assert.ok(button("Now playing Test").props.disabled);
+        const entry = { ...video, id: "another1234", title: "Another", queueId: "a" };
         pages["/api/queue"] = { queue: [entry] };
-        button("Add Test to queue").props.onClick({ stopPropagation: noop });
+        button("Add Another to queue").props.onClick({ stopPropagation: noop });
         await flush();
         assert.equal(calls.find(c => c.path === "/api/queue").options.method, "POST");
         button("Queue").props.onClick();
@@ -357,3 +358,236 @@ test("TV browsing is opt-in, follows navigation and stops publishing after a tak
         },
         true,
     ));
+
+test("search follows the visible keyboard, keeps clear in the field and dismisses on outside taps", t =>
+    withRemote(t, async ({ root, button, win, pages, calls, video }) => {
+        const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
+        Object.assign(win, { innerHeight: 844, visualViewport: viewport });
+        button("Search").props.onClick();
+        await flush();
+        const field = all(root).find(n => n.props.class === "search-field");
+        const input = field.children.find(n => n.tag === "input");
+        const form = field.parent;
+        const shell = all(root).find(n => n.props.class === "app-shell");
+        const classes = new Set();
+        const styles = new Map();
+        shell.style = { setProperty: styles.set.bind(styles), removeProperty: styles.delete.bind(styles) };
+        form.classList = { add: classes.add.bind(classes), remove: classes.delete.bind(classes) };
+        field.closest = selector => (selector === ".search-dock" ? form : shell);
+        let inside = false;
+        form.contains = field.contains = () => inside;
+        let focused = false;
+        input.blur = () => {
+            focused = false;
+            input.props.onBlur();
+        };
+        input.focus = () => {
+            focused = true;
+            input.props.onFocus();
+        };
+        input.focus();
+        assert.equal(classes.size, 0);
+        viewport.height = 512;
+        viewport.dispatchEvent(new Event("resize"));
+        assert.ok(classes.has("raised"));
+        assert.equal(styles.get("--keyboard-inset"), "332px");
+        viewport.offsetTop = 34;
+        viewport.dispatchEvent(new Event("scroll"));
+        assert.equal(styles.get("--keyboard-inset"), "298px");
+        inside = true;
+        document.dispatchEvent(new Event("click"));
+        assert.ok(focused);
+        input.props["onUpdate:modelValue"]("first");
+        await nextTick();
+        button("Clear search").props.onClick();
+        await nextTick();
+        assert.equal(input.value, "");
+        assert.ok(focused);
+        inside = false;
+        const tap = Object.assign(new Event("pointerup", { cancelable: true }), { pointerType: "touch" });
+        assert.equal(document.dispatchEvent(tap), true);
+        assert.equal(focused, false);
+        assert.equal(styles.size, 0);
+        assert.equal(classes.size, 0);
+        input.focus();
+        input.props["onUpdate:modelValue"]("more music");
+        pages["/api/catalog/search?q=more%20music"] = { items: [video] };
+        win.scrollY = 950;
+        await form.props.onSubmit({ preventDefault: noop });
+        await flush();
+        assert.equal(win.scrollY, 0);
+        assert.equal(focused, false);
+        input.focus();
+        document.dispatchEvent(new Event("click"));
+        button("Play Test").props.onClick();
+        assert.equal(focused, false);
+        assert.equal(calls.filter(c => c.path === "/api/playback/play").length, 1);
+        input.focus();
+        pages["/api/kodi/library/movies"] = { items: [] };
+        button("Library").props.onClick();
+        await flush();
+        viewport.dispatchEvent(new Event("resize"));
+        assert.equal(styles.size, 0);
+    }));
+
+test("pasting a timed link resolves only that video, preserves time through Play next and undoes the exact row", t =>
+    withRemote(t, async ({ root, button, calls, pages, video, win }) => {
+        const click = label => button(label).props.onClick({ stopPropagation: noop });
+        win.scrollY = 520;
+        click("Search");
+        await flush();
+        const field = all(root).find(n => n.props.class === "search-field");
+        const input = field.children.find(n => n.tag === "input");
+        input.blur = noop;
+        pages["/api/catalog/video/abcdefghijk"] = { items: [{ ...video, duration: 600 }] };
+        let prevented = false;
+        input.props.onPaste({
+            clipboardData: { getData: () => "https://youtu.be/abcdefghijk?si=ignored&t=1m12s" },
+            preventDefault() {
+                prevented = true;
+            },
+        });
+        await flush();
+        assert.ok(prevented);
+        assert.equal(calls.at(-1).path, "/api/catalog/video/abcdefghijk");
+        assert.ok(button("Play Test"));
+        assert.ok(!calls.some(c => c.path.includes("/playback/play")));
+        pages["/api/queue"] = {
+            queue: [{ ...video, queueId: "a", startSeconds: 72, duration: 600 }],
+            addedQueueId: "a",
+        };
+        click("More actions for Test");
+        await flush();
+        click("Play next");
+        await flush();
+        assert.ok(button("Test already queued").props.disabled);
+        const body = JSON.parse(calls.find(c => c.path === "/api/queue").options.body);
+        assert.equal(body.playNext, true);
+        assert.equal(body.startSeconds, 72);
+        pages["/api/queue/a"] = { queue: [] };
+        click("Undo");
+        await flush();
+        assert.equal(calls.at(-1).path, "/api/queue/a");
+        assert.equal(calls.at(-1).options.method, "DELETE");
+        assert.ok(button("Add Test to queue"));
+        click("Clear search");
+        await flush();
+        assert.equal(button("Play Test"), undefined);
+        click("Home");
+        await flush();
+        assert.equal(win.scrollY, 520);
+    }));
+
+test("search predictions are temporary, submit the selection and remember only local searches", t =>
+    withRemote(t, async ({ root, button, calls, pages, video }) => {
+        const storage = new Map();
+        localStorage.setItem = storage.set.bind(storage);
+        localStorage.getItem = storage.get.bind(storage);
+        button("Search").props.onClick();
+        await flush();
+        const field = all(root).find(n => n.props.class === "search-field");
+        const input = field.children.find(n => n.tag === "input");
+        field.closest = () => null;
+        input.blur = () => input.props.onBlur();
+        input.focus = () => input.props.onFocus();
+        input.focus();
+        pages["/api/catalog/suggestions?q=bea"] = ["beatles", "beaches"];
+        pages["/api/catalog/search?q=beatles"] = {
+            items: [video],
+            channel: { channelId: "UC123", channelName: "Beatles" },
+            nextOffset: 24,
+        };
+        input.props["onUpdate:modelValue"]("bea");
+        await new Promise(resolve => setTimeout(resolve, 300));
+        assert.equal(calls.at(-1).path, "/api/catalog/suggestions?q=bea");
+        const options = () => all(root).filter(n => n.props.role === "option");
+        assert.equal(options().length, 2);
+        options()[0].props.onClick();
+        await flush();
+        assert.equal(options().length, 0);
+        assert.ok(button("Play Test"));
+        assert.ok(all(root).some(n => n.props.class === "channel-result"));
+        pages["/api/catalog/search?q=beatles&offset=24"] = {
+            items: [video, { id: "abcdefghijkl".slice(1), title: "Another upload" }],
+        };
+        button("More results").props.onClick();
+        await flush();
+        assert.ok(button("Play Another upload"));
+        assert.equal(all(root).filter(n => n.props["aria-label"] === "Play Test").length, 1);
+        button("Clear search").props.onClick();
+        await flush();
+        assert.equal(options().length, 1);
+        assert.equal(options()[0].children.at(-1).text, "beatles");
+    }));
+
+test("resume, start over and chapter taps use the existing playback controls", t =>
+    withRemote(t, async ({ button, play, video, calls, root, pages }) => {
+        pages["/api/catalog/watch/" + video.id] = {
+            comments: [
+                {
+                    id: "one",
+                    author: "Author",
+                    text: "Try 1:15, not 11:30",
+                    replies: [{ id: "two", author: "Another", text: "0:25" }],
+                },
+            ],
+        };
+        button("Play Test").props.onClick();
+        play.resolve(
+            Response.json({
+                nowPlaying: {
+                    ...video,
+                    startedFrom: 70,
+                    startToken: 17,
+                    chapters: [
+                        { title: "Intro", start: 0 },
+                        { title: "Live", start: 60 },
+                    ],
+                },
+                playback: { duration: 600, currentTime: 70, buffering: false, paused: false },
+            }),
+        );
+        await flush();
+        assert.ok(button("Chapters: Live"));
+        button("Start over").props.onClick();
+        await flush();
+        const lastControl = () => JSON.parse(calls.filter(c => c.path === "/api/playback/control").at(-1).options.body);
+        assert.deepEqual(lastControl(), { action: "seek", seconds: 0, startToken: 17 });
+        await button("Chapters: Live").props.onClick();
+        await flush();
+        all(root)
+            .find(n => n.props.role === "option")
+            .props.onClick();
+        await flush();
+        assert.deepEqual(lastControl(), { action: "seek", seconds: 0 });
+        button("Jump to 1:15").props.onClick();
+        await flush();
+        assert.equal(lastControl().seconds, 75);
+        assert.equal(button("Jump to 11:30"), undefined);
+        button("1 reply").props.onClick();
+        await flush();
+        button("Jump to 0:25").props.onClick();
+        await flush();
+        assert.equal(lastControl().seconds, 25);
+    }));
+
+test("shared progress draws on cards and queue totals honor link offsets before resume points", t =>
+    withRemote(t, async ({ button, play, video, root }) => {
+        button("Play Test").props.onClick();
+        const another = { id: "another1234", title: "Another", duration: 600, queueId: "a" };
+        const timed = { id: "12345678901", title: "Timed", duration: 600, startSeconds: 60, queueId: "b" };
+        play.resolve(
+            Response.json({
+                nowPlaying: video,
+                youtubeProgress: { [another.id]: [300, 600], [timed.id]: [240, 600] },
+                queue: [another, timed],
+            }),
+        );
+        await flush();
+        assert.ok(all(root).some(n => n.text === "2 · 14m"));
+        button("Home").props.onClick();
+        await flush();
+        const card = button("Play Another");
+        assert.ok(card.children.some(n => n.props.class === "mini-progress" && n.props.style.width === "50%"));
+        assert.ok(button("Another already queued").props.disabled);
+    }));

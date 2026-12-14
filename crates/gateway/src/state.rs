@@ -216,6 +216,7 @@ impl AppState {
             "queue": self.queue,
             "nowPlaying": self.now_playing,
             "sponsorSegments": self.sponsor_segments,
+            "youtubeProgress": self.extra.get("youtubeProgress").and_then(Value::as_object),
             "playback": self.playback,
         })
     }
