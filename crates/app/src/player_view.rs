@@ -121,6 +121,9 @@ pub struct PlayerView {
     bar_visible: bool,
     /// Where the left button went down on the picture; moving from there drags the window.
     drag_from: Option<Point<Pixels>>,
+    /// When the mouse last moved. Someone at the computer gets the desktop
+    /// controls, a way out of TV mode, while a remote keeps the screen minimal.
+    pointer_at: Option<Instant>,
     /// The state at the last draw and when it was taken, to spot changes made from the remote.
     seen: Option<(PlayerState, Instant)>,
     /// A short message over the picture: the new volume, or a command that failed.
@@ -283,6 +286,7 @@ impl PlayerView {
             projector_cursor: ProjectorCursor::default(),
             bar_visible: true,
             drag_from: None,
+            pointer_at: None,
             seen: None,
             notice: None,
             focus,
@@ -316,6 +320,7 @@ impl PlayerView {
         // The same position can arrive again after a redraw; only real movement counts.
         self.projector_cursor.outside = false;
         if self.pointer.replace(event.position) != Some(event.position) && !self.desktop_visible() {
+            self.pointer_at = Some(Instant::now());
             self.wake(cx);
         }
         // The move starts on the first movement rather than on the press, so a double
@@ -935,7 +940,12 @@ impl Render for PlayerView {
             .children(target)
             .children(notice)
             .children(self.bar_visible.then_some(bar))
-            .children((self.desktop_mode && self.bar_visible).then(|| self.desktop_controls(&state, window, cx)))
+            .children(
+                (self.desktop.is_some()
+                    && self.bar_visible
+                    && (self.desktop_mode || self.pointer_at.is_some_and(|at| at.elapsed() < BAR_LINGER)))
+                .then(|| self.desktop_controls(&state, window, cx)),
+            )
             .children(((state.active || sharing) && display.invite).then(|| {
                 div()
                     .absolute()
