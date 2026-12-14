@@ -178,6 +178,9 @@ pub struct Desktop {
     attempted: HashSet<String>,
     art_job: Option<AbortHandle>,
     http: Option<reqwest::Client>,
+    /// Media libraries found on this computer. Null until searched.
+    found: Value,
+    looking: bool,
 }
 
 impl Desktop {
@@ -226,7 +229,31 @@ impl Desktop {
                 .timeout(Duration::from_secs(7))
                 .build()
                 .ok(),
+            found: Value::Null,
+            looking: false,
         }
+    }
+
+    // Search once per visit to Settings, and again after the folders change.
+    fn discover(&mut self, cx: &mut Context<Self>) {
+        if self.looking || !self.found.is_null() {
+            return;
+        }
+        self.looking = true;
+        let api = self.services.api.clone();
+        let task = self.services.runtime.spawn(async move { api.discover_folders().await });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |v, cx| {
+                v.looking = false;
+                v.found = match result {
+                    Ok(Ok(found)) => found,
+                    _ => json!({"items":[]}),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // A phone can change the badges while we browse. Read only the local
@@ -326,6 +353,9 @@ impl Desktop {
         if !quiet {
             self.message.clear();
         }
+        if matches!(self.location.page, Page::Main(Section::Settings)) {
+            self.discover(cx);
+        }
         let loc = &self.location;
         let (page, query, next) = (loc.page.clone(), loc.query.clone(), loc.continuation.clone());
         let api = self.services.api.clone();
@@ -367,6 +397,9 @@ impl Desktop {
         self.draft = to.query.clone();
         self.location = to;
         self.data = Value::Null;
+        if !matches!(self.location.page, Page::Main(Section::Settings)) {
+            self.found = Value::Null;
+        }
         self.refresh(cx);
     }
     pub fn playback_changed(&mut self, playing: bool, cx: &mut Context<Self>) {
@@ -602,7 +635,10 @@ impl Desktop {
                     let _ = view.update(cx, |v, cx| {
                         v.busy = false;
                         match result {
-                            Ok(Ok(())) => v.refresh(cx),
+                            Ok(Ok(())) => {
+                                v.found = Value::Null;
+                                v.refresh(cx)
+                            }
                             Ok(Err(e)) => v.message = e.to_string(),
                             Err(e) => v.message = e.to_string(),
                         }
