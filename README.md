@@ -147,7 +147,7 @@ As you scroll through Library, Requests or YouTube, the big screen shows the foc
 
 ### Assistants (MCP)
 
-Lichtsaal speaks the [Model Context Protocol](https://modelcontextprotocol.io), so a voice or chat assistant can run it end to end: find something in the library, play, pause and seek, queue YouTube, look up films that are not on disk, request them and choose the release itself, and follow the download. On the Mac, Windows and Linux apps it can also put a view on the TV, for example the films it suggests while you talk. An assistant's view needs no paired phone. It leaves after ten minutes, when the assistant clears it, when a phone takes over the TV, or when you press Escape. Video takes priority.
+Lichtsaal speaks the [Model Context Protocol](https://modelcontextprotocol.io), so a voice or chat assistant can run it end to end: find something in the library, play, pause and seek, search and browse YouTube (Home feed, channels, related videos and comments) and queue videos, look up films that are not on disk, request them and choose the release itself, and follow the download. On the Mac, Windows and Linux apps it can also put a view on the TV, for example the films it suggests while you talk. An assistant's view needs no paired phone. It leaves after ten minutes, when the assistant clears it, when a phone takes over the TV, or when you press Escape. Video takes priority.
 
 An assistant on the same computer needs no setup. Point it at the app with the argument `mcp`, while Lichtsaal is open:
 
