@@ -159,3 +159,81 @@ async fn rejects_corrupt_data_from_peers() {
     assert_eq!(download.files()[0].bytes_completed, good_bytes, "the corrupt piece must never be accepted");
     assert!(download.left() > 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_a_file_in_playing_order_while_it_downloads() {
+    let data = content(5, 6_000_000);
+    let bytes = metainfo::tests::build("film.mkv", 16 * 1024, &[("", &data)], None);
+    let meta = metainfo::parse_torrent(&bytes).unwrap();
+    let options = Options { enable_dht: false, ..Options::default() };
+
+    let seed_root = tempfile::tempdir().unwrap();
+    let seed_dir = seed_root.path().join(metainfo::hex(&meta.info_hash));
+    std::fs::create_dir_all(&seed_dir).unwrap();
+    std::fs::write(seed_dir.join("film.mkv"), &data).unwrap();
+    let seeder = Session::new(Arc::new(LoopbackNet::new()), seed_root.path().to_path_buf(), options.clone());
+    let seeding = seeder.add_metainfo(&bytes).unwrap();
+    seeding.download_file(0);
+    wait_until("seeder verify", || seeding.files()[0].bytes_completed == data.len() as u64).await;
+
+    // The seeder is reached through a slow link, so the order of pieces is observable.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let incoming = seeding.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (near, far) = tokio::io::duplex(64 * 1024);
+            incoming.accept_incoming(Box::new(far));
+            tokio::spawn(async move {
+                let (mut from_peer, mut to_peer) = stream.into_split();
+                let (mut from_seed, mut to_seed) = tokio::io::split(near);
+                tokio::spawn(async move { tokio::io::copy(&mut from_peer, &mut to_seed).await });
+                let mut chunk = vec![0u8; 32 * 1024];
+                while let Ok(n) = from_seed.read(&mut chunk).await {
+                    if n == 0 || to_peer.write_all(&chunk[..n]).await.is_err() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(12)).await;
+                }
+            });
+        }
+    });
+
+    let leech_root = tempfile::tempdir().unwrap();
+    let leecher = Session::new(Arc::new(LoopbackNet::new()), leech_root.path().to_path_buf(), options);
+    let download = leecher.add_metainfo(&bytes).unwrap();
+    assert_eq!(download.available_from(0, 0), 0);
+    // Asking to stream is enough to start the file; nothing else marked it as wanted.
+    download.stream_from(0, 0);
+    download.add_peers(vec![addr]);
+
+    let start = tokio::time::timeout(Duration::from_secs(20), download.read_file(0, 0, 100_000)).await.unwrap().unwrap();
+    assert!(!start.is_empty() && start[..] == data[..start.len()]);
+    // The beginning and the end of the file arrive long before the middle.
+    // A read returns what is verified so far, so the last bytes may take more than one.
+    let mut tail = Vec::new();
+    while tail.len() < 10_000 {
+        let part = tokio::time::timeout(Duration::from_secs(20), download.read_file(0, 5_990_000 + tail.len() as u64, 100_000)).await.unwrap().unwrap();
+        assert!(!part.is_empty());
+        tail.extend(part);
+    }
+    assert!(tail[..] == data[5_990_000..]);
+    let done = download.files()[0].bytes_completed;
+    assert!(done < 3_000_000, "start and end were readable only after {done} bytes");
+    assert!(download.available_from(0, 0) >= start.len() as u64);
+
+    // A seek moves the download: the new position is served while the gap before it is still missing.
+    let seek = 3_000_000;
+    let middle = tokio::time::timeout(Duration::from_secs(20), download.read_file(0, seek, 50_000)).await.unwrap().unwrap();
+    assert!(middle[..] == data[seek as usize..seek as usize + middle.len()]);
+    assert!(download.available_from(0, 0) < seek, "the file was not fetched around the new position");
+    assert!(download.read_file(0, data.len() as u64, 10).await.unwrap().is_empty());
+    assert!(download.read_file(7, 0, 10).await.is_err());
+
+    // Everything still arrives, and it is what the seeder has.
+    download.stop_streaming();
+    wait_until("the whole film", || download.left() == 0 && download.files()[0].bytes_completed == data.len() as u64).await;
+    assert!(std::fs::read(download.storage_dir().join("film.mkv")).unwrap() == data);
+    download.stop();
+    assert!(download.read_file(0, 0, 10).await.is_ok(), "verified data stays readable");
+}

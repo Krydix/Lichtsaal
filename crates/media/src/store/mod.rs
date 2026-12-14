@@ -142,6 +142,7 @@ store_methods! {
     fn get_release_candidate(id: String) -> ReleaseCandidate;
 
     fn select_release_and_enqueue(request: MediaRequest, job: Job, event: Event) -> (Job, Option<Event>);
+    fn enqueue_job(job: Job) -> Job;
     fn get_job(id: String) -> Job;
     fn list_jobs(aggregate_id: String, limit: i64) -> Vec<Job>;
     /// Leases the next runnable job, first recovering expired leases.

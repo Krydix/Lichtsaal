@@ -94,6 +94,33 @@ impl Db {
         Ok((job, Some(event)))
     }
 
+    /// Adds a job unless one with its dedup key exists; returns the stored one.
+    pub(super) fn enqueue_job(&mut self, job: Job) -> AppResult<Job> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO jobs(id, type, aggregate_id, dedup_key, payload, status, priority, attempts, max_attempts,
+                    available_at, last_error, created_at, updated_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    job.id,
+                    job.job_type,
+                    job.aggregate_id,
+                    job.dedup_key,
+                    job.payload.as_ref().map(|payload| payload.get()).unwrap_or(""),
+                    job.status.as_str(),
+                    job.priority,
+                    job.attempts,
+                    job.max_attempts,
+                    fmt_time(job.available_at),
+                    job.last_error,
+                    fmt_time(job.created_at),
+                    fmt_time(job.updated_at),
+                ],
+            )
+            .map_err(|error| AppError::Invalid(format!("enqueue job: {error}")))?;
+        query_one(&self.conn, &format!("{JOB_SELECT} WHERE dedup_key = ?1"), [&job.dedup_key], job_from_row)
+    }
+
     pub(super) fn get_job(&mut self, id: String) -> AppResult<Job> {
         query_one(&self.conn, &format!("{JOB_SELECT} WHERE id = ?1"), [id], job_from_row)
     }

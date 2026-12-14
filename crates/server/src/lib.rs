@@ -255,6 +255,24 @@ impl MetadataSource for CatalogMetadata {
     }
 }
 
+/// Plays films that are still downloading on whichever player is active.
+struct Screen {
+    gateway: Gateway,
+    /// How the player on this machine reaches this server.
+    base_url: String,
+}
+
+#[async_trait]
+impl media::ScreenPlayer for Screen {
+    fn stream_url(&self, token: &str) -> String {
+        format!("{}{}/{token}", self.base_url, media::http::STREAM_PREFIX)
+    }
+
+    async fn play(&self, source: &str, title: &str) -> Result<()> {
+        self.gateway.play_source(source, title).await
+    }
+}
+
 struct CatalogLibrary(Gateway);
 
 #[async_trait]
@@ -397,6 +415,7 @@ impl Server {
             Arc::new(Library(gateway.player())),
         )
         .await?;
+        media.watcher().set_screen(Arc::new(Screen { gateway: gateway.clone(), base_url: format!("http://{}", SocketAddr::new(internal, addr.port())) }));
         gateway.set_metadata_source(Arc::new(CatalogMetadata(media.service().clone())));
 
         let media_routes = media.router_with_library(Some(Arc::new(CatalogLibrary(gateway.clone()))));

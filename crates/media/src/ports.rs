@@ -66,3 +66,13 @@ pub trait LibraryPlayer: Send + Sync {
     /// The result must have exactly one entry per query, in the same order.
     async fn availability(&self, items: &[AvailabilityQuery]) -> anyhow::Result<Vec<bool>>;
 }
+
+/// The screen that plays a film which is still downloading.
+#[async_trait]
+pub trait ScreenPlayer: Send + Sync {
+    /// The address at which the player on this machine reaches the stream
+    /// route [`crate::http::STREAM_PREFIX`]`/{token}` of the media router.
+    fn stream_url(&self, token: &str) -> String;
+    /// Starts playing `source`, an absolute file path or an http URL.
+    async fn play(&self, source: &str, title: &str) -> anyhow::Result<()>;
+}

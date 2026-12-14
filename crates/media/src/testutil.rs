@@ -82,6 +82,7 @@ pub(crate) fn request_command(media_type: MediaType, id: &str, title: &str, scop
         quality_profile: "1080p".to_string(),
         requested_by: "user:test".to_string(),
         external_ids: ExternalIds::new(),
+        auto_download: false,
         idempotency_key: String::new(),
         correlation_id: String::new(),
     }
@@ -243,7 +244,24 @@ pub(crate) mod fake_runtime {
         }
     }
 
+    /// What the fake engine has of its first file, for streaming.
+    #[derive(Default)]
+    pub struct FakeStream {
+        /// Bytes readable from the start.
+        pub buffered: u64,
+        /// Everything after the start is readable too.
+        pub tail_ready: bool,
+        pub focus: Vec<(usize, u64)>,
+        pub stopped: bool,
+    }
+
+    /// The byte a fake file holds at `position`.
+    pub fn fake_byte(position: u64) -> u8 {
+        (position % 251) as u8
+    }
+
     pub struct FakeTorrent {
+        pub stream: Mutex<FakeStream>,
         pub state: Mutex<TorrentState>,
         pub started: Mutex<Vec<Vec<usize>>>,
         pub dropped: AtomicBool,
@@ -284,6 +302,22 @@ pub(crate) mod fake_runtime {
             self.started.lock().unwrap().push(file_indices.to_vec());
             Ok(())
         }
+        fn stream_from(&self, file_index: usize, offset: u64) {
+            self.stream.lock().unwrap().focus.push((file_index, offset));
+        }
+        fn stop_streaming(&self) {
+            self.stream.lock().unwrap().stopped = true;
+        }
+        fn available_from(&self, file_index: usize, offset: u64) -> u64 {
+            let length = self.state.lock().unwrap().files.get(file_index).map_or(0, |file| file.length.max(0) as u64);
+            let stream = self.stream.lock().unwrap();
+            if stream.tail_ready && offset >= stream.buffered { length.saturating_sub(offset) } else { stream.buffered.min(length).saturating_sub(offset) }
+        }
+        async fn read_file(&self, file_index: usize, offset: u64, max_len: usize) -> anyhow::Result<Vec<u8>> {
+            let available = self.available_from(file_index, offset).min(max_len as u64);
+            anyhow::ensure!(available > 0, "nothing downloaded at this position");
+            Ok((offset..offset + available).map(fake_byte).collect())
+        }
         async fn drop_torrent(&self) {
             self.dropped.store(true, Ordering::SeqCst);
         }
@@ -308,7 +342,7 @@ pub(crate) mod fake_runtime {
         }
         fn add(&self) -> anyhow::Result<Arc<dyn RuntimeTorrent>> {
             anyhow::ensure!(!self.is_closed(), "runtime is closed");
-            let torrent = Arc::new(FakeTorrent { state: Mutex::new(self.template.clone()), started: Mutex::default(), dropped: AtomicBool::new(false) });
+            let torrent = Arc::new(FakeTorrent { stream: Mutex::default(), state: Mutex::new(self.template.clone()), started: Mutex::default(), dropped: AtomicBool::new(false) });
             self.torrents.lock().unwrap().push(torrent.clone());
             Ok(torrent)
         }

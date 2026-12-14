@@ -2209,6 +2209,15 @@ body.request-dialog-open {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+.request-watch-panel .request-activity-problem {
+    margin: 0.6rem 0 0;
+}
+.request-watch-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.7rem;
+}
 .request-download-progress {
     height: 8px;
     overflow: hidden;

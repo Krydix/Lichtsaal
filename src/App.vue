@@ -147,7 +147,7 @@
                     @download="downloadVideo"
                     @channel="openChannel"
                 />
-                <div v-if="searchOffset" class="feed-sentinel">
+                <div v-if="searchOffset" ref="pageSentinel" class="feed-sentinel">
                     <button class="button secondary" :disabled="paging" @click="moreVideos">
                         {{ paging ? "Loading…" : "More results" }}
                     </button>
@@ -183,7 +183,7 @@
                     @download="downloadVideo"
                     @channel="openChannel"
                 />
-                <div v-if="channel.nextOffset" class="feed-sentinel">
+                <div v-if="channel.nextOffset" ref="pageSentinel" class="feed-sentinel">
                     <button class="button secondary" :disabled="paging" @click="moreVideos">
                         {{ paging ? "Loading…" : "More videos" }}
                     </button>
@@ -1037,6 +1037,7 @@ const loadingMore = ref(false);
 const searching = ref(false);
 const home = ref({ personalized: false, items: [], nextPageToken: null });
 const homeSentinel = ref(null);
+const pageSentinel = ref(null);
 const searchResults = ref([]);
 const searchedQuery = ref("");
 const homeError = ref("");
@@ -1111,6 +1112,7 @@ let homeGeneration = 0,
     liveRevision = 0;
 let nowPlayingSession;
 let homeObserver;
+let pageObserver;
 let pendingVolume = null;
 let volumeRequest = null;
 let volumeInteraction = 0;
@@ -1499,6 +1501,7 @@ async function moreVideos() {
     const offset = isSearch ? searchOffset.value : channel.value.nextOffset;
     if (!offset || paging.value) return;
     paging.value = true;
+    let pageLoaded = false;
     try {
         const page = isSearch
             ? await api.search(searchedQuery.value, offset)
@@ -1511,10 +1514,16 @@ async function moreVideos() {
         }
         if (isSearch) searchOffset.value = page.nextOffset;
         else channel.value.nextOffset = page.nextOffset;
+        pageLoaded = true;
     } catch (error) {
         showToast(error.message, true);
     } finally {
         paging.value = false;
+        // Observe again so a sentinel that is still on screen asks for the next page.
+        if (pageLoaded) {
+            await nextTick();
+            observePageSentinel(pageSentinel.value);
+        }
     }
 }
 async function play(item) {
@@ -1928,6 +1937,21 @@ function observeHomeSentinel(element) {
     homeObserver.observe(element);
 }
 watch(homeSentinel, observeHomeSentinel);
+// Search results and channels keep loading as the end comes near, like the home feed.
+function observePageSentinel(element) {
+    pageObserver?.disconnect();
+    pageObserver = null;
+    // The buttons stay as a fallback where the browser has no IntersectionObserver.
+    if (!element || typeof IntersectionObserver === "undefined") return;
+    pageObserver = new IntersectionObserver(
+        entries => {
+            if (entries.some(entry => entry.isIntersecting)) void moreVideos();
+        },
+        { rootMargin: "600px 0px" },
+    );
+    pageObserver.observe(element);
+}
+watch(pageSentinel, observePageSentinel);
 watch(
     () => [activeSource.value, state.value.nowPlaying?.id],
     () => void loadWatchContext(),
@@ -1958,6 +1982,7 @@ onUnmounted(() => {
     window.removeEventListener("keydown", onRemoteKey);
     stopRepeat();
     homeObserver?.disconnect();
+    pageObserver?.disconnect();
     nowPlayingSession?.destroy();
     clearTimeout(toastTimer);
 });

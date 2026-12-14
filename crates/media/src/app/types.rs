@@ -313,6 +313,9 @@ pub struct CreateRequestCommand {
     /// of an IMDb-sourced catalog item).
     #[serde(default, deserialize_with = "null_as_default")]
     pub external_ids: ExternalIds,
+    /// Find and download the best release without anyone choosing one.
+    #[serde(default)]
+    pub auto_download: bool,
     #[serde(skip)]
     pub idempotency_key: String,
     #[serde(skip)]
@@ -648,6 +651,8 @@ string_enum!(JobStatus {
 });
 
 pub const JOB_TYPE_ACQUIRE_RELEASE: &str = "acquire_release";
+/// Searches for releases of a request and starts the best one by itself.
+pub const JOB_TYPE_AUTO_SELECT: &str = "auto_select_release";
 
 /// A durable unit of background work. Payloads contain identifiers only;
 /// provider download URLs remain encrypted in the release candidate store.
