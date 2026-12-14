@@ -24,7 +24,8 @@ def test_package(package, work):
         executable = app / "Lichtsaal.exe"
         ffmpeg = app / "helpers/ffmpeg.exe"
         # Catch accidentally picking up libraries or tools from the build environment.
-        system = Path(env["SystemRoot"])
+        # Windows variable lookup is case-insensitive only on os.environ.
+        system = Path(os.environ["SystemRoot"])
         env["PATH"] = os.pathsep.join(map(str, (system / "System32", system)))
         for helper in ("yt-dlp.exe", "deno.exe"):
             run(app / "helpers" / helper, "--version", cwd=work, env=env)
