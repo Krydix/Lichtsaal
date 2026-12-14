@@ -14,7 +14,8 @@ export function formatRuntime(seconds) {
 const compactViews = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 export function formatVideoMeta(item) {
     const parts = [];
-    if (item.viewCount) parts.push(`${compactViews.format(item.viewCount)} views`);
+    const views = item.viewCount;
+    if (Number.isFinite(views) && views > 0) parts.push(views === 1 ? "1 view" : `${compactViews.format(views)} views`);
     if (item.publishedText) parts.push(formatPublished(item.publishedText));
     return parts.join(" · ");
 }

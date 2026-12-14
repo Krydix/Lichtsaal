@@ -285,6 +285,9 @@ button {
     color: #737d88;
     font-size: 12px;
 }
+.video-meta:empty {
+    display: none;
+}
 .card-menu {
     position: relative;
 }

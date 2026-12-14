@@ -1,6 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { youtubeLink } from "../src/youtube.js";
+import { formatVideoMeta } from "../src/format.js";
+
+test("YouTube cards keep the date when views are unavailable", () => {
+    for (const viewCount of [-1, 0, null, undefined, NaN, Infinity, "-1"]) {
+        assert.equal(formatVideoMeta({ viewCount }), "");
+        assert.equal(formatVideoMeta({ viewCount, publishedText: "2 days ago" }), "2 days ago");
+    }
+    assert.equal(formatVideoMeta({ viewCount: 1 }), "1 view");
+    assert.equal(formatVideoMeta({ viewCount: 42, publishedText: "yesterday" }), "42 views · yesterday");
+});
+
 test("YouTube link formats preserve timestamps, drop tracking and reject lookalike domains", () => {
     const id = "aBCdef12_-3";
     for (const [link, start] of [

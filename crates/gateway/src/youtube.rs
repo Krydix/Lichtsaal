@@ -61,7 +61,7 @@ pub fn normalize_video(item: &Value) -> Option<Value> {
         "channelId": first_present(item, &["channel_id", "uploader_id", "channelId"]).cloned().unwrap_or(Value::Null),
         "thumbnail": normalize_thumbnail(first_present(item, &["thumbnail", "thumbnails"]), &id),
         "duration": num(js_number_or_zero(first_present(item, &["duration"]))),
-        "viewCount": num(js_number_or_zero(first_present(item, &["view_count", "views", "viewCount"]))),
+        "viewCount": num(js_number_or_zero(first_present(item, &["view_count", "views", "viewCount"])).max(0.0)),
         "publishedText": text(&["upload_date", "publishedText"], ""),
     });
     let duration = video["duration"].as_f64().unwrap_or_default();
@@ -694,6 +694,15 @@ mod tests {
         assert!(normalize_video(&json!({ "id": "../../../etc" })).is_none());
         assert!(normalize_video(&json!(null)).is_none());
         assert!(normalize_video(&json!({ "id": null, "videoId": "abcdefghijk" })).is_some());
+    }
+
+    #[test]
+    fn unavailable_views_use_the_same_default_as_missing_views() {
+        let item = json!({ "url": "/watch?v=dQw4w9WgXcQ", "views": -1, "uploadedDate": "2 days ago" });
+        let video = normalize_connector_video(&item).unwrap();
+        assert_eq!(video["viewCount"], 0);
+        assert_eq!(video["publishedText"], "2 days ago");
+        assert_eq!(normalize_video(&json!({ "id": "dQw4w9WgXcQ", "view_count": -1 })).unwrap()["viewCount"], 0);
     }
 
     #[test]

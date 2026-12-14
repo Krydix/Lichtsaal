@@ -369,42 +369,53 @@ fn extract_reply_continuations(payload: &Value) -> Vec<(&Value, &Value)> {
     result
 }
 
-pub fn parse_view_count(raw: &str) -> Value {
-    if let Some(short) = parse_short_count(raw) {
-        return number_to_json(short);
-    }
-    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
-    if digits.is_empty() {
-        return json!(-1);
-    }
-    let number = string_to_number(&digits);
-    if number.is_finite() {
-        number_to_json(number)
-    } else {
-        json!(-1)
-    }
+// In mixed metadata, match the number next to the view label only. Other
+// numbers in the same string can be a duration, upload age or channel name.
+const VIEW_NUMBER: &str = r"([0-9]+(?:[.,\x{a0}\x{202f}][0-9]+)*)\s*(tsd|mio|mrd|[kmb])?\.?";
+static LABELED_VIEWS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)(?:^|[\s•·(]){VIEW_NUMBER}\s*(?:views?|aufrufe?)\b"
+    ))
+    .expect("valid regex")
+});
+static BARE_VIEWS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"(?i)^{VIEW_NUMBER}$")).expect("valid regex"));
+
+fn labeled_views(text: &str) -> Option<Value> {
+    view_number(LABELED_VIEWS.captures(text)?)
 }
 
-/// `"5.6K views"`, `"1,2 M"`, `"3B"` -> the rounded count they stand for.
-fn parse_short_count(raw: &str) -> Option<f64> {
-    let start = raw.find(|c: char| c.is_ascii_digit())?;
-    let rest = &raw[start..];
-    let end = rest
-        .find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
-        .unwrap_or(rest.len());
-    let mut unit = rest[end..].trim_start().chars();
-    let scale = match unit.next()? {
-        'K' | 'k' => 1e3,
-        'M' => 1e6,
-        'B' => 1e9,
-        _ => return None,
+fn view_number(count: regex::Captures<'_>) -> Option<Value> {
+    let unit = count.get(2).map_or("", |m| m.as_str());
+    let scale = match unit.to_ascii_lowercase().as_str() {
+        "k" | "tsd" => 1e3,
+        "m" | "mio" => 1e6,
+        "b" | "mrd" => 1e9,
+        _ => {
+            return count[1]
+                .replace([',', '.', '\u{a0}', '\u{202f}'], "")
+                .parse::<u64>()
+                .ok()
+                .map(Value::from);
+        }
     };
-    // "3 Minutes ago" is not three million.
-    if unit.next().is_some_and(char::is_alphabetic) {
-        return None;
-    }
-    let number: f64 = rest[..end].replace(',', ".").parse().ok()?;
-    Some((number * scale).round())
+    let n = count[1].replace(',', ".").parse::<f64>().ok()? * scale;
+    n.is_finite().then(|| number_to_json(n.round()))
+}
+
+// Dedicated count fields may omit the label entirely.
+fn parse_view_count(raw: &str) -> Value {
+    labeled_views(raw)
+        .or_else(|| BARE_VIEWS.captures(raw.trim()).and_then(view_number))
+        .unwrap_or_else(|| json!(-1))
+}
+
+fn renderer_views(renderer: &Value) -> Value {
+    ["viewCountText", "shortViewCountText"]
+        .iter()
+        .map(|key| parse_view_count(&extract_renderer_runs_text(renderer.get(*key))))
+        .find(|views| *views != -1)
+        .unwrap_or_else(|| json!(-1))
 }
 
 /// `"1:02:03"` / `"4:05"` -> seconds; anything else -> 0.
@@ -455,26 +466,55 @@ fn normalize_watch_recommendation(renderer: &Value) -> Option<Value> {
         "uploaderUrl": uploader_url,
         "uploadedDate": extract_renderer_runs_text(renderer.get("publishedTimeText")),
         "duration": number_to_json(parse_duration_seconds(&extract_renderer_runs_text(renderer.get("lengthText")))),
-        "views": parse_view_count(&extract_renderer_runs_text(renderer.get("viewCountText"))),
+        "views": renderer_views(renderer),
         "source": "youtube",
     }))
 }
 
-fn extract_metadata_row_parts(metadata_rows: Option<&Value>, row_index: usize) -> Vec<Value> {
-    let row =
-        at_opt(metadata_rows, &[&row_index.to_string(), "metadataParts"]).and_then(Value::as_array);
-    row.map(|parts| {
-        parts
-            .iter()
-            .map(|part| {
-                at(part, &["text", "content"])
-                    .cloned()
-                    .unwrap_or_else(|| json!(""))
-            })
-            .filter(truthy)
-            .collect()
-    })
-    .unwrap_or_default()
+fn lockup_stats(rows: Option<&Value>) -> (Value, &str) {
+    let mut views = None;
+    let mut date = "";
+    for row in array_items(rows) {
+        for part in array_items(row.get("metadataParts")) {
+            let text = at(part, &["text", "content"])
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            // The accessibility label can give an exact count for a rounded display value.
+            if let Some(exact) = part
+                .get("accessibilityLabel")
+                .and_then(Value::as_str)
+                .and_then(labeled_views)
+            {
+                views = Some(exact);
+            }
+            views = views.or_else(|| labeled_views(text));
+            for field in text.split(['•', '·']).map(str::trim) {
+                if field.ends_with(" ago") || field.starts_with("vor ") {
+                    date = field;
+                }
+            }
+        }
+    }
+    // The traditional two-part stats row can also carry a bare count.
+    if let Some([first, second]) = array_items(rows)
+        .get(1)
+        .map(|row| array_items(row.get("metadataParts")))
+    {
+        let content = |part| at(part, &["text", "content"]).and_then(Value::as_str);
+        if views.is_none()
+            && let Some(count) = content(first)
+        {
+            views = BARE_VIEWS.captures(count.trim()).and_then(view_number);
+        }
+        if date.is_empty()
+            && let Some(value) = content(second)
+            && !LABELED_VIEWS.is_match(value)
+            && !BARE_VIEWS.is_match(value)
+        {
+            date = value;
+        }
+    }
+    (views.unwrap_or_else(|| json!(-1)), date)
 }
 
 fn extract_lockup_duration(lockup: &Value) -> f64 {
@@ -528,24 +568,32 @@ pub fn normalize_lockup_home_item(lockup: Option<&Value>) -> Option<Value> {
         metadata,
         &["metadata", "contentMetadataViewModel", "metadataRows"],
     );
-    let channel_row = extract_metadata_row_parts(metadata_rows, 0);
-    let stats_row = extract_metadata_row_parts(metadata_rows, 1);
-    let views_text = stats_row.first().map(to_js_string).unwrap_or_default();
+    let channel = at_opt(
+        metadata_rows,
+        &["0", "metadataParts", "0", "text", "content"],
+    );
+    let (mut views, date) = lockup_stats(metadata_rows);
+    if views == -1 {
+        views = at_opt(metadata, &["accessibilityText"])
+            .and_then(Value::as_str)
+            .and_then(labeled_views)
+            .unwrap_or_else(|| json!(-1));
+    }
 
     Some(json!({
         "type": "stream",
         "url": watch_url(video_id),
         "title": at_opt(metadata, &["title", "content"]).cloned().unwrap_or_else(|| json!("")),
         "thumbnail": pick_thumbnail(at(lockup, &["contentImage", "thumbnailViewModel", "image", "sources"])),
-        "uploaderName": channel_row.first().cloned().unwrap_or_else(|| json!("")),
+        "uploaderName": channel.cloned().unwrap_or_else(|| json!("")),
         "uploaderUrl": "",
         "uploaderAvatar": pick_thumbnail(at_opt(
             metadata,
             &["image", "decoratedAvatarViewModel", "avatar", "avatarViewModel", "image", "sources"],
         )),
-        "uploadedDate": stats_row.get(1).cloned().unwrap_or_else(|| json!("")),
+        "uploadedDate": date,
         "duration": number_to_json(extract_lockup_duration(lockup)),
-        "views": parse_view_count(&views_text),
+        "views": views,
         "watched": false,
         "isShort": false,
         "source": "youtube-sync",
@@ -600,7 +648,7 @@ pub fn normalize_home_item(content: &Value) -> Option<Value> {
         "uploadedDate": extract_renderer_runs_text(video.get("publishedTimeText")),
         // The Node connector returned the raw duration text here (e.g. "12:34"), not seconds.
         "duration": extract_renderer_runs_text(duration_text),
-        "views": parse_view_count(&extract_renderer_runs_text(video.get("viewCountText"))),
+        "views": renderer_views(video),
         "watched": false,
         "isShort": false,
         "source": "youtube-sync",
@@ -860,7 +908,7 @@ mod tests {
     }
 
     #[test]
-    fn durations_and_view_counts_parse_like_node() {
+    fn durations_and_view_counts_parse_independently() {
         assert_eq!(parse_duration_seconds("4:05"), 245.0);
         assert_eq!(parse_duration_seconds(" 1:02:03 "), 3723.0);
         assert_eq!(parse_duration_seconds("LIVE"), 0.0);
@@ -871,8 +919,43 @@ mod tests {
         assert_eq!(parse_view_count("5.6K views"), json!(5600));
         assert_eq!(parse_view_count("1,2 M views"), json!(1200000));
         assert_eq!(parse_view_count("12 views"), json!(12));
-        assert_eq!(parse_view_count("3 Minutes ago"), json!(3));
+        assert_eq!(parse_view_count("3 Minutes ago"), json!(-1));
+        assert_eq!(parse_view_count("1,2 Mio. Aufrufe"), json!(1200000));
+        assert_eq!(parse_view_count("123.456 Aufrufe"), json!(123456));
+        assert_eq!(parse_view_count("1,234 views • 5 days ago"), json!(1234));
         assert_eq!(parse_view_count(""), json!(-1));
+        assert_eq!(parse_view_count("-1"), json!(-1));
+        assert_eq!(parse_view_count("3B"), json!(3000000000u64));
+    }
+
+    #[test]
+    fn cards_handle_reordered_stats_missing_views_and_short_counts() {
+        let rows = json!([
+            {"metadataParts": [{"text":{"content":"Channel 42"}}]},
+            {"badges": []},
+            {"metadataParts": [
+                {"text":{"content":"3 days ago"}},
+                {"text":{"content":"1.2K views"}, "accessibilityLabel":"1,234 views"}
+            ]}
+        ]);
+        assert_eq!(lockup_stats(Some(&rows)), (json!(1234), "3 days ago"));
+        let rows = json!([{"metadataParts": [{"text":{"content":"3 days ago"}}]}]);
+        assert_eq!(lockup_stats(Some(&rows)), (json!(-1), "3 days ago"));
+        let rows =
+            json!([{"metadataParts": [{"text":{"content":"5,6 Tsd. Aufrufe • vor 2 Tagen"}}]}]);
+        assert_eq!(lockup_stats(Some(&rows)), (json!(5600), "vor 2 Tagen"));
+        let rows = json!([{}, {"metadataParts": [{"text":{"content":"1.2M"}}, {"text":{"content":"yesterday"}}]}]);
+        assert_eq!(lockup_stats(Some(&rows)), (json!(1200000), "yesterday"));
+        let card = json!({
+            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "contentId": "abcdefghijk",
+            "metadata": {"lockupMetadataViewModel": {"accessibilityText": "3 days ago, 1,550 views"}}
+        });
+        assert_eq!(
+            normalize_lockup_home_item(Some(&card)).unwrap()["views"],
+            1550
+        );
+        let video = json!({"shortViewCountText":{"runs":[{"text":"42K views"}]}});
+        assert_eq!(renderer_views(&video), json!(42000));
     }
 
     fn home_fixture() -> Value {
