@@ -185,7 +185,10 @@
             </p>
         </div>
 
-        <div id="library" class="settings-card">
+        <div id="library">
+            <LibrarySources v-if="!kodiRemote" @scanned="emit('scanned')" />
+        </div>
+        <div class="settings-card">
             <div class="settings-title">
                 <div>
                     <h2>Library · TMDB</h2>
@@ -281,6 +284,7 @@ import { onMounted, ref, watch } from "vue";
 import { api } from "../api.js";
 import { forget } from "../stores/pairing.ts";
 import UiIcon from "./UiIcon.js";
+import LibrarySources from "./LibrarySources.vue";
 import PlaybackLanguages from "./PlaybackLanguages.vue";
 import PlayerOptions from "./PlayerOptions.vue";
 import IndexerSettings from "./IndexerSettings.vue";
@@ -296,7 +300,7 @@ const props = defineProps({
     playerError: { type: String, default: "" },
     focusVpn: Boolean,
 });
-const emit = defineEmits(["choose-player", "notify", "refresh", "reload-home"]);
+const emit = defineEmits(["choose-player", "notify", "refresh", "reload-home", "scanned"]);
 const kodiForm = ref({ address: "", username: "", password: "" });
 const settingsMessage = ref("");
 const settingsError = ref(false);

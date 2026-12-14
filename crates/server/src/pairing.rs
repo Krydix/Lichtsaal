@@ -86,6 +86,15 @@ impl Pairing {
         Ok(f(key))
     }
 
+    /// Only the window owns this capability. There is no HTTP route to it.
+    pub(crate) async fn forget_all(&self) -> anyhow::Result<()> {
+        let mut devices = self.devices.lock().await;
+        self.persist(&BTreeMap::new()).await?;
+        devices.clear();
+        self.screen.retain(|_| false);
+        Ok(())
+    }
+
     pub fn protect(&self, router: Router) -> Router {
         let routes = Router::new().route("/api/pair", get(identity).post(pair).delete(forget)).with_state(self.clone());
         router.merge(routes).layer(middleware::from_fn_with_state(self.clone(), authorize))
@@ -101,6 +110,7 @@ impl Pairing {
 
 fn admin_only(method: &Method, path: &str) -> bool {
     path.starts_with("/api/account/")
+        || path == "/api/kodi/scan"
         || path.starts_with("/api/settings/")
         || path.starts_with("/api/media/v1/settings/")
         || path.starts_with("/api/devices/")

@@ -36,5 +36,4 @@ tempfile = "3"
 rand.workspace = true
 sha2 = "0.10"
 
-[dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

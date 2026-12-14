@@ -34,6 +34,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 pub use kodi::KodiPlayer;
+pub use local::folders::{FolderKind, Folders};
 pub use local::{EpisodeMetadata, LocalConfig, LocalPlayer, MetadataSource, OutputOption, OutputState, TitleMetadata, VideoOutput};
 pub use player::{
     ActivePlayback, Availability, IMAGE_ROUTE, InputAction, LibraryKind, LibraryNowPlaying, PlaybackState, Player, PlayerImage,
@@ -159,6 +160,10 @@ impl Gateway {
     }
     pub async fn answer_next(&self, token: u64, play: bool) -> anyhow::Result<()> {
         self.core.answer_next(token, play).await
+    }
+
+    pub fn local_player(&self) -> Option<Arc<LocalPlayer>> {
+        self.core.switch.as_ref().map(|s| s.local().clone())
     }
 
     /// The active player, for other crates (e.g. library scan after import).

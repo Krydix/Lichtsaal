@@ -30,6 +30,7 @@ export interface Item extends Video {
     type: "movies" | "tvshows" | "episodes";
     progress: number;
     watched: boolean;
+    offline?: boolean;
     nextEpisode?: Item;
     recentEpisode?: Item;
     lastPlayed?: number;

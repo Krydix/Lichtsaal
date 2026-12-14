@@ -107,6 +107,17 @@ pub fn reduce_motion() -> bool {
 #[derive(Clone, Copy)]
 struct Layout(f32);
 
+/// The illuminated rectangle on the 1672 × 940 plate. The compact
+/// layout replaces the plate with a centred pairing card.
+pub fn screen_rect(w: f32, h: f32) -> (f32, f32, f32, f32) {
+    let u = Layout::fit(w, h).0;
+    if u < 0.5 {
+        let side = (h - 106.).min(w - 20.).clamp(72., 260.);
+        return ((w - side) / 2., (h - side) / 2., side, side);
+    }
+    ((w - WIDTH * u) / 2. + 800. * u, (h - HEIGHT * u) / 2. + 85. * u, 780. * u, 670. * u)
+}
+
 impl Layout {
     fn fit(w: f32, h: f32) -> Self {
         Self((w / WIDTH).min(h / HEIGHT))
@@ -428,6 +439,18 @@ impl Card {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_target_tracks_the_projected_screen() {
+        for (w, h) in [(1672., 940.), (1120., 680.), (2048., 940.), (960., 1080.)] {
+            let (x, y, width, height) = screen_rect(w, h);
+            let u = Layout::fit(w, h).0;
+            let qr_x = w / 2. + (CENTER - WIDTH / 2.) * u;
+            assert!((x + width / 2. - qr_x).abs() < 0.01);
+            assert!(y > 0. && y + height < h && x > w / 3. && x + width < w);
+        }
+        assert_eq!(screen_rect(480., 400.), (110., 70., 260., 260.));
+    }
 
     #[test]
     fn countdown_plays_once_and_can_be_bypassed() {

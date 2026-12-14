@@ -2,6 +2,9 @@
 //! requests, the tunnel-only downloader and the web UI.
 
 mod engine;
+mod folders;
+pub use folders::FolderEdit;
+use folders::LibrarySettings;
 pub mod pairing;
 pub mod screen;
 pub mod vpn;
@@ -226,7 +229,62 @@ impl media::CatalogLibrary for CatalogLibrary {
     }
 }
 
+/// Owned only by the native UI. Dispatch directly to the same handlers as the
+/// remote without creating a device, exporting a credential or opening a socket.
+#[derive(Clone)]
+pub struct DesktopApi {
+    library: Arc<LibrarySettings>,
+    routes: Router,
+    pairing: pairing::Pairing,
+}
+
+impl DesktopApi {
+    pub async fn forget_all(&self) -> Result<()> {
+        self.pairing.forget_all().await
+    }
+
+    pub async fn request(&self, method: &str, path: &str, body: Value) -> Result<Value> {
+        use axum::{
+            body::{Body, to_bytes},
+            http::Request,
+        };
+        use tower::ServiceExt;
+        anyhow::ensure!(path.starts_with("/api/"), "Invalid desktop route");
+        let body = if body.is_null() {
+            Body::empty()
+        } else {
+            Body::from(serde_json::to_vec(&body)?)
+        };
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(body)?;
+        let response = self.routes.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 32 * 1024 * 1024).await?;
+        if bytes.is_empty() && status.is_success() {
+            return Ok(Value::Null);
+        }
+        let data: Value = serde_json::from_slice(&bytes).context("Invalid response from the media service")?;
+        if !status.is_success() {
+            let message = data["error"]["message"]
+                .as_str()
+                .or(data["error"].as_str())
+                .or(data["message"].as_str());
+            anyhow::bail!("{}", message.unwrap_or(status.canonical_reason().unwrap_or("Request failed")));
+        }
+        Ok(data)
+    }
+
+    pub async fn get(&self, path: &str) -> Result<Value> {
+        self.request("GET", path, Value::Null).await
+    }
+}
+
 pub struct Server {
+    pub media_root: PathBuf,
+    pub desktop: Option<DesktopApi>,
     pub addr: SocketAddr,
     pub pairing: pairing::Pairing,
     pub vpn: VpnManager,
@@ -244,9 +302,8 @@ impl Server {
         self.gateway.player()
     }
 
-    pub async fn start(config: Config) -> Result<Self> {
+    pub async fn start(mut config: Config) -> Result<Self> {
         private_dir(&config.data_dir)?;
-        std::fs::create_dir_all(&config.media_root).with_context(|| format!("create {}", config.media_root.display()))?;
         let listener = TcpListener::bind((config.bind, config.port))
             .await
             .with_context(|| format!("port {} is already in use", config.port))?;
@@ -264,6 +321,7 @@ impl Server {
             }
         };
 
+        folders::resolve_storage(&mut config).await?;
         let media_config = MediaConfig::defaults(config.data_dir.clone(), config.media_root.clone());
         let gateway = Gateway::new(GatewayConfig {
             data_dir: config.data_dir.clone(),
@@ -298,6 +356,19 @@ impl Server {
         let media_routes = media.router_with_library(Some(Arc::new(CatalogLibrary(gateway.clone()))));
         let pairing = pairing::Pairing::new(config.data_dir.join("devices.json"))?;
         let mut routes = Router::new().merge(media_routes).merge(vpn.router()).merge(gateway.router());
+        // Never mount the desktop handle on a listener. All incoming requests
+        // still pass through pairing.protect below.
+        let desktop = config.output.as_ref().map(|_| DesktopApi {
+            library: Arc::new(LibrarySettings {
+                data: config.data_dir.clone(),
+                managed: config.media_root.clone(),
+                local: gateway.local_player().expect("configured local player"),
+                store: media.service().store().clone(),
+                edit: tokio::sync::Mutex::new(()),
+            }),
+            routes: routes.clone(),
+            pairing: pairing.clone(),
+        });
         if config.output.is_some() {
             routes = routes.merge(screen::router(pairing.clone()));
         }
@@ -317,7 +388,17 @@ impl Server {
         if config.output.is_some() {
             tasks.push(tokio::spawn(pairing.screen.clone().run()));
         }
-        Ok(Self { addr, pairing, vpn, media, gateway, stop, tasks })
+        Ok(Self {
+            media_root: config.media_root,
+            desktop,
+            addr,
+            pairing,
+            vpn,
+            media,
+            gateway,
+            stop,
+            tasks,
+        })
     }
 
     pub async fn shutdown(self) {
@@ -330,5 +411,150 @@ impl Server {
         for task in self.tasks {
             task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode, header},
+    };
+    use gateway::OutputState;
+    use tower::ServiceExt;
+
+    #[derive(Default)]
+    struct Screen(parking_lot::Mutex<OutputState>);
+    impl VideoOutput for Screen {
+        fn play(&self, _: &str, _: Option<&str>, start: f64) -> Result<()> {
+            let mut state = self.0.lock();
+            state.active = true;
+            state.position = start;
+            Ok(())
+        }
+        fn stop(&self) -> Result<()> {
+            self.0.lock().active = false;
+            Ok(())
+        }
+        fn set_paused(&self, paused: bool) -> Result<()> {
+            self.0.lock().paused = paused;
+            Ok(())
+        }
+        fn seek_to(&self, seconds: f64) -> Result<()> {
+            self.0.lock().position = seconds;
+            Ok(())
+        }
+        fn set_volume(&self, percent: f64) -> Result<()> {
+            self.0.lock().volume = percent;
+            Ok(())
+        }
+        fn state(&self) -> OutputState {
+            self.0.lock().clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_plays_and_administers_without_pairing_while_the_remote_stays_protected() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let library = root.join("library");
+        let folder = library.join("Movies/Example (2021)");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("Example (2021).mkv"), b"")?;
+        let screen = Arc::new(Screen::default());
+        let gateway = Gateway::new(GatewayConfig {
+            data_dir: root.into(),
+            yt_sync_base_url: String::new(),
+            public_base_url: "http://127.0.0.1:8095".into(),
+            local: Some(LocalConfig {
+                library_dir: library,
+                movies_folder: "Movies".into(),
+                series_folder: "TV Shows".into(),
+                output: Some(screen.clone()),
+                metadata: None,
+            }),
+        })
+        .await?;
+        let pairing = pairing::Pairing::new(root.join("devices.json"))?;
+        let api = DesktopApi {
+            library: Arc::new(LibrarySettings {
+                data: root.into(),
+                managed: root.into(),
+                local: gateway.local_player().unwrap(),
+                store: media::store::Store::open(root.join("media.db")).await?,
+                edit: tokio::sync::Mutex::new(()),
+            }),
+            routes: gateway.router(),
+            pairing: pairing.clone(),
+        };
+        let remote = pairing.protect(api.routes.clone());
+        let quality = "/api/settings/quality";
+        let change = json!({"maxHeight":1440});
+        api.request("PUT", quality, change.clone()).await?;
+        assert_eq!(api.get("/api/player/options").await?["maxHeight"], 1440);
+        assert!(api.request("PUT", quality, json!({"maxHeight":13})).await.is_err());
+        let movies = api.get("/api/kodi/library/movies").await?;
+        let item = &movies["items"][0];
+        assert_eq!(item["title"], "Example");
+        api.request("POST", "/api/kodi/play", json!({"id":item["id"],"type":item["type"]}))
+            .await?;
+        assert!(screen.state().active);
+        api.request("POST", "/api/kodi/input", json!({"action":"stop"})).await?;
+        assert!(!screen.state().active);
+        assert!(!root.join("devices.json").exists());
+        let modify = |cookie: &str| {
+            remote.clone().oneshot(
+                Request::put(quality)
+                    .header(header::COOKIE, cookie)
+                    .body(Body::from(change.to_string()))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(modify("").await?.status(), StatusCode::UNAUTHORIZED);
+        let login = Request::post("/api/pair")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"code":pairing.remote}).to_string()))?;
+        let response = remote.clone().oneshot(login).await?;
+        let cookie = response.headers()[header::SET_COOKIE].to_str()?;
+        assert_eq!(modify(cookie).await?.status(), StatusCode::FORBIDDEN);
+        let source = tempfile::tempdir()?;
+        let source_path = source.path().canonicalize()?;
+        std::fs::write(source_path.join("Second Movie.mp4"), b"video")?;
+        api.edit_folder(FolderEdit::Add(gateway::FolderKind::Movies, source_path.clone())).await?;
+        assert_eq!(api.library_settings().await?["sources"][0]["path"], json!(source_path));
+        let admin = remote
+            .clone()
+            .oneshot(
+                Request::post("/api/pair")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({"code":pairing.admin}).to_string()))?,
+            )
+            .await?;
+        let admin_cookie = admin.headers()[header::SET_COOKIE].to_str()?;
+        for (method, path) in [("POST", "/api/kodi/scan"), ("GET", "/api/settings/library")] {
+            for (token, expected) in [
+                (cookie, StatusCode::FORBIDDEN),
+                (admin_cookie, if method == "POST" { StatusCode::ACCEPTED } else { StatusCode::OK }),
+            ] {
+                let request =
+                    Request::builder().method(method).uri(path).header(header::COOKIE, token).body(Body::empty())?;
+                let response = remote.clone().oneshot(request).await?;
+                assert_eq!(response.status(), expected);
+                let bytes = axum::body::to_bytes(response.into_body(), 4096).await?;
+                assert!(!String::from_utf8_lossy(&bytes).contains(source_path.to_str().unwrap()));
+            }
+        }
+        let request = Request::put("/api/settings/library")
+            .header(header::COOKIE, admin_cookie)
+            .body(Body::from(json!({"path":root}).to_string()))?;
+        assert_eq!(remote.clone().oneshot(request).await?.status(), StatusCode::NOT_FOUND);
+        api.edit_folder(FolderEdit::Remove(source_path.clone())).await?;
+        assert!(source_path.join("Second Movie.mp4").exists());
+        api.forget_all().await?;
+        assert_eq!(modify(cookie).await?.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(api.get("/api/player/options").await?["maxHeight"], 1440);
+        gateway.shutdown();
+        Ok(())
     }
 }

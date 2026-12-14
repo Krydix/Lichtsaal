@@ -1,0 +1,816 @@
+//! Window-local browsing. Keep the page and scroll position alive behind mpv.
+mod form;
+mod model;
+mod scroll;
+mod view;
+use form::Form;
+use scroll::Scroll;
+
+use gateway::FolderKind;
+use gpui::{Context, EventEmitter, KeyDownEvent, PathPromptOptions, RenderImage};
+use lichtsaal_server::{DesktopApi, FolderEdit, Server};
+use model::*;
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{runtime::Handle, task::AbortHandle};
+
+pub struct Services {
+    runtime: Handle,
+    api: DesktopApi,
+    player: Arc<dyn gateway::Player>,
+}
+impl Services {
+    pub fn new(runtime: &tokio::runtime::Runtime, server: &Server) -> Option<Self> {
+        Some(Self {
+            runtime: runtime.handle().clone(),
+            api: server.desktop.clone()?,
+            player: server.artwork_player(),
+        })
+    }
+}
+
+pub enum Event {
+    Theatre,
+    Watch,
+    Open(PathBuf),
+    Error(String),
+}
+impl EventEmitter<Event> for Desktop {}
+
+struct Location {
+    page: Page,
+    query: String,
+    continuation: String,
+    offset: usize,
+    unwatched: bool,
+    scroll: Scroll,
+    rail: Scroll,
+}
+impl Location {
+    fn new(page: Page) -> Self {
+        Self {
+            page,
+            query: String::new(),
+            continuation: String::new(),
+            offset: 0,
+            unwatched: false,
+            scroll: Scroll::default(),
+            rail: Scroll::default(),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum After {
+    Refresh,
+    Test,
+    Saved,
+    Queued,
+    Watch,
+    Activity,
+}
+#[derive(Clone)]
+enum Action {
+    Open(Page),
+    Back,
+    Refresh,
+    Search,
+    Submit,
+    Clear,
+    Filter,
+    Next(String),
+    Offset(usize),
+    File,
+    ChooseFolder(Option<FolderKind>),
+    EditFolder(FolderEdit),
+    Theatre,
+    Watch,
+    Quality(&'static str),
+    Form(Form),
+    Field(usize),
+    Close,
+    Save(bool),
+    Toggle,
+    Forget,
+    Languages(Option<&'static str>),
+    Send(&'static str, String, Value, After),
+    Confirm(String, Box<Action>),
+    Dismiss,
+    CopyLink(String),
+}
+fn post(path: impl Into<String>, body: Value) -> Action {
+    Action::Send("POST", path.into(), body, After::Refresh)
+}
+fn put(path: &str, body: Value) -> Action {
+    Action::Send("PUT", path.into(), body, After::Refresh)
+}
+fn remove(path: impl Into<String>) -> Action {
+    Action::Send("DELETE", path.into(), Value::Null, After::Refresh)
+}
+fn confirm(title: &str, action: Action) -> Action {
+    Action::Confirm(title.to_owned(), Box::new(action))
+}
+
+struct VideoMenu {
+    position: gpui::Point<gpui::Pixels>,
+    items: Vec<(&'static str, Action)>,
+    selected: Option<usize>,
+}
+
+pub struct Desktop {
+    services: Services,
+    focus: gpui::FocusHandle,
+    location: Location,
+    history: Vec<Location>,
+    data: Value,
+    form: Option<Form>,
+    form_scroll: Scroll,
+    sidebar: Scroll,
+    languages: Option<&'static str>,
+    editing: bool,
+    draft: String,
+    selected: bool,
+    cursor: usize,
+    loading: bool,
+    polling: bool,
+    busy: bool,
+    queue_pending: bool,
+    queue_revision: u64,
+    videos: VideoStatus,
+    menu: Option<VideoMenu>,
+    message: String,
+    confirm: Option<(String, Action)>,
+    pub playing: bool,
+    generation: u64,
+    request: Option<AbortHandle>,
+    quality: &'static str,
+    images: HashMap<String, Arc<RenderImage>>,
+    attempted: HashSet<String>,
+    art_job: Option<AbortHandle>,
+    http: Option<reqwest::Client>,
+}
+
+impl Desktop {
+    pub fn new(services: Services, focus: gpui::FocusHandle) -> Self {
+        Self {
+            services,
+            focus,
+            location: Location::new(Page::Main(Section::Library)),
+            history: vec![],
+            data: Value::Null,
+            form: None,
+            form_scroll: Scroll::default(),
+            sidebar: Scroll::default(),
+            languages: None,
+            editing: false,
+            draft: String::new(),
+            selected: false,
+            cursor: 0,
+            loading: false,
+            polling: false,
+            busy: false,
+            queue_pending: false,
+            queue_revision: 0,
+            videos: VideoStatus::default(),
+            menu: None,
+            message: String::new(),
+            confirm: None,
+            playing: false,
+            generation: 0,
+            request: None,
+            quality: "1080p",
+            images: HashMap::new(),
+            attempted: HashSet::new(),
+            art_job: None,
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(7))
+                .build()
+                .ok(),
+        }
+    }
+
+    // A phone can change the badges while we browse. Read only the local
+    // snapshot, never re-fetch recommendations or comments to update them.
+    fn read_badges(&mut self, cx: &mut Context<Self>) {
+        let api = self.services.api.clone();
+        self.queue_revision += 1;
+        let revision = self.queue_revision;
+        let task = self.services.runtime.spawn(async move { api.get("/api/queue").await });
+        cx.spawn(async move |view, cx| {
+            if let Ok(Ok(data)) = task.await {
+                let _ = view.update(cx, |v, cx| {
+                    if v.queue_revision == revision {
+                        let next = VideoStatus::from_snapshot(&data);
+                        if next != v.videos {
+                            v.videos = next;
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    // Queue and Activity can change on a phone or a worker. Schedule a single
+    // quiet read per render cycle. Hidden views do not schedule another poll.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        if self.polling
+            || !matches!(
+                self.location.page.section(),
+                Section::Queue | Section::Activity | Section::Youtube
+            )
+        {
+            return;
+        }
+        self.polling = true;
+        let timer = cx.background_executor().timer(Duration::from_secs(3));
+        cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |v, cx| {
+                v.polling = false;
+                if v.location.page.section() == Section::Youtube {
+                    v.read_badges(cx);
+                    cx.notify();
+                    return;
+                }
+                if !matches!(v.location.page, Page::Main(Section::Queue | Section::Activity)) {
+                    return;
+                }
+                if !v.loading && !v.busy && v.confirm.is_none() {
+                    v.read_page(true, cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.location.page.section() == Section::Youtube {
+            self.read_badges(cx);
+        }
+        self.read_page(false, cx);
+    }
+
+    fn read_page(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        if let Some(task) = self.request.take() {
+            task.abort();
+        }
+        self.generation += 1;
+        let generation = self.generation;
+        self.loading = !quiet;
+        if !quiet {
+            self.message.clear();
+        }
+        let loc = &self.location;
+        let (page, query, next) = (loc.page.clone(), loc.query.clone(), loc.continuation.clone());
+        let api = self.services.api.clone();
+        let task = self
+            .services
+            .runtime
+            .spawn(async move { load(&api, &page, &query, &next).await });
+        self.request = Some(task.abort_handle());
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |v, cx| {
+                if v.generation != generation {
+                    return;
+                }
+                v.loading = false;
+                match result {
+                    Ok(Ok(data)) => v.data = data,
+                    Ok(Err(err)) => v.message = err.to_string(),
+                    Err(err) => v.message = err.to_string(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        if !quiet {
+            cx.notify();
+        }
+    }
+
+    fn navigate(&mut self, to: Location, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.form = None;
+        self.confirm = None;
+        self.blur();
+        self.draft = to.query.clone();
+        self.location = to;
+        self.data = Value::Null;
+        self.refresh(cx);
+    }
+    pub fn playback_changed(&mut self, playing: bool, cx: &mut Context<Self>) {
+        self.playing = playing;
+        self.menu = None;
+        if self.location.page.section() == Section::Youtube {
+            self.read_badges(cx);
+        }
+        if !playing && matches!(self.location.page, Page::Main(Section::Tracks)) {
+            self.act(Action::Back, cx);
+        } else if !playing && (self.location.page.section().library() || self.location.page.section() == Section::Queue)
+        {
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn browse(&mut self, cx: &mut Context<Self>) {
+        if self.location.page.section() == Section::Youtube {
+            self.read_badges(cx);
+        }
+        if matches!(self.location.page, Page::Main(Section::Tracks)) {
+            self.act(Action::Back, cx);
+        } else if self.data.is_null()
+            || self.location.page.section().library()
+            || matches!(
+                self.location.page,
+                Page::Main(Section::Settings | Section::Queue | Section::Activity)
+            )
+        {
+            self.refresh(cx);
+        }
+    }
+
+    pub fn tracks(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.location.page, Page::Main(Section::Tracks)) {
+            self.refresh(cx);
+            return;
+        }
+        self.act(Action::Open(Page::Main(Section::Tracks)), cx);
+    }
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        let api = self.services.api.clone();
+        let task = self
+            .services
+            .runtime
+            .spawn(async move { api.request("POST", "/api/kodi/input", json!({"action":"stop"})).await });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Err(e)) = task.await {
+                let _ = this.update(cx, |_, cx| cx.emit(Event::Error(e.to_string())));
+            }
+        })
+        .detach();
+    }
+
+    fn send(&mut self, method: &'static str, path: String, body: Value, after: After, cx: &mut Context<Self>) {
+        let queue = matches!(after, After::Queued);
+        if self.busy || (queue && self.queue_pending) {
+            return;
+        }
+        // Avoid inserting a loading row and shifting the grid under the pointer.
+        if queue {
+            self.queue_pending = true;
+        } else {
+            self.busy = true;
+        }
+        self.message.clear();
+        let generation = self.generation;
+        let api = self.services.api.clone();
+        let task = self
+            .services
+            .runtime
+            .spawn(async move { api.request(method, &path, body).await });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |v, cx| {
+                if queue {
+                    v.queue_pending = false;
+                } else {
+                    v.busy = false;
+                }
+                match result {
+                    Ok(Ok(data)) => match after {
+                        After::Test => {
+                            v.message = if data["healthy"] == false {
+                                format!("Test failed. {}", text(&data, "error"))
+                            } else {
+                                "Connection successful".into()
+                            }
+                        }
+                        After::Saved if generation == v.generation => {
+                            v.close_form();
+                            v.refresh(cx);
+                        }
+                        After::Watch => cx.emit(Event::Watch),
+                        After::Queued => {
+                            v.queue_revision += 1;
+                            v.videos = VideoStatus::from_snapshot(&data);
+                            if matches!(v.location.page, Page::Main(Section::Queue)) {
+                                v.data = data;
+                            }
+                        }
+                        After::Activity if generation == v.generation => {
+                            v.act(Action::Open(Page::Main(Section::Activity)), cx)
+                        }
+                        After::Refresh if generation == v.generation => v.refresh(cx),
+                        _ => {}
+                    },
+                    Ok(Err(e)) => v.message = e.to_string(),
+                    Err(e) => v.message = e.to_string(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn blur(&mut self) {
+        self.editing = false;
+        self.selected = false;
+    }
+
+    fn close_form(&mut self) {
+        self.form = None;
+        self.blur();
+        self.draft = self.location.query.clone();
+        self.message.clear();
+    }
+    fn focus_field(&mut self, i: usize) {
+        if let Some(form) = self.form.as_mut() {
+            form.active = i;
+            self.editing = true;
+            self.draft = form.fields[i].1.clone();
+            self.selected = !self.draft.is_empty();
+            self.cursor = self.draft.len();
+        }
+    }
+
+    fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.confirm = None;
+        match action {
+            Action::Open(page) => {
+                let old = std::mem::replace(&mut self.location, Location::new(page.clone()));
+                if matches!(page,Page::Main(s) if s!=Section::Tracks) {
+                    self.history.clear();
+                } else {
+                    self.history.push(old);
+                }
+                self.navigate(Location::new(page), cx);
+            }
+            Action::Back => {
+                if let Some(previous) = self.history.pop() {
+                    self.navigate(previous, cx);
+                }
+            }
+            Action::Refresh => self.refresh(cx),
+            Action::Search => {
+                self.editing = true;
+                self.cursor = self.draft.len();
+                self.selected = false;
+            }
+            Action::Submit | Action::Clear => {
+                if matches!(action, Action::Clear) {
+                    self.draft.clear();
+                }
+                let mut to = Location::new(self.location.page.clone());
+                to.query = self.draft.trim().to_owned();
+                to.unwatched = self.location.unwatched;
+                if to.page.section().library() {
+                    self.location = to;
+                    self.blur();
+                } else {
+                    self.navigate(to, cx);
+                }
+            }
+            Action::Filter => {
+                self.location.unwatched = !self.location.unwatched;
+                self.location.offset = 0;
+                self.location.scroll = Scroll::default();
+            }
+            Action::Offset(n) => {
+                self.location.offset = n;
+                self.location.scroll = Scroll::default();
+            }
+            Action::Next(token) => {
+                let mut to = Location::new(self.location.page.clone());
+                to.query = self.location.query.clone();
+                to.continuation = token;
+                self.history
+                    .push(std::mem::replace(&mut self.location, Location::new(to.page.clone())));
+                self.navigate(to, cx);
+            }
+            Action::ChooseFolder(kind) => {
+                let paths = cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some(if kind.is_some() { "Add folder" } else { "Choose storage" }.into()),
+                });
+                cx.spawn(async move |view, cx| {
+                    let result = paths.await;
+                    let _ = view.update(cx, |v, cx| {
+                        match result {
+                            Ok(Ok(Some(paths))) => {
+                                if let Some(path) = paths.into_iter().next() {
+                                    match kind {
+                                        Some(kind) => v.act(Action::EditFolder(FolderEdit::Add(kind, path)), cx),
+                                        None => v.act(confirm(
+                                            "Change storage on restart? Existing files stay in the old folder and leave the library.",
+                                            Action::EditFolder(FolderEdit::Storage(path)),
+                                        ), cx),
+                                    }
+                                }
+                            }
+                            Ok(Ok(None)) => {}
+                            _ => v.message = "Couldn’t open the folder picker.".into(),
+                        }
+                        cx.notify();
+                    });
+                }).detach();
+            }
+            Action::EditFolder(edit) => {
+                if self.busy {
+                    return;
+                }
+                self.busy = true;
+                self.message.clear();
+                let api = self.services.api.clone();
+                let task = self.services.runtime.spawn(async move { api.edit_folder(edit).await });
+                cx.spawn(async move |view, cx| {
+                    let result = task.await;
+                    let _ = view.update(cx, |v, cx| {
+                        v.busy = false;
+                        match result {
+                            Ok(Ok(())) => v.refresh(cx),
+                            Ok(Err(e)) => v.message = e.to_string(),
+                            Err(e) => v.message = e.to_string(),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Action::File => {
+                let paths = cx.prompt_for_paths(PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("Play".into()),
+                });
+                let api = self.services.api.clone();
+                let runtime = self.services.runtime.clone();
+                cx.spawn(async move |view, cx| {
+                    if let Ok(Ok(Some(files))) = paths.await
+                        && let Some(file) = files.into_iter().next()
+                    {
+                        // Close the previous library/YouTube session before mpv replaces its file.
+                        // A file picked on this Mac must never be sent to a different player.
+                        let ready = runtime
+                            .spawn(async move {
+                                anyhow::ensure!(
+                                    api.get("/api/player").await?["player"] == "builtin",
+                                    "Choose This Mac in Settings before opening a file."
+                                );
+                                api.request("POST", "/api/kodi/input", json!({"action":"stop"})).await
+                            })
+                            .await;
+                        let _ = view.update(cx, |v, cx| {
+                            match ready {
+                                Ok(Ok(_)) => cx.emit(Event::Open(file)),
+                                Ok(Err(e)) => v.message = e.to_string(),
+                                Err(e) => v.message = e.to_string(),
+                            }
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
+            Action::Watch => cx.emit(Event::Watch),
+            Action::Theatre => {
+                self.close_form();
+                cx.emit(Event::Theatre);
+            }
+            Action::Quality(q) => self.quality = q,
+            Action::Confirm(label, action) => self.confirm = Some((label, *action)),
+            Action::Dismiss => self.message.clear(),
+            Action::CopyLink(id) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("https://youtu.be/{id}")))
+            }
+            Action::Languages(key) => self.languages = key,
+            Action::Form(form) => {
+                self.form_scroll = Scroll::default();
+                self.form = Some(form);
+                self.message.clear();
+                self.focus_field(0);
+            }
+            Action::Field(i) => self.focus_field(i),
+            Action::Close => self.close_form(),
+            Action::Toggle => {
+                if let Some(form) = &mut self.form {
+                    form.enabled = !form.enabled;
+                }
+            }
+            Action::Save(test) => {
+                if let Some(form) = &self.form {
+                    let (method, path, body) = form.payload(test);
+                    self.send(method, path, body, if test { After::Test } else { After::Saved }, cx);
+                }
+            }
+            Action::Forget => {
+                let api = self.services.api.clone();
+                let task = self.services.runtime.spawn(async move { api.forget_all().await });
+                cx.spawn(async move |view, cx| {
+                    let result = task.await;
+                    let _ = view.update(cx, |v, cx| {
+                        v.message = if matches!(result, Ok(Ok(()))) {
+                            "All paired devices removed."
+                        } else {
+                            "Could not remove devices."
+                        }
+                        .into();
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Action::Send(method, path, body, after) => self.send(method, path, body, after, cx),
+        }
+        cx.notify();
+    }
+
+    pub fn key(&mut self, event: &KeyDownEvent, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let key = stroke.key.as_str();
+        let command = stroke.modifiers.platform || stroke.modifiers.control;
+        if let Some(menu) = &mut self.menu {
+            let count = menu.items.len();
+            match key {
+                "up" | "down" | "tab" => {
+                    let back = key == "up" || (key == "tab" && stroke.modifiers.shift);
+                    menu.selected = Some(if back {
+                        (menu.selected.unwrap_or(0) + count - 1) % count
+                    } else {
+                        menu.selected.map_or(0, |i| (i + 1) % count)
+                    });
+                }
+                "enter" | "space" if menu.selected.is_some() => {
+                    let action = menu.items[menu.selected.unwrap()].1.clone();
+                    self.act(action, cx);
+                }
+                _ => self.menu = None,
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if command && self.form.is_none() {
+            let action = match key {
+                "1" => Some(Action::Open(Page::Main(Section::Library))),
+                "2" => Some(Action::Open(Page::Main(Section::Movies))),
+                "3" => Some(Action::Open(Page::Main(Section::Shows))),
+                "4" => Some(Action::Open(Page::Main(Section::Youtube))),
+                "5" => Some(Action::Open(Page::Main(Section::Queue))),
+                "6" => Some(Action::Open(Page::Main(Section::Films))),
+                "7" => Some(Action::Open(Page::Main(Section::Series))),
+                "8" => Some(Action::Open(Page::Main(Section::Activity))),
+                "," => Some(Action::Open(Page::Main(Section::Settings))),
+                "o" => Some(Action::File),
+                "r" => Some(Action::Refresh),
+                "[" => Some(Action::Back),
+                _ => None,
+            };
+            if let Some(action) = action {
+                self.act(action, cx);
+                return;
+            }
+        }
+        if command && key == "s" && self.form.is_some() {
+            self.act(Action::Save(false), cx);
+            return;
+        }
+        if key == "tab"
+            && !self.editing
+            && let Some(form) = &self.form
+        {
+            window.focus(&self.focus, cx);
+            self.focus_field(if stroke.modifiers.shift {
+                form.fields.len() - 1
+            } else {
+                0
+            });
+            cx.stop_propagation();
+        } else if key == "tab" && self.form.is_none() {
+            self.blur();
+            if stroke.modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            cx.stop_propagation();
+        } else if key == "escape" {
+            if self.confirm.take().is_none() {
+                if self.form.is_some() {
+                    self.close_form();
+                } else if self.editing {
+                    self.draft = self.location.query.clone();
+                    self.blur();
+                } else if !self.history.is_empty() {
+                    self.act(Action::Back, cx);
+                } else if self.playing {
+                    cx.emit(Event::Watch);
+                }
+            }
+        } else if command && key == "f" && matches!(self.location.page,Page::Main(s) if s.searchable()) {
+            self.act(Action::Search, cx);
+            self.selected = !self.draft.is_empty();
+        } else if !self.editing && matches!(key, "up" | "down" | "pageup" | "pagedown" | "home" | "end") {
+            let scroll = if self.form.is_some() {
+                &self.form_scroll
+            } else {
+                &self.location.scroll
+            };
+            scroll.key(key);
+        } else if self.editing {
+            let insert = match (command, key) {
+                (true, "a") => {
+                    self.selected = !self.draft.is_empty();
+                    None
+                }
+                (true, "c" | "x") if self.selected && !self.form.as_ref().is_some_and(|f| f.fields[f.active].2) => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.draft.clone()));
+                    (key == "x").then(String::new)
+                }
+                (true, "left" | "right") => {
+                    self.cursor = if key == "left" { 0 } else { self.draft.len() };
+                    self.selected = false;
+                    None
+                }
+                (true, "v") => cx.read_from_clipboard().and_then(|c| c.text()),
+                (true, _) => None,
+                (_, "enter" | "tab") if self.form.is_some() => {
+                    cx.stop_propagation();
+                    let f = self.form.as_ref().unwrap();
+                    let step = if stroke.modifiers.shift { f.fields.len() - 1 } else { 1 };
+                    self.focus_field((f.active + step) % f.fields.len());
+                    None
+                }
+                (_, "enter") => {
+                    self.act(Action::Submit, cx);
+                    return;
+                }
+                (_, "left" | "home") => {
+                    self.cursor = if self.selected || key == "home" {
+                        0
+                    } else {
+                        self.draft[..self.cursor]
+                            .char_indices()
+                            .next_back()
+                            .map_or(0, |(i, _)| i)
+                    };
+                    self.selected = false;
+                    None
+                }
+                (_, "right" | "end") => {
+                    self.cursor = if self.selected || key == "end" {
+                        self.draft.len()
+                    } else {
+                        self.cursor + self.draft[self.cursor..].chars().next().map_or(0, char::len_utf8)
+                    };
+                    self.selected = false;
+                    None
+                }
+                (_, "backspace" | "delete") => Some(String::new()),
+                (_, "space") => Some(" ".into()),
+                _ => stroke.key_char.clone(),
+            };
+            if let Some(value) = insert {
+                if self.selected {
+                    self.draft.clear();
+                    self.cursor = 0;
+                    self.selected = false;
+                } else if key == "backspace" && self.cursor > 0 {
+                    let i = self.draft[..self.cursor].char_indices().next_back().unwrap().0;
+                    self.draft.remove(i);
+                    self.cursor = i;
+                } else if key == "delete" && self.cursor < self.draft.len() {
+                    self.draft.remove(self.cursor);
+                }
+                let multiline = self.form.as_ref().is_some_and(|f| f.kind == "wireguard");
+                let limit: usize = if multiline { 65536 } else { 2048 };
+                let value: String = value
+                    .chars()
+                    .filter(|c| !c.is_control() || (multiline && matches!(c, '\n' | '\t')))
+                    .take(limit.saturating_sub(self.draft.chars().count()))
+                    .collect();
+                self.draft.insert_str(self.cursor, &value);
+                self.cursor += value.len();
+                if let Some(f) = &mut self.form {
+                    f.fields[f.active].1 = self.draft.clone();
+                }
+            }
+        }
+        cx.notify();
+    }
+}

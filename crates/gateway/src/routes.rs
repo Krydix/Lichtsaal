@@ -80,6 +80,7 @@ pub(crate) fn router(core: Arc<Core>) -> Router {
         .route("/api/playback/play", api(post(playback_play)))
         .route("/api/playback/control", api(post(playback_control)))
         .route("/api/kodi/image", api(get(kodi_image)))
+        .route("/api/settings/library", api(get(library_status)))
         .route("/api/kodi/scan", api(post(kodi_scan)))
         .route("/api/kodi/availability", api(post(kodi_availability)))
         .route("/api/kodi/library/{kind}", api(get(kodi_library)))
@@ -363,6 +364,11 @@ async fn kodi_image(State(core): Shared, uri: Uri) -> ApiResult {
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; sandbox"));
     Ok(response)
+}
+
+async fn library_status(State(core): Shared) -> ApiResult {
+    let Some(switch) = &core.switch else { return Ok(not_found()) };
+    Ok(ok_json(&switch.local().folder_status(false).await?))
 }
 
 async fn kodi_scan(State(core): Shared) -> ApiResult {

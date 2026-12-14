@@ -43,7 +43,7 @@ fn public_art(source: &str) -> Option<url::Url> {
     .then_some(url)
 }
 
-async fn fetch(source: &str, http: &reqwest::Client, player: &dyn gateway::Player) -> Option<Artwork> {
+pub(crate) async fn fetch(source: &str, http: &reqwest::Client, player: &dyn gateway::Player) -> Option<Artwork> {
     let local = source.strip_prefix("/api/kodi/image?").and_then(|query| {
         url::form_urlencoded::parse(query.as_bytes())
             .find(|(k, _)| k == "url")

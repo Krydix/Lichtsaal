@@ -5,6 +5,8 @@
 //! `kodi::normalize_kodi_item`), so the web UI does not care which player
 //! is active. [`SwitchPlayer`] picks between this player and Kodi.
 
+pub mod folders;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -41,6 +43,9 @@ const VIDEO_EXTENSIONS: [&str; 7] = ["mkv", "mp4", "m4v", "avi", "mov", "webm", 
 const SKIPPED_FOLDERS: [&str; 8] =
     ["sample", "samples", "extras", "featurettes", "trailers", "behind the scenes", "subs", "subtitles"];
 const SCAN_TTL: Duration = Duration::from_secs(5);
+// Walking a mounted share on every browse or play would dominate latency.
+// Explicit scans, source changes and finished imports always bypass this cache.
+const MULTI_FOLDER_TTL: Duration = Duration::from_secs(60);
 const WATCH_SAVE_INTERVAL: Duration = Duration::from_secs(10);
 /// A failed (or empty) metadata lookup is retried after this long.
 const METADATA_RETRY_SECONDS: u64 = 600;
@@ -180,7 +185,7 @@ impl std::fmt::Debug for LocalConfig {
 // Name parsing (pure)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct ParsedName {
     title: String,
     year: Option<i64>,
@@ -410,8 +415,10 @@ fn is_video(path: &Path) -> bool {
 // Library scan (blocking)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Movie {
+    #[serde(skip)]
+    offline: bool,
     added: u64,
     id: i64,
     /// Library-relative folder (or loose file); identifies the movie in
@@ -421,7 +428,7 @@ struct Movie {
     name: ParsedName,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Episode {
     added: u64,
     id: i64,
@@ -433,23 +440,34 @@ struct Episode {
     title_hint: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Show {
+    #[serde(skip)]
+    offline: bool,
     id: i64,
     key: String,
-    folder: PathBuf,
     name: ParsedName,
     /// Sorted by (season, episode).
     episodes: Vec<Episode>,
 }
 
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Library {
+    #[serde(skip)]
+    sources: Vec<folders::Status>,
+    #[serde(skip)]
+    scanned: u64,
+    #[serde(skip)]
+    managed_online: bool,
     movies: Vec<Movie>,
     shows: Vec<Show>,
 }
 
 impl Library {
+    fn ttl(&self) -> Duration {
+        if self.sources.is_empty() { SCAN_TTL } else { MULTI_FOLDER_TTL }
+    }
+
     fn movie(&self, id: i64) -> Option<&Movie> {
         self.movies.iter().find(|movie| movie.id == id)
     }
@@ -556,6 +574,7 @@ fn scan_movies(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Movie> {
                 videos.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
                 let Some((file, _)) = videos.into_iter().next() else { continue };
                 movies.push(Movie {
+                    offline: false,
                     id: 0,
                     key: relative_key(&path, library_dir),
                     added: added(&file),
@@ -565,6 +584,7 @@ fn scan_movies(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Movie> {
             }
             Some(EntryKind::File(_)) if is_video(&path) && !is_sample(file_stem(&path)) => {
                 movies.push(Movie {
+                    offline: false,
                     id: 0,
                     key: relative_key(&path, library_dir),
                     name: parse_name(file_stem(&path)),
@@ -618,7 +638,7 @@ fn scan_shows(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Show> {
                 title_hint,
             })
             .collect();
-        shows.push(Show { id: 0, key, folder: path, name: parse_name(&name), episodes });
+        shows.push(Show { offline: false, id: 0, key, name: parse_name(&name), episodes });
     }
     shows
 }
@@ -651,12 +671,7 @@ fn assign_ids(keys: &[String], hash: impl Fn(&str) -> i64) -> HashMap<String, i6
     ids
 }
 
-fn scan_library(library_dir: &Path, movies_folder: &str, series_folder: &str) -> Library {
-    let Ok(root) = std::fs::canonicalize(library_dir) else { return Library::default() };
-    let mut library = Library {
-        movies: scan_movies(&library_dir.join(movies_folder), library_dir, &root),
-        shows: scan_shows(&library_dir.join(series_folder), library_dir, &root),
-    };
+fn assign_library_ids(mut library: Library) -> Library {
     let mut keys: Vec<String> = library.movies.iter().map(|movie| format!("movie:{}", movie.key)).collect();
     for show in &library.shows {
         keys.push(format!("show:{}", show.key));
@@ -910,7 +925,7 @@ impl View<'_> {
                 "playcount": playcount,
                 "resume": resume,
                 "art": art(&[("poster", poster), ("fanart", fanart)]),
-                "file": movie.file.to_string_lossy(),
+                "offline": movie.offline,
                 "uniqueid": unique_id(&movie.name, metadata),
             }),
             LibraryKind::Movies,
@@ -960,7 +975,7 @@ impl View<'_> {
                 "season": seasons.len(),
                 "episode": show.episodes.len(),
                 "watchedepisodes": watched,
-                "file": show.folder.to_string_lossy(),
+                "offline": show.offline,
                 "uniqueid": unique_id(&show.name, metadata),
             }),
             LibraryKind::TvShows,
@@ -1001,20 +1016,22 @@ impl View<'_> {
                 "episode": episode.episode,
                 "showtitle": display_title(&show.name, show_metadata),
                 "tvshowid": show.id,
-                "file": episode.file.to_string_lossy(),
+                "offline": show.offline,
             }),
             LibraryKind::Episodes,
         )
     }
 
     /// The fields the catalog matchers in `kodi.rs` look at.
-    fn match_item(&self, kind: &str, name: &ParsedName, file: &Path) -> Value {
+    fn match_item(&self, kind: &str, name: &ParsedName, offline: bool) -> Value {
+        if offline {
+            return Value::Null;
+        }
         let metadata = self.title_metadata(kind, name);
         let mut item = json!({
             "uniqueid": unique_id(name, metadata),
             "title": name.title,
             "originaltitle": metadata.map_or("", |metadata| metadata.title.as_str()),
-            "file": file.to_string_lossy(),
         });
         if let Some(year) = name.year.or_else(|| metadata.and_then(|metadata| metadata.year)) {
             item["year"] = json!(year);
@@ -1049,7 +1066,6 @@ struct Current {
 #[derive(Default)]
 struct ScanCache {
     cached: Option<(Instant, Arc<Library>)>,
-    generation: u64,
 }
 
 struct Inner {
@@ -1060,7 +1076,7 @@ struct Inner {
     series_folder: String,
     output: Option<Arc<dyn VideoOutput>>,
     metadata_source: RwLock<Option<Arc<dyn MetadataSource>>>,
-    scan: Mutex<ScanCache>,
+    scan: tokio::sync::Mutex<ScanCache>,
     // Lock order: `current`, then `watch`, then `metadata`.
     current: Mutex<Option<Current>>,
     watch: Mutex<WatchFile>,
@@ -1088,7 +1104,7 @@ impl LocalPlayer {
                 series_folder: config.series_folder,
                 output: config.output,
                 metadata_source: RwLock::new(config.metadata),
-                scan: Mutex::new(ScanCache::default()),
+                scan: tokio::sync::Mutex::new(ScanCache::default()),
                 current: Mutex::new(None),
                 watch: Mutex::new(watch),
                 metadata: Mutex::new(metadata),
@@ -1118,7 +1134,8 @@ impl LocalPlayer {
         let (show, previous) = library.episode(id)?;
         let index = show.episodes.iter().position(|e| e.id == id)?;
         let next = show.episodes.get(index + 1)?;
-        if previous.season == 0
+        if show.offline
+            || previous.season == 0
             || !((next.season == previous.season && next.episode == previous.episode + 1)
                 || (next.season == previous.season + 1 && next.episode == 1))
         {
@@ -1157,27 +1174,20 @@ impl Inner {
         self.output.as_ref().ok_or_else(|| anyhow!(HEADLESS_ERROR))
     }
 
-    async fn library(&self) -> Result<Arc<Library>> {
-        let generation = {
-            let cache = self.scan.lock();
-            if let Some((at, library)) = &cache.cached
-                && at.elapsed() < SCAN_TTL
-            {
-                return Ok(library.clone());
-            }
-            cache.generation
-        };
-        let (library_dir, movies, series) =
-            (self.library_dir.clone(), self.movies_folder.clone(), self.series_folder.clone());
-        let library = tokio::task::spawn_blocking(move || scan_library(&library_dir, &movies, &series))
-            .await
-            .map_err(|_| anyhow!("Unable to read the library folder."))?;
-        let library = Arc::new(library);
-        let mut cache = self.scan.lock();
-        // A scan that started before an invalidation may already be stale.
-        if cache.generation == generation {
-            cache.cached = Some((Instant::now(), library.clone()));
+    async fn library(self: &Arc<Self>) -> Result<Arc<Library>> {
+        // Coalesce concurrent movie, series and catalog requests into one disk walk.
+        let mut cache = self.scan.lock().await;
+        if let Some((at, library)) = &cache.cached
+            && at.elapsed() < library.ttl()
+        {
+            return Ok(library.clone());
         }
+        let inner = self.clone();
+        let library = tokio::task::spawn_blocking(move || inner.scan_folders())
+            .await
+            .map_err(|_| anyhow!("Unable to read the library folder."))??;
+        let library = Arc::new(library);
+        cache.cached = Some((Instant::now(), library.clone()));
         Ok(library)
     }
 
@@ -1354,7 +1364,7 @@ impl Inner {
         true
     }
 
-    async fn play_item(&self, kind: LibraryKind, id: i64, resume: bool) -> Result<()> {
+    async fn play_item(self: &Arc<Self>, kind: LibraryKind, id: i64, resume: bool) -> Result<()> {
         let output = self.output()?.clone();
         let library = self.library().await?;
         let unknown = || anyhow!("Unknown library item.");
@@ -1419,6 +1429,9 @@ impl Inner {
             }
             LibraryKind::TvShows => return Err(unknown()),
         };
+        let managed = self.library_dir.clone();
+        let watch_key = key.clone();
+        let file = tokio::task::spawn_blocking(move || library.playable_path(&watch_key, &file, &managed)).await??;
         let changed = self.finish_current(&output.state(), false);
         let start = if resume { self.watch.lock().items.get(&key).map_or(0.0, |entry| entry.position) } else { 0.0 };
         let played = output.play(&file.to_string_lossy(), Some(&title), start);
@@ -1448,11 +1461,11 @@ impl Inner {
     // --- catalog matching -----------------------------------------------------
 
     fn movie_match_items(&self, library: &Library) -> Vec<Value> {
-        self.view(|view| library.movies.iter().map(|movie| view.match_item("movie", &movie.name, &movie.file)).collect())
+        self.view(|view| library.movies.iter().map(|movie| view.match_item("movie", &movie.name, movie.offline)).collect())
     }
 
     fn show_match_items(&self, library: &Library) -> Vec<Value> {
-        self.view(|view| library.shows.iter().map(|show| view.match_item("tv", &show.name, &show.folder)).collect())
+        self.view(|view| library.shows.iter().map(|show| view.match_item("tv", &show.name, show.offline)).collect())
     }
 }
 
@@ -1638,9 +1651,8 @@ impl Player for LocalPlayer {
     }
 
     async fn scan_library(&self) -> Result<()> {
-        let mut cache = self.inner.scan.lock();
-        cache.cached = None;
-        cache.generation += 1;
+        self.inner.scan.lock().await.cached = None;
+        self.inner.library().await?;
         Ok(())
     }
 
@@ -1705,10 +1717,17 @@ impl Player for LocalPlayer {
         let library = inner.library().await?;
         let unavailable = Availability { available: false, item_type: String::new(), item_id: 0 };
 
+        // Relative import hints only describe managed files. Never compare a
+        // remote hint against the absolute path of a Mac or network folder.
+        let matches_import = |file: &Path, paths: &[String]| {
+            file.strip_prefix(&inner.library_dir).is_ok_and(|relative| {
+                kodi_path_matches(&format!("/{}", relative.display()), paths)
+            })
+        };
         if media_type == "movie" {
             let items = inner.movie_match_items(&library);
             let found = library.movies.iter().zip(&items).find(|(movie, item)| {
-                matches_title(item) || kodi_path_matches(&movie.file.to_string_lossy(), &relative_paths)
+                !movie.offline && (matches_title(item) || matches_import(&movie.file, &relative_paths))
             });
             return Ok(match found {
                 Some((movie, _)) => Availability { available: true, item_type: "movie".into(), item_id: movie.id },
@@ -1717,13 +1736,13 @@ impl Player for LocalPlayer {
         }
 
         let items = inner.show_match_items(&library);
-        let show = library.shows.iter().zip(&items).find(|(_, item)| matches_title(item)).map(|(show, _)| show);
+        let show = library.shows.iter().zip(&items).find(|(show, item)| !show.offline && matches_title(item)).map(|(show, _)| show);
         // Without a matching show only the imported file paths can prove
         // that the episodes are there.
         let candidates: Vec<&Episode> = match show {
             Some(show) => show.episodes.iter().collect(),
             None if relative_paths.is_empty() => Vec::new(),
-            None => library.shows.iter().flat_map(|show| &show.episodes).collect(),
+            None => library.shows.iter().filter(|s| !s.offline).flat_map(|show| &show.episodes).collect(),
         };
         let wanted = |value: i64, key: &str| same_number(Some(&json!(value)), scope.get(key));
         let matching: Vec<&Episode> = match scope["kind"].as_str() {
@@ -1737,7 +1756,7 @@ impl Player for LocalPlayer {
         let paths_visible = relative_paths.iter().all(|relative_path| {
             matching
                 .iter()
-                .any(|episode| kodi_path_matches(&episode.file.to_string_lossy(), std::slice::from_ref(relative_path)))
+                .any(|episode| matches_import(&episode.file, std::slice::from_ref(relative_path)))
         });
         Ok(match matching.first() {
             Some(first) if paths_visible => {

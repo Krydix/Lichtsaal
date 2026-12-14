@@ -44,7 +44,8 @@
                 ><i v-if="item.watched"><UiIcon name="check" /></i
                 ><b v-if="item.progress" :style="{ width: item.progress * 100 + '%' }" /></span
             ><strong>{{ item.title }}</strong
-            ><small>{{ item.year || (item.episode ? `${item.episode} episodes` : "") }}</small>
+            ><small v-if="item.offline">Offline</small
+            ><small v-else>{{ item.year || (item.episode ? `${item.episode} episodes` : "") }}</small>
         </button>
     </div>
 </template>
@@ -60,6 +61,7 @@ const shelves = computed(() => {
     const active = [],
         recent = [];
     for (const item of props.items) {
+        if (item.offline) continue;
         if (item.nextEpisode || item.progress)
             active.push({ item, episode: item.nextEpisode, time: time(item, "lastPlayed", "lastplayed") });
         const added = time(item, "addedAt", "dateadded");

@@ -550,9 +550,12 @@
                                 </p>
                                 <p class="genre-list">{{ selectedItem.genre?.join(" · ") }}</p>
                                 <p class="detail-plot">{{ selectedItem.plot || "No description available." }}</p>
+                                <p v-if="selectedItem.offline" class="muted">
+                                    Offline · Reconnect the drive and scan the library.
+                                </p>
                                 <div class="button-row detail-actions">
                                     <button
-                                        v-if="libraryType === 'movies'"
+                                        v-if="libraryType === 'movies' && !selectedItem.offline"
                                         class="button primary"
                                         @click="playKodiItem(selectedItem, selectedItem.progress > 0)"
                                     >
@@ -563,7 +566,9 @@
                                         }}
                                     </button>
                                     <button
-                                        v-if="libraryType === 'movies' && selectedItem.progress"
+                                        v-if="
+                                            libraryType === 'movies' && selectedItem.progress && !selectedItem.offline
+                                        "
                                         class="button secondary"
                                         @click="playKodiItem(selectedItem, false)"
                                     >
@@ -605,6 +610,7 @@
                                     >
                                         <button
                                             class="episode-main"
+                                            :disabled="episode.offline"
                                             @click="playKodiItem(episode, episode.progress > 0)"
                                         >
                                             <span class="episode-number">E{{ episode.episode }}</span
@@ -620,7 +626,7 @@
                                             ><span class="episode-play"><UiIcon name="play" class="solid" /></span>
                                         </button>
                                         <button
-                                            v-if="episode.progress"
+                                            v-if="episode.progress && !episode.offline"
                                             class="episode-restart"
                                             :aria-label="'Start over ' + episode.title"
                                             @click="playKodiItem(episode, false)"
@@ -844,6 +850,7 @@
                     :player-error="playerError"
                     :focus-vpn="settingsReturn === 'request-browser'"
                     @choose-player="choosePlayer"
+                    @scanned="invalidate"
                     @notify="showToast"
                     @refresh="refreshStatus"
                     @reload-home="loadHome"

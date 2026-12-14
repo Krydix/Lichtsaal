@@ -100,7 +100,12 @@ pub(crate) fn ensure_directory(root: &Path, relative: &str) -> Result<PathBuf, S
     if !root.is_absolute() {
         return Err("library root is not absolute".to_string());
     }
-    fs::DirBuilder::new().recursive(true).mode(0o750).create(root).map_err(|error| format!("create library root: {}", describe(&error)))?;
+    // Never recreate the parent of an unmounted library.
+    if let Err(error) = builder.create(root)
+        && error.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(format!("create library root: {}", describe(&error)));
+    }
     if !real_directory(root).map_err(|error| format!("inspect library root: {}", describe(&error)))? {
         return Err("library root must be a real directory, not a symlink".to_string());
     }
@@ -227,6 +232,8 @@ mod tests {
     fn directories_are_created_without_following_symlinks() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("library");
+        assert!(ensure_directory(&directory.path().join("unmounted/library"), "Movies").is_err());
+        assert!(!directory.path().join("unmounted").exists());
         assert_eq!(ensure_directory(&root, "Movies/Arrival").unwrap(), root.join("Movies/Arrival"));
         assert_eq!(ensure_directory(&root, "").unwrap(), root);
         let outside = directory.path().join("outside");

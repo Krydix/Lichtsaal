@@ -1,5 +1,6 @@
 //! Video surface plus transport controls for the built-in player.
 
+use crate::desktop::{Desktop, Event, Services};
 use crate::frames::{self, Picture, Update};
 use crate::pairing::{self, Camera, Card};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
@@ -22,7 +23,75 @@ const BAR_LINGER: Duration = Duration::from_secs(3);
 /// How long a short message such as the new volume stays on screen.
 const NOTICE_LINGER: Duration = Duration::from_secs(2);
 
+/// Independent of playback activity, which is discarded on every idle frame.
+#[derive(Default)]
+struct ProjectorCursor {
+    activation: Option<gpui::Subscription>,
+    outside: bool,
+    deadline: Option<Instant>,
+    pending: bool,
+    hidden: bool,
+}
+
+impl ProjectorCursor {
+    fn wake(&mut self) {
+        self.deadline = None;
+        if self.hidden {
+            self.hidden = false;
+            set_pointer_hidden(false);
+        }
+    }
+
+    fn time_left(&mut self, now: Instant) -> Duration {
+        self.deadline.get_or_insert(now + BAR_LINGER).saturating_duration_since(now)
+    }
+
+    fn update(&mut self, eligible: bool, window: &mut Window, cx: &mut Context<PlayerView>) {
+        self.activation.get_or_insert_with(|| {
+            cx.observe_window_activation(window, |v, _, cx| {
+                v.projector_cursor.wake();
+                cx.notify();
+            })
+        });
+        if !eligible {
+            self.wake();
+            return;
+        }
+        let delay = self.time_left(Instant::now());
+        if delay.is_zero() {
+            if !self.hidden {
+                set_pointer_hidden(true);
+                self.hidden = true;
+            }
+        } else if !self.pending {
+            // Static and Reduce Motion scenes may not draw again. Keep at most
+            // one wakeup scheduled, even through a burst of pointer events.
+            self.pending = true;
+            let timer = cx.background_executor().timer(delay);
+            cx.spawn(async move |view, cx| {
+                timer.await;
+                let _ = view.update(cx, |v, cx| {
+                    v.projector_cursor.pending = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+}
+
+fn set_pointer_hidden(_hidden: bool) {
+    #[cfg(target_os = "macos")]
+    // SAFETY: a class method taking one BOOL, called on the main thread.
+    unsafe {
+        let _: () = objc2::msg_send![objc2::class!(NSCursor), setHiddenUntilMouseMoves: _hidden];
+    }
+}
+
 pub struct PlayerView {
+    desktop: Option<gpui::Entity<Desktop>>,
+    desktop_mode: bool,
+    browsing: bool,
     player: Option<Player>,
     error: Option<String>,
     /// Where the remote and library are reachable from a browser or phone.
@@ -47,6 +116,7 @@ pub struct PlayerView {
     activity: Option<Instant>,
     /// Where the pointer last was, to tell real movement from re-sent positions.
     pointer: Option<Point<Pixels>>,
+    projector_cursor: ProjectorCursor,
     bar_visible: bool,
     /// Where the left button went down on the picture; moving from there drags the window.
     drag_from: Option<Point<Pixels>>,
@@ -81,7 +151,7 @@ fn qr_image(text: &str) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(smallvec![Frame::new(buffer)])))
 }
 
-fn clock(seconds: f64) -> String {
+pub(crate) fn clock(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
     let (hours, minutes, secs) = (total / 3600, total / 60 % 60, total % 60);
     if hours > 0 { format!("{hours}:{minutes:02}:{secs:02}") } else { format!("{minutes}:{secs:02}") }
@@ -94,8 +164,35 @@ impl PlayerView {
         address: Option<String>,
         codes: Option<(String, String)>,
         scene: Option<tokio::sync::watch::Receiver<crate::browse::Scene>>,
+        services: Option<Services>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus = cx.focus_handle();
+        let desktop = services.map(|services| {
+            let desktop = cx.new(|_| Desktop::new(services, focus.clone()));
+            cx.subscribe(&desktop, |view, _, event: &Event, cx| {
+                match event {
+                    Event::Theatre => {
+                        view.desktop_mode = false;
+                        view.browsing = false;
+                        view.camera = Camera::Home;
+                    }
+                    Event::Watch => view.browsing = false,
+                    Event::Open(path) => {
+                        if let Some(player) = &view.player {
+                            match player.play(&path.to_string_lossy(), None, 0., None) {
+                                Ok(()) => view.browsing = false,
+                                Err(e) => view.notice = Some((e.to_string(), Instant::now())),
+                            }
+                        }
+                    }
+                    Event::Error(e) => view.notice = Some((e.clone(), Instant::now())),
+                }
+                cx.notify();
+            })
+            .detach();
+            desktop
+        });
         let code = address.as_ref().zip(codes.as_ref()).and_then(|(url, (remote, _))| qr_image(&format!("{url}/#pair={remote}")));
         if let Some(mut updates) = scene {
             cx.spawn(async move |view, cx| {
@@ -127,6 +224,14 @@ impl PlayerView {
                                     if let Some(problem) = &update.error {
                                         v.notice = Some((problem.clone(), Instant::now()));
                                     }
+                                    if v.desktop_mode && update.state.active != v.latest.state.active {
+                                        v.browsing = false;
+                                        if let Some(desktop) = &v.desktop {
+                                            desktop.update(cx, |d, cx| {
+                                                d.playback_changed(update.state.active, cx);
+                                            });
+                                        }
+                                    }
                                     v.latest = update;
                                     cx.notify();
                                 })
@@ -141,6 +246,9 @@ impl PlayerView {
             }
         }
         Self {
+            desktop,
+            desktop_mode: false,
+            browsing: false,
             player,
             error,
             address,
@@ -159,16 +267,18 @@ impl PlayerView {
             painted: None,
             activity: None,
             pointer: None,
+            projector_cursor: ProjectorCursor::default(),
             bar_visible: true,
             drag_from: None,
             seen: None,
             notice: None,
-            focus: cx.focus_handle(),
+            focus,
         }
     }
 
     /// Brings the play bar back and restarts its hide countdown.
     fn wake(&mut self, cx: &mut Context<Self>) {
+        self.projector_cursor.wake();
         self.activity = Some(Instant::now());
         if !self.bar_visible {
             cx.notify();
@@ -191,7 +301,8 @@ impl PlayerView {
 
     fn pointer_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The same position can arrive again after a redraw; only real movement counts.
-        if self.pointer.replace(event.position) != Some(event.position) {
+        self.projector_cursor.outside = false;
+        if self.pointer.replace(event.position) != Some(event.position) && !self.desktop_visible() {
             self.wake(cx);
         }
         // The move starts on the first movement rather than on the press, so a double
@@ -216,21 +327,44 @@ impl PlayerView {
         }
     }
 
-    /// Hides the mouse pointer until it next moves, if it is resting on this window.
-    fn hide_pointer(&self, window: &Window) {
+    fn owns_pointer(window: &Window) -> bool {
         let (at, size) = (window.mouse_position(), window.viewport_size());
-        let inside = at.x >= px(0.0) && at.y >= px(0.0) && at.x < size.width && at.y < size.height;
-        if !inside || !window.is_window_active() {
-            return;
-        }
-        #[cfg(target_os = "macos")]
-        // SAFETY: a class method taking one BOOL, called on the main thread during a draw.
-        unsafe {
-            let _: () = objc2::msg_send![objc2::class!(NSCursor), setHiddenUntilMouseMoves: true];
+        window.is_window_active() && at.x >= px(0.) && at.y >= px(0.) && at.x < size.width && at.y < size.height
+    }
+
+    fn show_desktop(&mut self, tracks: bool, cx: &mut Context<Self>) {
+        if let Some(desktop) = &self.desktop {
+            set_pointer_hidden(false);
+            self.projector.skip_intro();
+            self.drag_from = None;
+            self.desktop_mode = true;
+            self.browsing = self.latest.state.active;
+            desktop.update(cx, |d, cx| {
+                d.playing = self.latest.state.active;
+                if tracks {
+                    d.tracks(cx);
+                } else {
+                    d.browse(cx);
+                }
+            });
+            cx.notify();
         }
     }
 
+    fn desktop_visible(&self) -> bool {
+        self.desktop_mode && (self.browsing || !self.latest.state.active) && self.scene.next.is_none()
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.desktop_visible()
+            && let Some(desktop) = &self.desktop
+        {
+            if event.keystroke.modifiers.platform && event.keystroke.key == "f" {
+                window.focus(&self.focus, cx);
+            }
+            desktop.update(cx, |d, cx| d.key(event, window, cx));
+            return;
+        }
         // Shortcuts such as Cmd+M belong to the system, not to the player.
         let held = &event.keystroke.modifiers;
         if held.platform || held.control || held.alt {
@@ -243,15 +377,30 @@ impl PlayerView {
             return;
         }
         match key {
+            "enter" if !self.latest.state.active && !self.show_admin && self.scene.display.browse.is_none() => {
+                return self.show_desktop(false, cx);
+            }
+            "escape" if self.desktop_mode && self.latest.state.active && !window.is_fullscreen() => return self.show_desktop(false, cx),
             "p" if !self.latest.state.active => {
                 self.show_admin = !self.show_admin;
                 cx.notify();
+                return;
+            }
+            "s" if self.desktop_mode && self.latest.state.active => {
+                if let Some(d) = &self.desktop {
+                    d.update(cx, |d, cx| d.stop(cx));
+                }
                 return;
             }
             "f" => return window.toggle_fullscreen(),
             "escape" if window.is_fullscreen() => return window.toggle_fullscreen(),
             _ => {}
         }
+        self.transport(key, cx);
+    }
+
+    fn transport(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.wake(cx);
         let Some(player) = &self.player else { return };
         let state = player.playback();
         if !state.active {
@@ -273,6 +422,50 @@ impl PlayerView {
         }
         .map(|text| (text, Instant::now()));
         cx.notify();
+    }
+
+    fn desktop_controls(&self, state: &PlayerState, window: &Window, cx: &Context<Self>) -> Div {
+        let button = |title: &'static str| {
+            div()
+                .id(title)
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .cursor_pointer()
+                .bg(rgba(0x191919ef))
+                .text_color(rgb(0xfafafa))
+                .text_sm()
+                .hover(|s| s.bg(rgb(0x444444)))
+                .active(|s| s.opacity(0.65))
+                .child(title)
+        };
+        let mut controls = div()
+            .absolute()
+            .bottom(px(BAR_HEIGHT + 8.))
+            .left_3()
+            .right_3()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .child(button("‹  Browse").on_click(cx.listener(|v, _, _, cx| v.show_desktop(false, cx))))
+            .child(button("Stop").on_click(cx.listener(|v, _, _, cx| {
+                if let Some(d) = &v.desktop {
+                    d.update(cx, |d, cx| d.stop(cx));
+                }
+            })))
+            .child(button("Playback").on_click(cx.listener(|v, _, _, cx| v.show_desktop(true, cx))));
+        for (label, key) in [
+            ("−10 s", "left"),
+            ("+10 s", "right"),
+            ("−", "down"),
+            (if state.muted { "Unmute" } else { "Mute" }, "m"),
+            ("+", "up"),
+        ] {
+            controls = controls.child(button(label).on_click(cx.listener(move |v, _, _, cx| v.transport(key, cx))));
+        }
+        controls.child(
+            button(if window.is_fullscreen() { "Window" } else { "Full screen" }).on_click(|_, window, _| window.toggle_fullscreen()),
+        )
     }
 
     fn bar_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -353,10 +546,13 @@ impl Render for PlayerView {
         let display = &self.scene.display;
         let sharing = waiting.is_none() && !self.show_admin && self.scene.next.is_none()
             && display.phones > 0 && display.browse.is_some();
-        let live = self.latest.picture.is_some() || sharing;
+        // Desktop playback is already inside the theatre, even while mpv buffers.
+        let sharing = sharing && !self.desktop_mode;
+        let live = self.latest.picture.is_some() || sharing || (self.desktop_mode && state.active);
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width), f32::from(size.height));
-        let reduced = cx.reduce_motion() || ((!live || !matches!(self.camera, Camera::Inside)) && pairing::reduce_motion());
+        let reduced =
+            self.desktop_mode || cx.reduce_motion() || ((!live || !matches!(self.camera, Camera::Inside)) && pairing::reduce_motion());
         // Presence alone stays at home. A stream needs a picture, regardless of duration.
         let view = if live {
             pairing::View::Live
@@ -365,7 +561,8 @@ impl Render for PlayerView {
         } else {
             pairing::View::Home
         };
-        if matches!(view, pairing::View::Home) && self.last_picture.is_none() && self.last_share.is_none() {
+        let at_home = matches!(view, pairing::View::Home);
+        if at_home && self.last_picture.is_none() && self.last_share.is_none() {
             // No still to retreat from after a separate prompt such as Up Next.
             self.camera = Camera::Home;
         }
@@ -417,6 +614,7 @@ impl Render for PlayerView {
         }
         // Loading, metadata updates and the camera move are not requests for
         // controls. Discard earlier activity so the bar cannot flash on landing.
+        let desktop_visible = self.desktop_visible();
         let was_visible = self.bar_visible;
         let has_video = self.latest.picture.is_some();
         if !state.active || shot.is_some() || self.seen.as_ref().is_none_or(|(prev, _)| !prev.active || state.title != prev.title) {
@@ -426,9 +624,13 @@ impl Render for PlayerView {
         }
         self.seen = Some((state.clone(), Instant::now()));
         let requested = self.activity.is_some_and(|at| at.elapsed() < BAR_LINGER);
-        self.bar_visible = show_controls(&state, shot.is_some(), has_video, requested);
-        if (was_visible || shot.is_some()) && !self.bar_visible && has_video {
-            self.hide_pointer(window);
+        self.bar_visible = !desktop_visible
+            && (show_controls(&state, shot.is_some(), has_video, requested) || (self.desktop_mode && state.active && requested));
+        let owns_pointer = !self.projector_cursor.outside && Self::owns_pointer(window);
+        let home = !self.desktop_mode && !state.active && self.error.is_none() && at_home && shot.is_none();
+        self.projector_cursor.update(home && owns_pointer, window, cx);
+        if (was_visible || shot.is_some()) && !self.bar_visible && !desktop_visible && has_video && owns_pointer {
+            set_pointer_hidden(true);
         }
         let stage = div()
             .relative()
@@ -459,6 +661,7 @@ impl Render for PlayerView {
             None => content,
         };
         let stage = match (picture, &self.error, shared) {
+            _ if desktop_visible => div().size_full().children(self.desktop.clone()),
             (Some(picture), _, _) => stage.child(project(video(picture, mono, self.return_gray.as_ref()))),
             (_, Some(error), _) => stage.child(div().text_color(rgb(0xff8a80)).child(error.clone())),
             (_, _, Some(page)) => {
@@ -500,6 +703,32 @@ impl Render for PlayerView {
                     .children(self.address.clone().map(|address| div().mt_3().text_sm().text_color(rgb(0x6b727c)).child(address))),
             ),
         };
+
+        let target = (!self.desktop_mode
+            && self.desktop.is_some()
+            && self.error.is_none()
+            && !state.active
+            && !sharing
+            && !self.show_admin
+            && self.scene.next.is_none()
+            && shot.is_none())
+        .then(|| {
+            let (x, y, width, height) = pairing::screen_rect(w, h);
+            div()
+                .id("browse-on-mac")
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(width))
+                .h(px(height))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .rounded_xl()
+                .border_1()
+                .border_color(rgba(0xffffff00))
+                .when(!self.projector_cursor.hidden, |s| s.hover(|s| s.border_color(rgba(0xffffff90))))
+                .on_click(cx.listener(|v, _, _, cx| v.show_desktop(false, cx)))
+        });
 
         // Laid over the picture, so showing and hiding it never resizes the video.
         let bar = div()
@@ -565,9 +794,17 @@ impl Render for PlayerView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::pointer_moved))
+            .on_mouse_exit(cx.listener(|v, _, _, cx| {
+                v.pointer = None;
+                v.projector_cursor.outside = true;
+                v.projector_cursor.wake();
+                cx.notify();
+            }))
             .child(stage)
+            .children(target)
             .children(notice)
             .children(self.bar_visible.then_some(bar))
+            .children((self.desktop_mode && self.bar_visible).then(|| self.desktop_controls(&state, window, cx)))
             .children(((state.active || sharing) && display.invite).then(|| {
                 div()
                     .absolute()
@@ -588,6 +825,17 @@ impl Render for PlayerView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_redraws_do_not_postpone_cursor_hiding_but_input_does() {
+        let start = Instant::now();
+        let mut cursor = ProjectorCursor::default();
+        assert_eq!(cursor.time_left(start), BAR_LINGER);
+        assert_eq!(cursor.time_left(start + Duration::from_secs(2)), Duration::from_secs(1));
+        assert!(cursor.time_left(start + BAR_LINGER).is_zero());
+        cursor.wake();
+        assert_eq!(cursor.time_left(start + BAR_LINGER), BAR_LINGER);
+    }
 
     #[test]
     fn controls_are_hidden_during_the_move_and_until_requested() {

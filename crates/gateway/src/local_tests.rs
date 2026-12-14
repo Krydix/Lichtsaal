@@ -356,11 +356,13 @@ async fn scans_the_documented_layout_and_tolerates_odd_ones() {
         ["Big Film", "File Tagged", "Inside Link", "Loose Movie", "The Matrix", "Old Film", "Some Film"]
     );
     let by_title = |title: &str| movies.iter().find(|movie| movie["title"] == title).unwrap();
-    assert_eq!(by_title("The Matrix")["file"], json!(fixture.abs(MATRIX)));
+    let index = player.inner.library().await.unwrap();
+    let file = |name| index.movie(by_title(name)["id"].as_i64().unwrap()).unwrap().file.clone();
+    assert_eq!(file("The Matrix"), fixture.library.join(MATRIX));
     assert_eq!(by_title("The Matrix")["uniqueid"], json!({ "tmdb": "603" }));
     assert_eq!(by_title("Some Film")["uniqueid"], json!({ "imdb": "tt1234567" }));
     assert_eq!(by_title("Some Film")["year"], json!(2020));
-    assert_eq!(by_title("Big Film")["file"], json!(fixture.abs("Movies/Big Film (2001) {tmdb=7}/Big Film (2001).mkv")));
+    assert_eq!(file("Big Film"), fixture.library.join("Movies/Big Film (2001) {tmdb=7}/Big Film (2001).mkv"));
     assert_eq!(by_title("File Tagged")["uniqueid"], json!({ "tmdb": "88" }));
     assert_eq!(by_title("Old Film")["uniqueid"], json!({}));
     assert_eq!(by_title("Loose Movie")["year"], json!(2011));
@@ -378,7 +380,7 @@ async fn scans_the_documented_layout_and_tolerates_odd_ones() {
     assert_eq!(numbers, [(0, 1, "Pilot Special"), (2, 5, "The One"), (2, 6, "large"), (3, 2, "Episode 2")]);
     let south_park = player.library_episodes(shows[1]["id"].as_i64().unwrap()).await.unwrap();
     assert_eq!(south_park.len(), 3);
-    assert_eq!(south_park[0]["file"], json!(fixture.abs(SOUTH_PARK_3)));
+    assert_eq!(index.episode(south_park[0]["id"].as_i64().unwrap()).unwrap().1.file, fixture.library.join(SOUTH_PARK_3));
 }
 
 #[tokio::test]
@@ -434,7 +436,7 @@ async fn items_without_metadata_have_the_kodi_shape() {
             "addedAt":movie["addedAt"], "lastPlayed":0,
             "movieid": id, "label": "The Matrix", "title": "The Matrix", "year": 1999, "genre": [], "plot": "",
             "runtime": 0, "playcount": 0, "resume": { "position": 0, "total": 0 }, "art": {},
-            "file": fixture.abs(MATRIX), "uniqueid": { "tmdb": "603" },
+            "offline": false, "uniqueid": { "tmdb": "603" },
             "id": id, "type": "movies", "poster": "", "fanart": "", "watched": false, "progress": 0
         })
     );
@@ -452,7 +454,7 @@ async fn items_without_metadata_have_the_kodi_shape() {
             "addedAt":details["addedAt"], "recentEpisode":details["recentEpisode"], "lastPlayed":null, "nextEpisode":null,
             "tvshowid": show_id, "label": "South Park", "title": "South Park", "year": 0, "genre": [], "plot": "",
             "playcount": 0, "art": {}, "season": 2, "episode": 3, "watchedepisodes": 0,
-            "file": fixture.abs("TV Shows/South Park {tmdb=2190}"), "uniqueid": { "tmdb": "2190" },
+            "offline": false, "uniqueid": { "tmdb": "2190" },
             "id": show_id, "type": "tvshows", "poster": "", "fanart": "", "watched": false, "progress": 0
         })
     );
@@ -469,7 +471,7 @@ async fn items_without_metadata_have_the_kodi_shape() {
             "episodeid": episode_id, "label": "Episode 03", "title": "Episode 03", "plot": "", "runtime": 0,
             "playcount": 0, "resume": { "position": 0, "total": 0 }, "art": {}, "thumbnail": "",
             "season": 14, "episode": 3, "showtitle": "South Park", "tvshowid": show_id,
-            "file": fixture.abs(SOUTH_PARK_3),
+            "offline": false,
             "id": episode_id, "type": "episodes", "poster": "", "fanart": "", "watched": false, "progress": 0
         })
     );
@@ -1118,7 +1120,7 @@ async fn the_built_in_player_is_the_default_and_the_choice_is_saved() {
     assert_eq!(code, 200);
     assert_eq!(library["items"][0]["title"], json!("The Matrix"));
     let id = library["items"][0]["id"].clone();
-    assert_eq!(server.get(&format!("/api/kodi/library/movies/{id}")).await.1["file"], json!(fixture.abs(MATRIX)));
+    assert!(server.get(&format!("/api/kodi/library/movies/{id}")).await.1.get("file").is_none());
     let (code, _) =
         server.send(reqwest::Method::POST, "/api/kodi/play", json!({ "type": "movies", "id": id, "resume": false })).await;
     assert_eq!(code, 200);
@@ -1478,4 +1480,88 @@ async fn passes_the_title_for_both_combined_and_separate_audio() {
         player.play_stream("http://localhost/api/stream/movie", audio, 12., Some("Kino, Teil 1")).await.unwrap();
         assert_eq!(fixture.output.calls().last().unwrap(), "play http://localhost/api/stream/movie | Kino, Teil 1 | 12");
     }
+}
+
+#[tokio::test]
+async fn additional_folders_are_private_stable_and_recover_after_disconnect() -> Result<()> {
+    use folders::{FolderKind, Folders};
+    use std::fs;
+    let fixture = Fixture::standard();
+    let managed = fixture.library.parent().unwrap();
+    let external = tempfile::tempdir()?;
+    let root = external.path().canonicalize()?;
+    let movies = root.join("Private Cinema");
+    let archive = root.join("Archive");
+    let shows = root.join("Television");
+    for folder in [&movies, &archive] {
+        fs::create_dir(folder)?;
+        fs::write(folder.join("Example (2024).mp4"), b"keep")?;
+    }
+    fs::create_dir_all(shows.join("Pilot"))?;
+    fs::write(shows.join("Pilot/Pilot S01E01.mkv"), b"episode")?;
+    let player = fixture.player();
+    let original = movie_id(&player, "The Matrix").await;
+    let mut folders = Folders::default();
+    folders.add(FolderKind::Movies, &movies, managed)?;
+    folders.add(FolderKind::Movies, &archive, managed)?;
+    folders.add(FolderKind::TvShows, &shows, managed)?;
+    assert!(folders.add(FolderKind::TvShows, &movies, managed).is_err());
+    assert!(folders.add(FolderKind::Movies, &root, managed).is_err());
+    assert!(folders.add(FolderKind::Movies, &fixture.library, managed).is_err());
+    folders.save(&fixture.data)?;
+    player.scan_library().await?;
+    assert_eq!(movie_id(&player, "The Matrix").await, original);
+    let list = player.library_movies().await?;
+    let ids: Vec<_> = list.iter().filter(|v| v["title"] == "Example").map(|v| v["id"].as_i64().unwrap()).collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    let show = player.library_tvshows().await?.into_iter().find(|v| v["title"] == "Pilot").unwrap();
+    let details = player.tvshow_details(show["id"].as_i64().unwrap()).await?;
+    assert_eq!(details["episodes"][0]["episode"], 1);
+    let status = player.folder_status(false).await?;
+    assert_eq!(status["sources"][0], json!({"kind":"movies","online":true,"count":1}));
+    assert!(!json!([status, list, details]).to_string().contains(root.to_str().unwrap()));
+    assert_eq!(player.folder_status(true).await?["sources"][0]["path"], json!(movies));
+    player.set_watched(LibraryKind::Movies, ids[0], true).await?;
+    let detached = root.join("detached");
+    fs::rename(&movies, &detached)?;
+    fs::rename(&shows, root.join("detached-shows"))?;
+    let restarted = fixture.player();
+    let series = restarted.tvshow_details(show["id"].as_i64().unwrap()).await?;
+    assert_eq!(series["offline"], true);
+    assert_eq!(series["episodes"][0]["offline"], true);
+    assert_eq!(series["recentEpisode"]["offline"], true);
+    let offline = restarted.movie_details(ids[0]).await?;
+    assert_eq!(offline["offline"], true);
+    assert_eq!(offline["watched"], true);
+    assert_eq!(restarted.movie_details(ids[1]).await?["watched"], false);
+    assert!(restarted.play_library_item(LibraryKind::Movies, ids[0], false).await.is_err());
+    fs::rename(&detached, &movies)?;
+    restarted.scan_library().await?;
+    assert_eq!(restarted.movie_details(ids[0]).await?["offline"], false);
+    restarted.play_library_item(LibraryKind::Movies, ids[0], false).await?;
+    folders.remove(&movies)?;
+    folders.save(&fixture.data)?;
+    restarted.scan_library().await?;
+    assert!(restarted.movie_details(ids[0]).await.is_err());
+    assert_eq!(fs::read(movies.join("Example (2024).mp4"))?, b"keep");
+    folders.add(FolderKind::Movies, &movies, managed)?;
+    folders.save(&fixture.data)?;
+    restarted.scan_library().await?;
+    assert_eq!(restarted.movie_details(ids[0]).await?["watched"], true);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cached_item_cannot_follow_a_replaced_file_outside_its_source() -> Result<()> {
+    let fixture = Fixture::standard();
+    let player = fixture.player();
+    let id = movie_id(&player, "The Matrix").await;
+    let path = fixture.library.join(MATRIX);
+    let outside = fixture.root.join("outside.mkv");
+    std::fs::rename(&path, &outside)?;
+    std::os::unix::fs::symlink(&outside, &path)?;
+    assert!(player.play_library_item(LibraryKind::Movies, id, true).await.is_err());
+    assert!(fixture.output.calls().is_empty());
+    Ok(())
 }

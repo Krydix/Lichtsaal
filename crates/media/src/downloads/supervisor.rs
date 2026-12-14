@@ -538,7 +538,25 @@ pub(super) fn initial_progress_at(download: &Download, now: DateTime<Utc>, stall
 
 pub(super) fn ensure_private_directory(path: &Path) -> AppResult<()> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(path).map_err(|error| AppError::invalid(format!("create torrent data directory: {}", error.kind())))?;
+    // A missing parent can be a disconnected managed drive. Never recreate it.
+    match std::fs::create_dir(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
+        Err(e) => return Err(AppError::invalid(format!("create torrent data directory: {}", e.kind()))),
+    }
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
         .map_err(|error| AppError::invalid(format!("protect torrent data directory: {}", error.kind())))
+}
+
+
+#[cfg(test)]
+#[test]
+fn disconnected_storage_is_not_recreated_and_symlinks_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("unmounted");
+    assert!(ensure_private_directory(&missing.join("torrents")).is_err());
+    assert!(!missing.exists());
+    let linked = dir.path().join("linked");
+    std::os::unix::fs::symlink(dir.path(), &linked).unwrap();
+    assert!(ensure_private_directory(&linked).is_err());
 }

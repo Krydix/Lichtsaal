@@ -32,9 +32,28 @@ open target/release/Lichtsaal.app
 
 The Mac app starts the server and includes the phone remote. Quit any previous instance before opening the new build so port `8095` is free. The local test bundle uses the Homebrew media tools above. `make mac` also creates an ad hoc signed copy in `target/release/Lichtsaal-macOS.zip`.
 
+### On this Mac
+
+The app always starts in the theatre. **Click the illuminated screen** or press **Return** to open the desktop library. Choose **TV mode** in the sidebar to return to the projector. A phone is optional.
+
+- Choose **Open file…** (⌘O) to play a file directly. Open a movie or series to resume, start over or change watched status. Click a YouTube thumbnail to play, or choose **Details** for related videos and comments.
+- Use ⌘1 through ⌘8 for the sidebar sections, ⌘F to search, ⌘R to refresh, and Escape to go back. Tab and Shift-Tab move between controls.
+- Move the pointer during video to show controls. **Browse** keeps playback running, **Now playing** returns to the picture and **Stop** (S) ends playback. **Playback** opens audio, speed and subtitle controls.
+- **Settings** (⌘,) gives anyone at the unlocked Mac administrator access. No pairing or code is required. Use ⌘S or **Save** for configuration forms. **Forget all remotes** revokes saved browser credentials. Restart to rotate the codes and close existing connections.
+
+### Media folders
+
+With **This Mac** selected as the player, open **Settings → Library** (⌘,). Use **Add folder…** under **Movies** or **TV Shows** to add as many separate folders as you need. For a network share, mount it in Finder first. Choose the folder containing the films or individual show directories. Use one directory per show, with episodes named like `Show S01E01.mkv`. A movie folder with multiple videos uses the largest non-sample video.
+
+Lichtsaal reads these folders and shows the titles to all paired devices. **Remove** leaves files and watch history intact. Disconnected folders keep their last index and appear offline. Reconnect at the same path and choose **Scan library** to refresh immediately. Phone admins can check numbered source status and rescan in Settings. Only the Mac can view or change paths.
+
+**Managed storage** is separate from those read-only sources. It holds downloads in `torrents/` and imported titles in `library/Movies` and `library/TV Shows`. Choose an empty folder on a filesystem that supports hard links. Changes apply on restart once the folder is online and downloads, imports and seeding have finished. Existing files stay where they are. Add the previous Movies and TV Shows folders as sources if you want to keep browsing them. An explicit `LICHTSAAL_MEDIA_ROOT` takes precedence. External Kodi continues to use its own sources.
+
+### From a phone
+
 Scan the QR code in the idle Mac window, or open the displayed address on port `8095` and enter the eight-digit pairing code. A paired browser can play media, manage the queue and make requests.
 
-For settings, press **P** while the Mac player is idle. Enter the ten-digit administrator code under **Settings** on the phone. Press **P** again to hide it. The headless server prints both codes in the terminal.
+For administrator settings on a phone, press **P** while the Mac player is idle. Enter the ten-digit administrator code under **Settings** on the phone. Press **P** again to hide it. The headless server prints both codes in the terminal.
 
 - Tap the active bottom tab again to cycle through its sections in the order shown at the top. On a library detail or channel page, the first tap returns to the list. Switching back to a tab restores your last section and scroll position.
 - In **YouTube → Search**, type a query or paste a video link to preview it. Pasting never starts playback. Links to channels open the channel. The last five text searches stay in this browser. After two characters the server requests suggestions from Google without your YouTube account.

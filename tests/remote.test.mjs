@@ -225,12 +225,24 @@ test("a late Play keeps Remote open, local media skips YouTube, leaving Activity
             calls.some(c => c.path.endsWith("/settings/tmdb")),
             false,
         );
+        assert.ok(!button("Scan library"));
+        assert.ok(!calls.some(c => c.path === "/api/settings/library"));
+        pages["/api/settings/library"] = {
+            managedOnline: true,
+            sources: [{ kind: "movies", online: false, count: 8 }],
+        };
         pages["/api/pair"] = { paired: true, admin: true };
         await all(root)
             .find(n => n.tag === "form")
             .props.onSubmit({ preventDefault: noop });
         await flush();
         assert.ok(button("Forget other devices"));
+        assert.ok(all(root).some(n => n.text?.trim() === "Offline"));
+        assert.ok(!button("Add folder"));
+        await button("Scan library").props.onClick();
+        await flush();
+        assert.equal(calls.find(c => c.path === "/api/kodi/scan").options.method, "POST");
+        assert.equal(calls.filter(c => c.path === "/api/settings/library").length, 2);
         assert.ok(calls.some(c => c.path.endsWith("/settings/tmdb")));
         pages["/api/player"] = { player: "kodi" };
         await button("Kodi").props.onClick();

@@ -1,6 +1,7 @@
 //! Native app: the built-in player window with the whole backend running inside it.
 
 mod browse;
+mod desktop;
 mod frames;
 mod output;
 mod pairing;
@@ -96,6 +97,9 @@ fn main() {
     }
 
     let scene = backend.as_ref().map(|(runtime, server)| browse::start(runtime, server));
+    let desktop = backend
+        .as_ref()
+        .and_then(|(runtime, server)| desktop::Services::new(runtime, server));
     application().run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         set_dock_icon();
@@ -105,7 +109,7 @@ fn main() {
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
             move |window, cx| {
                 window.set_window_title("Lichtsaal");
-                let view = cx.new(|cx| player_view::PlayerView::new(player, notice, address, codes, scene, cx));
+                let view = cx.new(|cx| player_view::PlayerView::new(player, notice, address, codes, scene, desktop, cx));
                 window.focus(&view.read(cx).focus.clone(), cx);
                 view
             },
