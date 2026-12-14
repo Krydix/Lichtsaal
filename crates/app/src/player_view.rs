@@ -192,6 +192,13 @@ impl PlayerView {
                         view.desktop_mode = false;
                         view.browsing = false;
                         view.camera = Camera::Home;
+                        // Start pointer tracking afresh, as if the pointer had just
+                        // entered, so the next wiggle over the film brings back the
+                        // desktop controls.
+                        view.pointer = None;
+                        view.drag_from = None;
+                        view.adjusting_volume = false;
+                        view.projector_cursor.wake();
                     }
                     Event::Watch => view.browsing = false,
                     Event::Open(path) => {
@@ -324,12 +331,36 @@ impl PlayerView {
                 || seeked)
     }
 
+    /// Redraws once the pointer has rested long enough to hide the desktop
+    /// controls, waiting again while it keeps moving.
+    fn drop_rich_later(&self, after: Duration, cx: &mut Context<Self>) {
+        let timer = cx.background_executor().timer(after + Duration::from_millis(50));
+        cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |v, cx| {
+                let left = v.pointer_at.map(|at| BAR_LINGER.saturating_sub(at.elapsed()));
+                match left {
+                    Some(left) if !left.is_zero() => v.drop_rich_later(left, cx),
+                    _ => cx.notify(),
+                }
+            });
+        })
+        .detach();
+    }
+
     fn pointer_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The same position can arrive again after a redraw; only real movement counts.
         self.projector_cursor.outside = false;
         if self.pointer.replace(event.position) != Some(event.position) && !self.desktop_visible() {
+            let was_rich = self.pointer_at.is_some_and(|at| at.elapsed() < BAR_LINGER);
             self.pointer_at = Some(Instant::now());
             self.wake(cx);
+            // A paused film draws no new frames, so swap the bar for the desktop
+            // controls now and drop them again once the pointer rests.
+            if self.desktop.is_some() && !self.desktop_mode && !was_rich {
+                cx.notify();
+                self.drop_rich_later(BAR_LINGER, cx);
+            }
         }
         if self.adjusting_volume {
             if event.pressed_button == Some(MouseButton::Left) {
