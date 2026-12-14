@@ -34,6 +34,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 pub use kodi::KodiPlayer;
+pub use local::discover::{Origin, Roots, Suggestion, discover};
 pub use local::folders::{FolderKind, Folders};
 pub use local::{EpisodeMetadata, LocalConfig, LocalPlayer, MetadataSource, OutputOption, OutputState, TitleMetadata, VideoOutput};
 pub use player::{

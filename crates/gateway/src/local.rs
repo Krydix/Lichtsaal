@@ -5,6 +5,7 @@
 //! `kodi::normalize_kodi_item`), so the web UI does not care which player
 //! is active. [`SwitchPlayer`] picks between this player and Kodi.
 
+pub mod discover;
 pub mod folders;
 mod sidecars;
 

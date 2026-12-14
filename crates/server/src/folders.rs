@@ -8,6 +8,9 @@ use std::fs;
 #[derive(Clone)]
 pub enum FolderEdit {
     Add(FolderKind, PathBuf),
+    /// Suggested folders picked together. One that overlaps an earlier
+    /// pick or an existing source is skipped instead of failing the rest.
+    AddMany(Vec<(FolderKind, PathBuf)>),
     Remove(PathBuf),
     Storage(PathBuf),
     CancelStorage,
@@ -97,6 +100,25 @@ impl DesktopApi {
         Ok(status)
     }
 
+    /// Libraries found on this computer that could still be added. Network
+    /// volumes can stall, so a slow search returns nothing rather than block.
+    pub async fn discover_folders(&self) -> Result<Value> {
+        let data = self.library.data.clone();
+        let managed = self.library.managed.clone();
+        let task = tokio::task::spawn_blocking(move || -> Result<Vec<gateway::Suggestion>> {
+            let folders = Folders::load(&data)?;
+            Ok(addable(gateway::discover(&gateway::Roots::system()), &folders, &managed))
+        });
+        let items = match tokio::time::timeout(std::time::Duration::from_secs(8), task).await {
+            Ok(result) => result??,
+            Err(_) => {
+                tracing::warn!("Media folder discovery timed out");
+                vec![]
+            }
+        };
+        Ok(json!({"items":items}))
+    }
+
     pub async fn progress_backup(&self, path: PathBuf, restore: bool) -> Result<usize> {
         let _guard = self.library.edit.lock().await;
         self.library.local.progress_backup(path, restore).await
@@ -130,6 +152,13 @@ impl DesktopApi {
             let mut folders = Folders::load(&data)?;
             match edit {
                 FolderEdit::Add(kind, path) => folders.add(kind, &path, &managed)?,
+                FolderEdit::AddMany(picks) => {
+                    let mut added = 0;
+                    for (kind, path) in picks {
+                        added += usize::from(folders.add(kind, &path, &managed).is_ok());
+                    }
+                    ensure!(added > 0, "These folders are already in the library or overlap it.");
+                }
                 FolderEdit::Remove(path) => folders.remove(&path)?,
                 FolderEdit::Storage(path) => {
                     let path = path.canonicalize()?;
@@ -144,6 +173,13 @@ impl DesktopApi {
         .await??;
         library.local.scan_library().await
     }
+}
+
+fn addable(found: Vec<gateway::Suggestion>, folders: &Folders, managed: &Path) -> Vec<gateway::Suggestion> {
+    found
+        .into_iter()
+        .filter(|s| folders.clone().add(s.kind, &s.path, managed).is_ok())
+        .collect()
 }
 
 #[cfg(test)]
@@ -181,6 +217,35 @@ mod tests {
         fs::remove_dir(&next)?;
         resolve_storage(&mut config).await?;
         assert!(!next.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn suggestions_skip_added_folders_and_managed_storage() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let managed = root.join("Lichtsaal");
+        let (movies, shows) = (root.join("Movies"), root.join("Shows"));
+        for folder in [&managed.join("library/Movies"), &movies, &shows] {
+            fs::create_dir_all(folder)?;
+        }
+        let suggest = |kind, path: &Path| gateway::Suggestion {
+            kind,
+            path: path.to_owned(),
+            names: vec![],
+            origins: vec![gateway::Origin::Common],
+            entries: 0,
+        };
+        let mut folders = Folders::default();
+        folders.add(FolderKind::Movies, &movies, &managed)?;
+        let found = vec![
+            suggest(FolderKind::Movies, &movies),
+            suggest(FolderKind::Movies, &managed.join("library/Movies")),
+            suggest(FolderKind::TvShows, &shows),
+        ];
+        let left = addable(found, &folders, &managed);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].path, shows);
         Ok(())
     }
 }
