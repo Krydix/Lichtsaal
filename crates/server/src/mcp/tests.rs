@@ -11,6 +11,7 @@ use tower::ServiceExt;
 struct Client {
     app: Router,
     token: String,
+    access: crate::access::Access,
 }
 
 impl Client {
@@ -18,8 +19,9 @@ impl Client {
     async fn new(dir: &std::path::Path, routes: Router, screen: Option<Screen>) -> (Self, Pairing) {
         let pairing = Pairing::new(dir.join("devices.json")).unwrap();
         let token = pairing.local_agent(&dir.join("agent-token")).unwrap();
-        let mcp = router(Mcp::new(routes.clone(), screen).await);
-        (Self { app: pairing.protect(routes.merge(mcp)), token }, pairing)
+        let access = crate::access::Access::new(std::net::SocketAddr::from(([127, 0, 0, 1], 0)), true, false);
+        let mcp = router(Mcp::new(routes.clone(), screen).await, access.clone());
+        (Self { app: pairing.protect(routes.merge(mcp)), token, access }, pairing)
     }
 
     async fn post(&self, token: &str, headers: &[(&str, &str)], body: Value) -> (StatusCode, Value) {
@@ -143,6 +145,13 @@ async fn an_assistant_finds_plays_and_presents_library_titles() {
     assert_eq!((page.section.as_str(), page.cards[0].title.as_str(), page.cards[0].meta.as_str()), ("Tonight", "Example", "A calm one"));
     assert!(client.tool(token, "show_on_screen", json!({"items": [{"subtitle": "nameless"}]})).await.unwrap_err().contains("title"));
     assert!(client.tool(token, "show_on_screen", json!({"view": "canvas", "items": [{"title": "x"}]})).await.is_err());
+
+    // TV mode off switches assistants off with the rest of remote control.
+    client.access.set(false);
+    let (status, body) = client.post(token, &[], json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
+    assert_eq!((status, body["error"]["message"].as_str()), (StatusCode::FORBIDDEN, Some(SWITCHED_OFF)));
+    client.access.set(true);
+    assert_eq!(client.tool(token, "search_library", json!({"query": "nothing"})).await.unwrap()["total"], 0);
 
     let playing = client.tool(token, "play_library_item", json!({"type": "movies", "id": movie["id"]})).await.unwrap();
     assert!(output.state().active, "{playing}");

@@ -1221,7 +1221,7 @@ impl Ui<'_, '_> {
                     ));
                 }
                 body.when(!found, |b| {
-                    b.child(label("No matching releases yet. Refresh after the search finishes."))
+                    b.child(label("No matching releases yet. Press R to check again once the search finishes."))
                 })
             }
             Page::Main(Youtube | Films | Series) | Page::Channel(_) => {
@@ -1282,17 +1282,7 @@ impl Ui<'_, '_> {
                     .child(heading),
             );
         }
-        header = header.child(spacer()).child(
-            self.click(Action::Refresh)
-                .size(px(38.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(12.))
-                .text_color(rgb(DIM))
-                .hover(|s| s.bg(rgb(SURFACE)).text_color(rgb(TEXT)))
-                .child(tinted("M20 12a8 8 0 1 1-2.3-5.7 M20 4v4h-4", DIM)),
-        );
+        header = header.child(spacer());
         let mut main = div()
             .flex()
             .flex_col()

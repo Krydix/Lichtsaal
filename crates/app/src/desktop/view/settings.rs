@@ -457,6 +457,12 @@ impl Ui<'_, '_> {
                     .child(sources).child(group("Download limits · apply on restart").child(seed).child(reserve))
             }
             Some("YouTube") => body.child(label("Sign in only if you want personalized recommendations.")).child(account),
+            Some("Pair phone") if !self.d.tv_mode() => body.child(
+                group("Remote control is off")
+                    .child(label("Turn TV mode on to pair phones and let them, browsers and assistants control Lichtsaal. Phones you paired before stay paired."))
+                    .child(row().flex_wrap().child(self.button("Turn TV mode on", Action::Pref("tvMode", json!(true)))).child(self.button(
+                        "Forget all remotes", confirm("Revoke every paired phone and browser?", Action::Forget)))),
+            ),
             Some("Pair phone") => body.child(devices),
             Some("Library") => {
                 let mut languages = row().flex_wrap().child(label("TMDB language · applies on restart"));
@@ -489,9 +495,9 @@ impl Ui<'_, '_> {
         let on = self.d.tv_mode();
         group("TV mode")
             .child(label(if on {
-                "Lichtsaal opens on the projector with the pairing code, so phones can control the big screen. Turn this off to use it as a regular desktop app."
+                "Lichtsaal opens on the projector with the pairing code, so phones and assistants can control the big screen. Turn this off to use it as a regular desktop app with remote control switched off."
             } else {
-                "Lichtsaal opens as a regular desktop app and hides TV mode. Phones that are already paired can still browse and play."
+                "Lichtsaal is a regular desktop app. Remote control is off: phones, browsers and assistants can’t reach it. Paired phones stay paired and work again once TV mode is back on."
             }))
             .child(
                 row()

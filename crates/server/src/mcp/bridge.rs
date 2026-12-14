@@ -36,6 +36,9 @@ async fn forward(http: &reqwest::Client, data: &Path, message: &Value) -> Result
         }
     }
     let response = request.send().await.context("Lichtsaal is not running. Open it and try again.")?;
+    if response.status() == reqwest::StatusCode::FORBIDDEN {
+        anyhow::bail!(super::SWITCHED_OFF);
+    }
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         anyhow::bail!("Lichtsaal did not accept this assistant. Restart Lichtsaal and try again.");
     }
