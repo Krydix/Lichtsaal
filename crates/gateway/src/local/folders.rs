@@ -26,7 +26,7 @@ impl Source {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Folders {
     sources: Vec<Source>,
     pub managed: Option<PathBuf>,

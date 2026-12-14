@@ -6,6 +6,14 @@ fn edit(kind: &'static str, data: &Value) -> Action {
 fn test(path: impl Into<String>) -> Action {
     Action::Send("POST", path.into(), Value::Null, After::Test)
 }
+fn pick(item: &Value) -> Option<(FolderKind, PathBuf)> {
+    let kind = match item["kind"].as_str()? {
+        "movies" => FolderKind::Movies,
+        "tvshows" => FolderKind::TvShows,
+        _ => return None,
+    };
+    Some((kind, PathBuf::from(item["path"].as_str()?)))
+}
 fn group(name: &str) -> Div {
     column()
         .gap_3()
@@ -78,6 +86,63 @@ impl Ui<'_, '_> {
                 .child(self.primary("Save", Action::Save(false))),
         )
     }
+    /// Libraries found in Plex, Kodi, Jellyfin and common folders, offered
+    /// so a first launch needs no folder picker.
+    fn suggestions(&self) -> Option<Div> {
+        if self.d.looking && self.d.found.is_null() {
+            return Some(group("Found on this computer").child(label("Looking for movies and shows…")));
+        }
+        let items = list(&self.d.found["items"]);
+        if items.is_empty() {
+            return None;
+        }
+        let picks: Vec<(FolderKind, PathBuf)> = items.iter().filter_map(pick).collect();
+        let mut section = group("Found on this computer")
+            .child(label(
+                "These folders hold movies or shows, some already used by other media apps. Lichtsaal only reads them.",
+            ))
+            .when(picks.len() > 1, |s| {
+                s.child(row().child(self.primary(
+                    format!("Add all {}", picks.len()),
+                    Action::EditFolder(FolderEdit::AddMany(picks.clone())),
+                )))
+            });
+        for item in items {
+            let Some((kind, path)) = pick(item) else { continue };
+            let names: Vec<_> = list(&item["names"]).iter().filter_map(Value::as_str).collect();
+            let origins: Vec<_> = list(&item["origins"])
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|o| *o != "Common folder")
+                .collect();
+            let count = item["entries"].as_u64().unwrap_or_default();
+            let mut from = if origins.is_empty() {
+                "Common folder".to_owned()
+            } else {
+                format!("In {}", origins.join(", "))
+            };
+            if !names.is_empty() {
+                from = format!("{from} as “{}”", names.join("”, “"));
+            }
+            let kind_name = if kind == FolderKind::Movies { "Movies" } else { "TV Shows" };
+            section = section.child(
+                row()
+                    .child(
+                        column()
+                            .min_w_0()
+                            .flex_1()
+                            .child(div().truncate().child(format!("{kind_name} · {}", path.display())))
+                            .child(
+                                label(format!("{from} · {count} {}", if count == 1 { "item" } else { "items" }))
+                                    .truncate(),
+                            ),
+                    )
+                    .child(self.button("Add", Action::EditFolder(FolderEdit::Add(kind, path)))),
+            );
+        }
+        Some(section)
+    }
+
     fn folders(&self, data: &Value) -> Div {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -398,7 +463,9 @@ impl Ui<'_, '_> {
                 for lang in ["System","en-US","de-DE","fr-FR","es-ES","it-IT","ja-JP"] {
                     languages = languages.child(self.choice(lang,prefs["language"].as_str().unwrap_or("System")==lang,Action::Pref("language",json!(lang))));
                 }
-                if data["player"] == "builtin" { body = body.child(self.folders(&data["folders"])); }
+                if data["player"] == "builtin" {
+                    body = body.child(self.folders(&data["folders"])).children(self.suggestions());
+                }
                 else { body = body.child(label("Switch to the built-in player to add media folders.")); }
                 let auto = prefs["autoMatch"] == true;
                 body = body.child(group("Watch progress").child(label("Backups include local titles and positions. Merging keeps the newest entry for each title."))
@@ -408,7 +475,9 @@ impl Ui<'_, '_> {
                     .child(row().child(self.choice(if auto {"Automatic matching on"} else {"Match by title and year"},auto,Action::Pref("autoMatch",json!(!auto))))))
 
             }
-            _ if self.d.welcome => body.child(label("Choose Library to add movies and shows, or Pair phone to use a browser as your remote. You only need a VPN for downloads.")),
+            _ if self.d.welcome => body
+                .children(self.suggestions().filter(|_| data["player"] == "builtin"))
+                .child(label("Choose Library to add movies and shows, or Pair phone to use a browser as your remote. You only need a VPN for downloads.")),
             _ => {
                 let automatic = prefs["autoUpdate"] == true;
                 let update = &self.d.update_state;
