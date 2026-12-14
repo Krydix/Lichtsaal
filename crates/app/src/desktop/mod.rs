@@ -1,6 +1,7 @@
 //! Window-local browsing. Keep the page and scroll position alive behind mpv.
 mod form;
 mod model;
+mod nav;
 mod scroll;
 mod setup;
 mod view;
@@ -30,9 +31,9 @@ pub struct Services {
 impl Services {
     pub fn starts_in_desktop(&self) -> bool {
         let preferences = self.api.preferences();
-        preferences["desktop"]
-            .as_bool()
-            .unwrap_or(preferences["welcomed"] != true)
+        // A first launch opens on the projector, the app's main feature,
+        // unless TV mode is switched off for plain desktop use.
+        preferences["tvMode"] == false || preferences["desktop"] == true
     }
     pub fn new(runtime: &tokio::runtime::Runtime, server: &Server) -> Option<Self> {
         Some(Self {
@@ -61,6 +62,8 @@ struct Location {
     unwatched: bool,
     scroll: Scroll,
     rail: Scroll,
+    /// The control that had focus when this page was left.
+    focused: Option<usize>,
 }
 impl Location {
     fn new(page: Page) -> Self {
@@ -72,6 +75,7 @@ impl Location {
             unwatched: false,
             scroll: Scroll::default(),
             rail: Scroll::default(),
+            focused: None,
         }
     }
 }
@@ -94,7 +98,7 @@ enum Action {
     Submit,
     Clear,
     Filter,
-    Next(String),
+    More,
     Offset(usize),
     File,
     Setup(Option<&'static str>),
@@ -123,6 +127,29 @@ enum Action {
     Confirm(String, Box<Action>),
     Dismiss,
     CopyLink(String),
+}
+impl Action {
+    /// Whether the action replaces what is on screen, so focus can't stay put.
+    fn navigates(&self) -> bool {
+        matches!(
+            self,
+            Action::Open(_)
+                | Action::Back
+                | Action::Submit
+                | Action::Clear
+                | Action::Filter
+                | Action::Offset(_)
+                | Action::Form(_)
+                | Action::Close
+                | Action::Watch
+                | Action::Theatre
+                | Action::File
+                | Action::Match(_)
+                | Action::Quality(_)
+                | Action::LibrarySettings
+                | Action::Send(_, _, _, After::Watch | After::Activity)
+        )
+    }
 }
 fn post(path: impl Into<String>, body: Value) -> Action {
     Action::Send("POST", path.into(), body, After::Refresh)
@@ -155,7 +182,7 @@ pub struct Desktop {
     data: Value,
     form: Option<Form>,
     form_scroll: Scroll,
-    sidebar: Scroll,
+    nav: nav::Nav,
     languages: Option<&'static str>,
     editing: bool,
     draft: String,
@@ -171,6 +198,9 @@ pub struct Desktop {
     message: String,
     confirm: Option<(String, Action)>,
     pub playing: bool,
+    paging: bool,
+    drag_from: Option<gpui::Point<gpui::Pixels>>,
+    more_failed: Option<String>,
     generation: u64,
     request: Option<AbortHandle>,
     quality: &'static str,
@@ -202,7 +232,7 @@ impl Desktop {
             data: Value::Null,
             form: None,
             form_scroll: Scroll::default(),
-            sidebar: Scroll::default(),
+            nav: nav::Nav::default(),
             languages: None,
             editing: false,
             draft: String::new(),
@@ -218,6 +248,9 @@ impl Desktop {
             message: String::new(),
             confirm: None,
             playing: false,
+            paging: false,
+            drag_from: None,
+            more_failed: None,
             generation: 0,
             request: None,
             quality: "1080p",
@@ -395,8 +428,11 @@ impl Desktop {
         self.confirm = None;
         self.blur();
         self.draft = to.query.clone();
+        self.nav.reset();
+        self.nav.restore.set(to.focused);
         self.location = to;
         self.data = Value::Null;
+        self.more_failed = None;
         if !matches!(self.location.page, Page::Main(Section::Settings)) {
             self.found = Value::Null;
         }
@@ -517,6 +553,74 @@ impl Desktop {
         .detach();
     }
 
+    /// Whether this computer also drives a TV. Off, the app is a plain desktop browser.
+    fn tv_mode(&self) -> bool {
+        self.preferences["tvMode"] != false
+    }
+
+    /// The token for the next page of a YouTube list, unless it already failed.
+    fn next_page(&self) -> Option<String> {
+        let token = self.data["nextOffset"]
+            .as_u64()
+            .map(|n| n.to_string())
+            .or_else(|| self.data["nextPageToken"].as_str().map(str::to_string))
+            .filter(|t| !t.is_empty())?;
+        (self.more_failed.as_deref() != Some(token.as_str())).then_some(token)
+    }
+
+    /// Append the next page of YouTube results in place, for endless scrolling.
+    fn load_more(&mut self, cx: &mut Context<Self>) {
+        if self.paging || self.loading {
+            return;
+        }
+        let Some(token) = self.next_page() else { return };
+        self.paging = true;
+        let generation = self.generation;
+        let api = self.services.api.clone();
+        let (page, query) = (self.location.page.clone(), self.location.query.clone());
+        let next = token.clone();
+        let task = self
+            .services
+            .runtime
+            .spawn(async move { load(&api, &page, &query, &next).await });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |v, cx| {
+                v.paging = false;
+                if v.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(Ok(more)) => {
+                        let mut seen: HashSet<String> =
+                            list(&v.data["items"]).iter().map(|i| i["id"].to_string()).collect();
+                        let fresh: Vec<Value> = list(&more["items"])
+                            .iter()
+                            .filter(|i| seen.insert(i["id"].to_string()))
+                            .cloned()
+                            .collect();
+                        if let Some(items) = v.data["items"].as_array_mut() {
+                            items.extend(fresh);
+                        }
+                        v.data["nextOffset"] = more["nextOffset"].clone();
+                        v.data["nextPageToken"] = more["nextPageToken"].clone();
+                    }
+                    Ok(Err(e)) => {
+                        v.more_failed = Some(token);
+                        v.message = e.to_string();
+                    }
+                    Err(e) => {
+                        v.more_failed = Some(token);
+                        v.message = e.to_string();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn blur(&mut self) {
         self.editing = false;
         self.selected = false;
@@ -543,7 +647,8 @@ impl Desktop {
         self.confirm = None;
         match action {
             Action::Open(page) => {
-                let old = std::mem::replace(&mut self.location, Location::new(page.clone()));
+                let mut old = std::mem::replace(&mut self.location, Location::new(page.clone()));
+                old.focused = self.nav.focused.get();
                 if matches!(page,Page::Main(s) if s!=Section::Tracks) {
                     self.history.clear();
                 } else {
@@ -552,8 +657,13 @@ impl Desktop {
                 self.navigate(Location::new(page), cx);
             }
             Action::Back => {
+                // Playback options belong to the film: Back returns to it.
+                let from_tracks = matches!(self.location.page, Page::Main(Section::Tracks));
                 if let Some(previous) = self.history.pop() {
                     self.navigate(previous, cx);
+                }
+                if from_tracks && self.playing {
+                    cx.emit(Event::Watch);
                 }
             }
             Action::Refresh => self.refresh(cx),
@@ -585,13 +695,9 @@ impl Desktop {
                 self.location.offset = n;
                 self.location.scroll = Scroll::default();
             }
-            Action::Next(token) => {
-                let mut to = Location::new(self.location.page.clone());
-                to.query = self.location.query.clone();
-                to.continuation = token;
-                self.history
-                    .push(std::mem::replace(&mut self.location, Location::new(to.page.clone())));
-                self.navigate(to, cx);
+            Action::More => {
+                self.more_failed = None;
+                self.load_more(cx);
             }
             Action::ChooseFolder(kind) => {
                 let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -703,6 +809,9 @@ impl Desktop {
             }
             Action::Pref(key, value) => match self.services.api.preference(key, value.clone()) {
                 Ok(()) => {
+                    if key == "tvMode" && value == false {
+                        self.remember_mode(true);
+                    }
                     self.preferences[key] = value;
                     if key == "autoMatch" {
                         self.act(post("/api/kodi/scan", Value::Null), cx);
@@ -757,6 +866,7 @@ impl Desktop {
                 .detach();
             }
             Action::Watch => cx.emit(Event::Watch),
+            Action::Theatre if !self.tv_mode() => {}
             Action::Theatre => {
                 self.remember_mode(false);
                 self.close_form();
@@ -808,6 +918,59 @@ impl Desktop {
             Action::Send(method, path, body, after) => self.send(method, path, body, after, cx),
         }
         cx.notify();
+    }
+
+    /// Move keyboard focus to the nearest control in a direction and scroll it into view.
+    fn step(&mut self, direction: nav::Direction, window: &mut gpui::Window, cx: &mut Context<Self>) -> bool {
+        let pane = if self.form.is_some() {
+            &self.form_scroll
+        } else {
+            &self.location.scroll
+        };
+        let next = {
+            let stops = self.nav.stops.borrow();
+            match self.nav.current(window) {
+                Some(i) => nav::nearest(&stops, i, direction),
+                None => nav::first(&stops, pane.bounds()),
+            }
+        };
+        let Some(n) = next else { return false };
+        let Some(stop) = self.nav.stops.borrow().get(n).cloned().flatten() else {
+            return false;
+        };
+        let Some(bounds) = stop.bounds else { return false };
+        match stop.zone {
+            nav::Zone::Rail => {
+                self.location.rail.reveal(bounds, true);
+                pane.reveal(bounds, false);
+            }
+            nav::Zone::Content => pane.reveal(bounds, false),
+            nav::Zone::Chrome => {}
+        }
+        let Some(handle) = self.nav.get(n) else { return false };
+        window.focus(&handle, cx);
+        cx.notify();
+        true
+    }
+
+    /// Kodi's keys for the focused title: I for its details, C for its options.
+    fn card_key(&mut self, key: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(i) = self.nav.current(window) else { return };
+        let Some(stop) = self.nav.stops.borrow().get(i).cloned().flatten() else {
+            return;
+        };
+        let (Some(item), Some(bounds)) = (stop.item, stop.bounds) else { return };
+        let section = self.location.page.section();
+        let video = !item["channelId"].is_null() || section == Section::Youtube;
+        match key {
+            "i" => {
+                let page = if video { Page::Video(item) } else { details(section, &item) };
+                window.focus(&self.focus, cx);
+                self.act(Action::Open(page), cx);
+            }
+            "c" if video => self.open_menu(&item, bounds.bottom_left(), true, window, cx),
+            _ => {}
+        }
     }
 
     pub fn key(&mut self, event: &KeyDownEvent, window: &mut gpui::Window, cx: &mut Context<Self>) {
@@ -895,6 +1058,23 @@ impl Desktop {
         } else if command && key == "f" && matches!(self.location.page,Page::Main(s) if s.searchable()) {
             self.act(Action::Search, cx);
             self.selected = !self.draft.is_empty();
+        } else if !self.editing
+            && !command
+            && let Some(direction) = nav::Direction::from_key(key)
+        {
+            if !self.step(direction, window, cx) && matches!(key, "up" | "down") {
+                let scroll = if self.form.is_some() {
+                    &self.form_scroll
+                } else {
+                    &self.location.scroll
+                };
+                scroll.key(key);
+            }
+            cx.stop_propagation();
+        } else if !self.editing && !command && self.form.is_none() && key == "t" && self.tv_mode() {
+            self.act(Action::Theatre, cx);
+        } else if !self.editing && !command && self.form.is_none() && matches!(key, "c" | "i") {
+            self.card_key(key, window, cx);
         } else if !self.editing && matches!(key, "up" | "down" | "pageup" | "pagedown" | "home" | "end") {
             let scroll = if self.form.is_some() {
                 &self.form_scroll
