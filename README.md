@@ -144,6 +144,24 @@ As you scroll through Library, Requests or YouTube, the big screen shows the foc
 - Choose **Show QR code to invite someone** in the same menu. The code hides after pairing or 60 seconds. You can also hide it manually.
 - Video takes priority over browsing. An invitation appears in the corner during sharing or playback.
 
+### Assistants (MCP)
+
+Lichtsaal speaks the [Model Context Protocol](https://modelcontextprotocol.io), so a voice or chat assistant can run it end to end: find something in the library, play, pause and seek, queue YouTube, look up films that are not on disk, request them and choose the release itself, and follow the download. On the Mac, Windows and Linux apps it can also put a view on the TV, for example the films it suggests while you talk. An assistant's view needs no paired phone. It leaves after ten minutes, when the assistant clears it, when a phone takes over the TV, or when you press Escape. Video takes priority.
+
+An assistant on the same computer needs no setup. Point it at the app with the argument `mcp`, while Lichtsaal is open:
+
+```json
+{
+    "mcpServers": {
+        "lichtsaal": { "command": "/Applications/Lichtsaal.app/Contents/MacOS/Lichtsaal", "args": ["mcp"] }
+    }
+}
+```
+
+An assistant elsewhere on your network connects to `http://<this computer>:8095/api/mcp` and sends a paired credential as `Authorization: Bearer <token>`. The token of this computer is in `agent-token` in the settings folder. It grants what a household member may do: watch, request and download, but not change settings. Keep it private.
+
+The endpoint is stateless and answers both the current protocol revision (2026-07-28) and clients that still open with `initialize`.
+
 ### Headless server
 
 To run without a window, for example with Kodi as the player:
@@ -151,6 +169,8 @@ To run without a window, for example with Kodi as the player:
 ```sh
 cargo run --release -p lichtsaal-server
 ```
+
+Assistants connect to it with `lichtsaal-server mcp`. Without a window there is no TV view to show.
 
 ## Working on it
 

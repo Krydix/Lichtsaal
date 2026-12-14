@@ -5,6 +5,7 @@ mod engine;
 mod preferences;
 pub mod network;
 mod folders;
+pub mod mcp;
 pub use folders::FolderEdit;
 use folders::LibrarySettings;
 pub mod pairing;
@@ -279,42 +280,47 @@ impl DesktopApi {
     }
 
     pub async fn request(&self, method: &str, path: &str, body: Value) -> Result<Value> {
-        use axum::{
-            body::{Body, to_bytes},
-            http::Request,
-        };
-        use tower::ServiceExt;
-        anyhow::ensure!(path.starts_with("/api/"), "Invalid desktop route");
-        let body = if body.is_null() {
-            Body::empty()
-        } else {
-            Body::from(serde_json::to_vec(&body)?)
-        };
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("content-type", "application/json")
-            .body(body)?;
-        let response = self.routes.clone().oneshot(request).await?;
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), 32 * 1024 * 1024).await?;
-        if bytes.is_empty() && status.is_success() {
-            return Ok(Value::Null);
-        }
-        let data: Value = serde_json::from_slice(&bytes).context("Invalid response from the media service")?;
-        if !status.is_success() {
-            let message = data["error"]["message"]
-                .as_str()
-                .or(data["error"].as_str())
-                .or(data["message"].as_str());
-            anyhow::bail!("{}", message.unwrap_or(status.canonical_reason().unwrap_or("Request failed")));
-        }
-        Ok(data)
+        dispatch(&self.routes, method, path, body).await
     }
 
     pub async fn get(&self, path: &str) -> Result<Value> {
         self.request("GET", path, Value::Null).await
     }
+}
+
+/// Calls a route in-process, as the remote would over HTTP.
+pub(crate) async fn dispatch(routes: &Router, method: &str, path: &str, body: Value) -> Result<Value> {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt;
+    anyhow::ensure!(path.starts_with("/api/"), "Invalid route");
+    let body = if body.is_null() {
+        Body::empty()
+    } else {
+        Body::from(serde_json::to_vec(&body)?)
+    };
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .body(body)?;
+    let response = routes.clone().oneshot(request).await?;
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 32 * 1024 * 1024).await?;
+    if bytes.is_empty() && status.is_success() {
+        return Ok(Value::Null);
+    }
+    let data: Value = serde_json::from_slice(&bytes).context("Invalid response from the media service")?;
+    if !status.is_success() {
+        let message = data["error"]["message"]
+            .as_str()
+            .or(data["error"].as_str())
+            .or(data["message"].as_str());
+        anyhow::bail!("{}", message.unwrap_or(status.canonical_reason().unwrap_or("Request failed")));
+    }
+    Ok(data)
 }
 
 pub struct Server {
@@ -403,6 +409,11 @@ impl Server {
         let mut pairing = pairing::Pairing::new(config.data_dir.join("devices.json"))?;
         pairing.native_settings = config.output.is_some();
         let mut routes = Router::new().merge(media_routes).merge(vpn.router()).merge(gateway.router());
+        // Assistants on this computer connect with no setup: `Lichtsaal mcp`
+        // reads where to find this process, and the token that proves it may.
+        let token = pairing.local_agent(&config.data_dir.join("agent-token"))?;
+        mcp::announce(&config.data_dir, SocketAddr::new(internal, addr.port()), &token)?;
+        let assistant = mcp::router(mcp::Mcp::new(routes.clone(), config.output.as_ref().map(|_| pairing.screen.clone())).await);
         // Never mount the desktop handle on a listener. All incoming requests
         // still pass through pairing.protect below.
         let desktop = config.output.as_ref().map(|_| DesktopApi {
@@ -416,6 +427,7 @@ impl Server {
             routes: routes.clone(),
             pairing: pairing.clone(),
         });
+        routes = routes.merge(assistant);
         if config.output.is_some() {
             routes = routes.merge(screen::router(pairing.clone()));
         }
@@ -475,7 +487,7 @@ mod desktop_tests {
     use tower::ServiceExt;
 
     #[derive(Default)]
-    struct Screen(parking_lot::Mutex<OutputState>);
+    pub(crate) struct Screen(parking_lot::Mutex<OutputState>);
     impl VideoOutput for Screen {
         fn play(&self, _: &str, _: Option<&str>, start: f64) -> Result<()> {
             let mut state = self.0.lock();
