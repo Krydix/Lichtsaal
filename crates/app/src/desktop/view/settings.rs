@@ -353,7 +353,7 @@ impl Ui<'_, '_> {
             .child(label(format!("Guest   {}   ·   Play, queue and request until restart or 12 hours.", text(&data["folders"],"guest"))))
             .child(label(format!("Household   {}   ·   Also approve downloads for 90 days.", text(&data["folders"],"household"))))
             .child(label("Owner   ·   Press P in idle TV mode to reveal the settings code. Share codes only on a trusted network."))
-            .child(row().flex_wrap().child(self.button("TV mode", Action::Theatre)).child(self.button(
+            .child(row().flex_wrap().when(self.d.tv_mode(), |r| r.child(self.button("TV mode", Action::Theatre))).child(self.button(
                 "Forget all remotes",confirm("Revoke every paired phone and browser?", Action::Forget))));
         let mut navigation = row().flex_wrap();
         for label in ["Library", "YouTube", "Downloads", "Pair phone"] {
@@ -373,7 +373,7 @@ impl Ui<'_, '_> {
                             Action::Finish,
                         ))
                         .child(self.button("Open file…", Action::File))
-                        .child(self.button("TV mode", Action::Theatre)),
+                        .when(self.d.tv_mode(), |r| r.child(self.button("TV mode", Action::Theatre))),
                 );
         }
         body = body.child(navigation);
@@ -409,16 +409,53 @@ impl Ui<'_, '_> {
 
             }
             _ if self.d.welcome => body.child(label("Choose Library to add movies and shows, or Pair phone to use a browser as your remote. You only need a VPN for downloads.")),
-            _ => body.child(player).child(group("Lichtsaal").child(row()
+            _ => body.child(self.tv_settings()).child(player).child(group("Lichtsaal").child(row()
                 .child(label(format!("Version {}",env!("CARGO_PKG_VERSION"))))
                 .child(self.button("Copy diagnostics",Action::Diagnostics))
                 .child(self.button("View releases ↗",Action::Visit("https://github.com/Krydix/Lichtsaal/releases"))))),
         }
     }
 
+    fn tv_settings(&self) -> Div {
+        let on = self.d.tv_mode();
+        group("TV mode")
+            .child(label(if on {
+                "Lichtsaal opens on the projector with the pairing code, so phones can control the big screen. Turn this off to use it as a regular desktop app."
+            } else {
+                "Lichtsaal opens as a regular desktop app and hides TV mode. Phones that are already paired can still browse and play."
+            }))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(self.choice("On", on, Action::Pref("tvMode", json!(true))))
+                    .child(self.choice("Off", !on, Action::Pref("tvMode", json!(false))))
+                    .map(|r| {
+                        if on {
+                            r.child(self.button("Open TV mode", Action::Theatre))
+                        } else {
+                            self.quiet();
+                            r
+                        }
+                    }),
+            )
+    }
+
     pub(super) fn tracks(&self) -> Div {
         let data = &self.d.data;
         let option = |value| put("/api/player/options", value);
+        // Side by side on wide windows, so every choice fits without scrolling.
+        let panel = |name: &str| {
+            column()
+                .flex_1()
+                .min_w(px(260.))
+                .p_5()
+                .gap_3()
+                .rounded(px(16.))
+                .bg(rgb(PANEL))
+                .border_1()
+                .border_color(rgba(0xffffff0e))
+                .child(title(name))
+        };
         let mut speed = row().flex_wrap();
         for rate in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.] {
             speed = speed.child(self.choice(
@@ -427,40 +464,57 @@ impl Ui<'_, '_> {
                 option(json!({"kind":"speed","speed":rate})),
             ));
         }
-        let mut body = column().child(group("Speed").child(speed));
+        let mut body = div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap_4()
+            .child(panel("Speed").child(speed));
         for (kind, name) in [("audio", "Audio"), ("sub", "Subtitles")] {
             let tracks: Vec<_> = list(&data["tracks"]).iter().filter(|v| v["kind"] == kind).collect();
             if tracks.is_empty() {
                 continue;
             }
-            let mut choices = group(name);
             let active = tracks.iter().any(|t| t["selected"] == true);
+            let mut chips = row().flex_wrap();
             if kind == "sub" {
-                choices =
-                    choices.child(row().child(self.choice("Off", !active, option(json!({"kind":"sub","id":null})))));
+                chips = chips.child(self.choice("Off", !active, option(json!({"kind":"sub","id":null}))));
             }
             for t in tracks {
-                let desc = format!("{}   {}   {}", t["id"], text(t, "language"), text(t, "title"));
-                choices = choices.child(row().child(self.choice(
+                let language = text(t, "language");
+                let title = text(t, "title");
+                let desc = match (language.is_empty(), title.is_empty()) {
+                    (false, false) => format!("{title} · {language}"),
+                    (false, true) => language.to_owned(),
+                    (true, false) => title.to_owned(),
+                    (true, true) => format!("Track {}", t["id"]),
+                };
+                chips = chips.child(self.choice(
                     desc,
                     t["selected"] == true,
                     option(json!({"kind":kind,"id":t["id"]})),
-                )));
+                ));
             }
+            let mut choices = panel(name).child(chips);
             if kind == "sub" && active {
                 let scale = data["subtitleSize"].as_f64().unwrap_or(1.);
                 let delay = data["subtitleDelay"].as_f64().unwrap_or(0.);
-                choices = choices.child(
-                    row()
-                        .flex_wrap()
-                        .child(label(format!("Size  {scale:.1}×")))
-                        .child(self.button("−", option(json!({"kind":"subtitlesize","scale":scale-0.1}))))
-                        .child(self.button("+", option(json!({"kind":"subtitlesize","scale":scale+0.1}))))
-                        .child(label(format!("Delay  {delay:.2} s")))
-                        .child(self.button("−0.25", option(json!({"kind":"subtitledelay","seconds":delay-0.25}))))
-                        .child(self.button("+0.25", option(json!({"kind":"subtitledelay","seconds":delay+0.25}))))
-                        .child(self.button("Reset", option(json!({"kind":"subtitledelay","seconds":0})))),
-                );
+                choices = choices
+                    .child(
+                        row()
+                            .mt_2()
+                            .child(label(format!("Size  {scale:.1}×")).w(px(110.)))
+                            .child(self.button("−", option(json!({"kind":"subtitlesize","scale":scale-0.1}))))
+                            .child(self.button("+", option(json!({"kind":"subtitlesize","scale":scale+0.1})))),
+                    )
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .child(label(format!("Delay  {delay:.2} s")).w(px(110.)))
+                            .child(self.button("−0.25", option(json!({"kind":"subtitledelay","seconds":delay-0.25}))))
+                            .child(self.button("+0.25", option(json!({"kind":"subtitledelay","seconds":delay+0.25}))))
+                            .child(self.button("Reset", option(json!({"kind":"subtitledelay","seconds":0})))),
+                    );
             }
             body = body.child(choices);
         }

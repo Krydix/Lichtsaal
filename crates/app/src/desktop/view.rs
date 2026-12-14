@@ -386,7 +386,15 @@ impl Ui<'_, '_> {
             );
         }
         bar.child(round("M3 7h7l2 2h9v10H3z", Action::File, false))
-            .child(round("M2 5h20v13H2z M8 21h8 M12 18v3", Action::Theatre, false))
+            .map(|b| {
+                if self.d.tv_mode() {
+                    b.child(round("M2 5h20v13H2z M8 21h8 M12 18v3", Action::Theatre, false))
+                } else {
+                    // Keep later controls on the same focus ids when TV mode is off.
+                    self.quiet();
+                    b
+                }
+            })
             .child(round(
                 "M3 6h4 M11 6h10 M3 12h11 M18 12h3 M3 18h6 M13 18h8 M7 4h4v4H7z M14 10h4v4h-4z M9 16h4v4H9z",
                 Action::Open(Page::Main(Settings)),
@@ -1230,14 +1238,12 @@ impl Ui<'_, '_> {
                     return body.child(label("No results."));
                 }
                 body = body.child(self.grid(&items, loc.page.section() == Youtube));
-                let next = data["nextOffset"].as_u64().map(|n| n.to_string()).or_else(|| {
-                    data["nextPageToken"]
-                        .as_str()
-                        .filter(|v| !v.is_empty())
-                        .map(str::to_string)
-                });
-                if let Some(next) = next {
-                    body = body.child(row().child(self.button("More   ›", Action::Next(next))));
+                // More results load on their own near the end. The button only
+                // returns when the last attempt failed.
+                if self.d.paging {
+                    body = body.child(row().justify_center().py_4().child(label("Loading more…")));
+                } else if self.d.next_page().is_none() && self.d.more_failed.is_some() {
+                    body = body.child(row().child(self.button("Try again   ›", Action::More)));
                 }
                 body
             }
@@ -1447,6 +1453,7 @@ impl Ui<'_, '_> {
                 .when(on_card.as_ref().is_some_and(|v| !v["channelId"].is_null()), |b| {
                     b.child(key("C", "Options"))
                 })
+                .when(d.tv_mode(), |b| b.child(key("T", "TV mode")))
                 .when(d.location.page.section().searchable(), |b| {
                     b.child(key(if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl F" }, "Search"))
                 })
@@ -1587,6 +1594,13 @@ impl Render for Desktop {
             .children(self.menu.as_ref().map(|menu| ui.video_menu(menu)));
         let wanted = ui.artwork.into_inner();
         self.artwork(wanted, window, cx);
+        // Endless YouTube lists: fetch the next page before the end comes into view.
+        if matches!(self.location.page, Page::Main(Youtube) | Page::Channel(_))
+            && self.form.is_none()
+            && self.location.scroll.near_end(900.)
+        {
+            self.load_more(cx);
+        }
         // After Back, return focus to the card that opened the page.
         if !self.loading
             && !self.data.is_null()

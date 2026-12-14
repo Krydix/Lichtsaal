@@ -97,6 +97,15 @@ impl Scroll {
         self.handle.set_offset(offset);
     }
 
+    /// Whether the end of the content is within `distance` of the bottom of the view.
+    pub fn near_end(&self, distance: f32) -> bool {
+        let size = self.handle.bounds().size;
+        if size.height <= px(0.) {
+            return false;
+        }
+        f32::from(self.handle.max_offset().y + self.handle.offset().y) < distance
+    }
+
     pub fn bounds(&self) -> gpui::Bounds<gpui::Pixels> {
         self.handle.bounds()
     }

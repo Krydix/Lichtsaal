@@ -139,8 +139,17 @@ pub async fn load(api: &DesktopApi, page: &Page, query: &str, continuation: &str
         Page::Main(Movies) => "/api/kodi/library/movies".into(),
         Page::Main(Shows) => "/api/kodi/library/tvshows".into(),
         Page::Main(Youtube) if query.is_empty() => format!("/api/catalog/home?continuation={}", encode(continuation)),
-        Page::Main(Youtube) => youtube_path(query)?,
-        Page::Channel(id) => format!("/api/catalog/channel/{}", encode(id)),
+        Page::Main(Youtube) => {
+            let path = youtube_path(query)?;
+            let joiner = if path.contains('?') { '&' } else { '?' };
+            if continuation.is_empty() || path.starts_with("/api/catalog/video/") {
+                path
+            } else {
+                format!("{path}{joiner}offset={}", encode(continuation))
+            }
+        }
+        Page::Channel(id) if continuation.is_empty() => format!("/api/catalog/channel/{}", encode(id)),
+        Page::Channel(id) => format!("/api/catalog/channel/{}?offset={}", encode(id), encode(continuation)),
         Page::Video(video) => format!("/api/catalog/watch/{}", encode(text(video, "id"))),
         Page::Main(Queue) => "/api/queue".into(),
         Page::Main(Films | Series) => {

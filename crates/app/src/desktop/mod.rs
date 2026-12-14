@@ -31,9 +31,9 @@ pub struct Services {
 impl Services {
     pub fn starts_in_desktop(&self) -> bool {
         let preferences = self.api.preferences();
-        preferences["desktop"]
-            .as_bool()
-            .unwrap_or(preferences["welcomed"] != true)
+        // A first launch opens on the projector, the app's main feature,
+        // unless TV mode is switched off for plain desktop use.
+        preferences["tvMode"] == false || preferences["desktop"] == true
     }
     pub fn new(runtime: &tokio::runtime::Runtime, server: &Server) -> Option<Self> {
         Some(Self {
@@ -98,7 +98,7 @@ enum Action {
     Submit,
     Clear,
     Filter,
-    Next(String),
+    More,
     Offset(usize),
     File,
     Setup(Option<&'static str>),
@@ -138,7 +138,6 @@ impl Action {
                 | Action::Submit
                 | Action::Clear
                 | Action::Filter
-                | Action::Next(_)
                 | Action::Offset(_)
                 | Action::Form(_)
                 | Action::Close
@@ -199,6 +198,8 @@ pub struct Desktop {
     message: String,
     confirm: Option<(String, Action)>,
     pub playing: bool,
+    paging: bool,
+    more_failed: Option<String>,
     generation: u64,
     request: Option<AbortHandle>,
     quality: &'static str,
@@ -243,6 +244,8 @@ impl Desktop {
             message: String::new(),
             confirm: None,
             playing: false,
+            paging: false,
+            more_failed: None,
             generation: 0,
             request: None,
             quality: "1080p",
@@ -397,6 +400,7 @@ impl Desktop {
         self.nav.restore.set(to.focused);
         self.location = to;
         self.data = Value::Null;
+        self.more_failed = None;
         self.refresh(cx);
     }
     pub fn playback_changed(&mut self, playing: bool, cx: &mut Context<Self>) {
@@ -514,6 +518,74 @@ impl Desktop {
         .detach();
     }
 
+    /// Whether this computer also drives a TV. Off, the app is a plain desktop browser.
+    fn tv_mode(&self) -> bool {
+        self.preferences["tvMode"] != false
+    }
+
+    /// The token for the next page of a YouTube list, unless it already failed.
+    fn next_page(&self) -> Option<String> {
+        let token = self.data["nextOffset"]
+            .as_u64()
+            .map(|n| n.to_string())
+            .or_else(|| self.data["nextPageToken"].as_str().map(str::to_string))
+            .filter(|t| !t.is_empty())?;
+        (self.more_failed.as_deref() != Some(token.as_str())).then_some(token)
+    }
+
+    /// Append the next page of YouTube results in place, for endless scrolling.
+    fn load_more(&mut self, cx: &mut Context<Self>) {
+        if self.paging || self.loading {
+            return;
+        }
+        let Some(token) = self.next_page() else { return };
+        self.paging = true;
+        let generation = self.generation;
+        let api = self.services.api.clone();
+        let (page, query) = (self.location.page.clone(), self.location.query.clone());
+        let next = token.clone();
+        let task = self
+            .services
+            .runtime
+            .spawn(async move { load(&api, &page, &query, &next).await });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |v, cx| {
+                v.paging = false;
+                if v.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(Ok(more)) => {
+                        let mut seen: HashSet<String> =
+                            list(&v.data["items"]).iter().map(|i| i["id"].to_string()).collect();
+                        let fresh: Vec<Value> = list(&more["items"])
+                            .iter()
+                            .filter(|i| seen.insert(i["id"].to_string()))
+                            .cloned()
+                            .collect();
+                        if let Some(items) = v.data["items"].as_array_mut() {
+                            items.extend(fresh);
+                        }
+                        v.data["nextOffset"] = more["nextOffset"].clone();
+                        v.data["nextPageToken"] = more["nextPageToken"].clone();
+                    }
+                    Ok(Err(e)) => {
+                        v.more_failed = Some(token);
+                        v.message = e.to_string();
+                    }
+                    Err(e) => {
+                        v.more_failed = Some(token);
+                        v.message = e.to_string();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn blur(&mut self) {
         self.editing = false;
         self.selected = false;
@@ -550,8 +622,13 @@ impl Desktop {
                 self.navigate(Location::new(page), cx);
             }
             Action::Back => {
+                // Playback options belong to the film: Back returns to it.
+                let from_tracks = matches!(self.location.page, Page::Main(Section::Tracks));
                 if let Some(previous) = self.history.pop() {
                     self.navigate(previous, cx);
+                }
+                if from_tracks && self.playing {
+                    cx.emit(Event::Watch);
                 }
             }
             Action::Refresh => self.refresh(cx),
@@ -583,13 +660,9 @@ impl Desktop {
                 self.location.offset = n;
                 self.location.scroll = Scroll::default();
             }
-            Action::Next(token) => {
-                let mut to = Location::new(self.location.page.clone());
-                to.query = self.location.query.clone();
-                to.continuation = token;
-                self.history
-                    .push(std::mem::replace(&mut self.location, Location::new(to.page.clone())));
-                self.navigate(to, cx);
+            Action::More => {
+                self.more_failed = None;
+                self.load_more(cx);
             }
             Action::ChooseFolder(kind) => {
                 let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -698,6 +771,9 @@ impl Desktop {
             }
             Action::Pref(key, value) => match self.services.api.preference(key, value.clone()) {
                 Ok(()) => {
+                    if key == "tvMode" && value == false {
+                        self.remember_mode(true);
+                    }
                     self.preferences[key] = value;
                     if key == "autoMatch" {
                         self.act(post("/api/kodi/scan", Value::Null), cx);
@@ -752,6 +828,7 @@ impl Desktop {
                 .detach();
             }
             Action::Watch => cx.emit(Event::Watch),
+            Action::Theatre if !self.tv_mode() => {}
             Action::Theatre => {
                 self.remember_mode(false);
                 self.close_form();
@@ -956,6 +1033,8 @@ impl Desktop {
                 scroll.key(key);
             }
             cx.stop_propagation();
+        } else if !self.editing && !command && self.form.is_none() && key == "t" && self.tv_mode() {
+            self.act(Action::Theatre, cx);
         } else if !self.editing && !command && self.form.is_none() && matches!(key, "c" | "i") {
             self.card_key(key, window, cx);
         } else if !self.editing && matches!(key, "up" | "down" | "pageup" | "pagedown" | "home" | "end") {
