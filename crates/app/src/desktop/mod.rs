@@ -5,6 +5,7 @@ mod nav;
 mod scroll;
 mod setup;
 mod view;
+mod updates;
 use form::Form;
 use scroll::Scroll;
 
@@ -110,6 +111,8 @@ enum Action {
     Backup(bool),
     LibrarySettings,
     Diagnostics,
+    CheckUpdate,
+    InstallUpdate,
     Match(Option<String>),
     ChooseFolder(Option<FolderKind>),
     EditFolder(FolderEdit),
@@ -171,6 +174,8 @@ struct VideoMenu {
 }
 
 pub struct Desktop {
+    update_state: updates::State,
+    diagnostics: crate::frames::Diagnostics,
     services: Services,
     welcome: bool,
     setup: Option<&'static str>,
@@ -217,10 +222,12 @@ impl Desktop {
     pub fn display_height(&self, height: u32) {
         self.services.gateway.display_height(height);
     }
-    pub fn new(services: Services, focus: gpui::FocusHandle) -> Self {
+    pub fn new(services: Services, focus: gpui::FocusHandle, diagnostics: crate::frames::Diagnostics) -> Self {
         let preferences = services.api.preferences();
         let welcome = preferences["welcomed"] != true;
         Self {
+            diagnostics,
+            update_state: updates::State::Idle,
             preferences,
             welcome,
             setup: None,
@@ -769,8 +776,11 @@ impl Desktop {
                 self.setup = Some("Library");
                 self.act(Action::Open(Page::Main(Section::Settings)), cx);
             }
+            Action::CheckUpdate => self.check_update(cx),
+            Action::InstallUpdate => self.install_update(cx),
             Action::Diagnostics => {
                 let snapshot = json!({
+                    "os":std::env::consts::OS, "lastPlayback": self.diagnostics.snapshot(),
                     "lichtsaal": env!("CARGO_PKG_VERSION"), "architecture":std::env::consts::ARCH,
                     "player":self.data["player"],"vpn":self.data["vpn"]["phase"],
                     "folders":list(&self.data["folders"]["sources"]).len(),
@@ -779,7 +789,7 @@ impl Desktop {
                     "sourcesEnabled":list(&self.data["sources"]["items"]).iter().filter(|s|s["enabled"]==true).count()
                 });
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(snapshot.to_string()));
-                self.message = "Copied version, architecture, player, VPN state and folder and source counts.".into();
+                self.message = "Copied system and playback diagnostics without media titles or paths.".into();
             }
             Action::Match(tag) => {
                 let Page::Match(movie, id) = self.location.page else {
@@ -817,6 +827,7 @@ impl Desktop {
                         self.remember_mode(true);
                     }
                     self.preferences[key] = value;
+                    if key == "autoUpdate" && self.preferences[key] == true { self.check_update(cx); }
                     if key == "autoMatch" {
                         self.act(post("/api/kodi/scan", Value::Null), cx);
                     }

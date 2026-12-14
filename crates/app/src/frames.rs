@@ -95,10 +95,12 @@ impl Output {
     }
 }
 
+mod metrics;
+pub use metrics::Diagnostics;
 mod benchmark;
 pub use benchmark::run as benchmark;
 
-pub fn start(player: Player, projecting: Arc<AtomicBool>) -> anyhow::Result<watch::Receiver<Update>> {
+pub fn start(player: Player, projecting: Arc<AtomicBool>, diagnostics: Diagnostics) -> anyhow::Result<watch::Receiver<Update>> {
     let (wake, signals) = mpsc::sync_channel(1);
     let events = wake.clone();
     player.enable_video(move || {
@@ -116,10 +118,12 @@ pub fn start(player: Player, projecting: Arc<AtomicBool>) -> anyhow::Result<watc
         }
         let mut update = Update::default();
         let mut first_frame = None;
+        let mut metrics = None;
         while !send.is_closed() {
             let state = player.playback();
             let size = (state.width.clamp(0, 7680) as usize, state.height.clamp(0, 4320) as usize);
             let mut changed = state != update.state;
+            if !state.active || state.paused || state.buffering { metrics = None; }
             if !state.active || size.0 == 0 || size.1 == 0 {
                 if !state.active {
                     first_frame = None;
@@ -131,8 +135,15 @@ pub fn start(player: Player, projecting: Arc<AtomicBool>) -> anyhow::Result<watc
                 // image path even when the UI cannot signal the end of the move.
                 let entering = projecting.load(Ordering::Relaxed)
                     && first_frame.is_none_or(|t: std::time::Instant| t.elapsed() < Duration::from_secs(2));
+                let before = std::time::Instant::now();
                 match renderer.draw(&player, size.0, size.1, entering) {
                     Ok(Some(picture)) => {
+                        // mpv can still report seeking when it delivers the first
+                        // decoded frame. Capture its format before timing steady playback.
+                        if first_frame.is_none() || (!state.paused && !state.buffering) {
+                            metrics.get_or_insert_with(metrics::Window::new)
+                                .record(&diagnostics, &player, &state, &picture, renderer.output, before.elapsed());
+                        }
                         first_frame.get_or_insert_with(std::time::Instant::now);
                         update.picture = Some(picture);
                         changed = true;
@@ -185,7 +196,8 @@ mod tests {
         assert!(status.unwrap().success());
         let player = Player::new().unwrap();
         let projecting = Arc::new(AtomicBool::new(true));
-        let receiver = start(player.clone(), projecting.clone()).unwrap();
+        let diagnostics = Diagnostics::default();
+        let receiver = start(player.clone(), projecting.clone(), diagnostics.clone()).unwrap();
         player.play(path.to_str().unwrap(), Some("Lichtsaal, Teil 1 — 35 mm"), 0., None).unwrap();
         let wait = |active| {
             let start = Instant::now();
@@ -209,6 +221,10 @@ mod tests {
             panic!("timeout waiting for active={active}");
         };
         wait(true);
+        let sample = diagnostics.snapshot();
+        assert_eq!(sample["output"], "Image");
+        assert_eq!(sample["width"], 320);
+        assert!(!sample.to_string().contains("Lichtsaal"));
         assert!(matches!(receiver.borrow().picture, Some(Picture::Image(_))));
         assert_eq!(receiver.borrow().state.title, "Lichtsaal, Teil 1 — 35 mm");
         let first = receiver.borrow().state.position;

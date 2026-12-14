@@ -15,13 +15,17 @@ def run(*args, **kwargs):
 def test_package(package, work):
     env = dict(os.environ, LICHTSAAL_VIDEO_OUTPUT="image")
     if os.name == "nt":
-        with zipfile.ZipFile(package) as archive:
-            archive.extractall(work)
-        app = work / "Lichtsaal"
+        if package.is_dir():
+            app = package
+        else:
+            with zipfile.ZipFile(package) as archive:
+                archive.extractall(work)
+            app = work / "Lichtsaal"
         executable = app / "Lichtsaal.exe"
         ffmpeg = app / "helpers/ffmpeg.exe"
         # Catch accidentally picking up libraries or tools from the build environment.
-        system = Path(env["SystemRoot"])
+        # Windows variable lookup is case-insensitive only on os.environ.
+        system = Path(os.environ["SystemRoot"])
         env["PATH"] = os.pathsep.join(map(str, (system / "System32", system)))
         for helper in ("yt-dlp.exe", "deno.exe"):
             run(app / "helpers" / helper, "--version", cwd=work, env=env)
@@ -38,6 +42,8 @@ def test_package(package, work):
     result = run(executable, "--benchmark-renderer", clip, cwd=work, env=env, stdout=subprocess.PIPE)
     report = json.loads(result.stdout)
     print(report)
+    if report["processCpuPercent"] is None or report["codec"] != "ffv1":
+        raise RuntimeError("Missing or unexpected playback diagnostics")
     if (report["output"], report["width"], report["height"]) != ("Image", 320, 180) or report["frames"] <= 10:
         raise RuntimeError("Packaged player did not decode the expected clip")
 

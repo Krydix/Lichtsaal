@@ -489,10 +489,36 @@ impl Ui<'_, '_> {
             _ if self.d.welcome => body
                 .children(self.suggestions().filter(|_| data["player"] == "builtin"))
                 .child(label("Choose Library to add movies and shows, or Pair phone to use a browser as your remote. You only need a VPN for downloads.")),
-            _ => body.child(self.tv_settings()).child(player).child(group("Lichtsaal").child(row()
-                .child(label(format!("Version {}",env!("CARGO_PKG_VERSION"))))
-                .child(self.button("Copy diagnostics",Action::Diagnostics))
-                .child(self.button("View releases ↗",Action::Visit("https://github.com/Krydix/Lichtsaal/releases"))))),
+            _ => {
+                let automatic = prefs["autoUpdate"] == true;
+                let update = &self.d.update_state;
+                let mut buttons = row().flex_wrap()
+                    .child(self.choice("Automatic updates", automatic, Action::Pref("autoUpdate", json!(!automatic))))
+                    .child(self.button("Check now", Action::CheckUpdate));
+                if matches!(update, crate::desktop::updates::State::Ready(_)) {
+                    buttons = buttons.child(self.primary("Install update…", confirm(
+                        "Quit Lichtsaal and open the verified installer? Playback and the remote will stop.", Action::InstallUpdate)));
+                }
+                let mut about = group("Lichtsaal").child(row().flex_wrap()
+                    .child(label(format!("Version {}",env!("CARGO_PKG_VERSION"))))
+                    .child(self.button("Copy diagnostics",Action::Diagnostics))
+                    .child(self.button("View releases ↗",Action::Visit("https://github.com/Krydix/Lichtsaal/releases"))))
+                    .child(buttons)
+                    .child(label(if option_env!("LICHTSAAL_UPDATE_PUBLIC_KEY").is_some_and(|s| !s.is_empty()) {
+                        "Check GitHub at startup and daily. Signed updates download in the background. You choose when to install."
+                    } else {
+                        "Check GitHub at startup and daily. This build only announces new releases."
+                    }));
+                let playback = self.d.diagnostics.snapshot();
+                if let (Some(w), Some(h)) = (playback["width"].as_i64(), playback["height"].as_i64()) {
+                    about = about.child(label(format!("Last playback   {w} × {h}   ·   {}   ·   {} output",
+                        playback["codec"].as_str().unwrap_or("Unknown codec"),
+                        playback["output"].as_str().unwrap_or("Unknown"))));
+                }
+                let status = update.message();
+                if !status.is_empty() { about = about.child(label(status)); }
+                body.child(self.tv_settings()).child(player).child(about)
+            }
         }
     }
 

@@ -1000,15 +1000,36 @@ mod tests {
         assert_eq!(kodi.rpc("Fail.Message", None).await.unwrap_err().to_string(), "Method not found.");
         assert_eq!(kodi.rpc("Fail.Bare", None).await.unwrap_err().to_string(), "Kodi rejected the command.");
         assert_eq!(kodi.rpc("Fail.Http", None).await.unwrap_err().to_string(), "Kodi returned HTTP 401.");
+    }
 
-        let unreachable = KodiPlayer::new(
-            reqwest::Client::new(),
-            KodiConfig { address: "http://user:pw@127.0.0.1:1/jsonrpc".into(), username: String::new(), password: String::new() },
-            Duration::from_secs(2),
+    #[tokio::test]
+    async fn transport_errors_hide_credentials_and_distinguish_timeouts() {
+        // Closed ports can take longer than the request timeout on Windows.
+        // Control both outcomes without relying on the OS connection retry policy.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let player = |timeout| KodiPlayer::new(
+            client.clone(),
+            KodiConfig {
+                address: format!("http://user:secret-password@127.0.0.1:{port}/private-path"),
+                username: String::new(),
+                password: String::new(),
+            },
+            timeout,
         );
-        let message = unreachable.ping().await.unwrap_err().to_string();
+        let close = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            drop(socket);
+            // Keep the listener alive without answering the next call.
+            listener
+        });
+        let message = player(Duration::from_secs(5)).ping().await.unwrap_err().to_string();
         assert!(message.starts_with("Unable to reach Kodi"), "{message}");
-        assert!(!message.contains("pw"), "{message}");
+        assert!(!message.contains("secret-password") && !message.contains("private-path"), "{message}");
+        let _listener = close.await.unwrap();
+        let message = player(Duration::from_millis(150)).ping().await.unwrap_err().to_string();
+        assert_eq!(message, "Kodi did not respond in time.");
     }
 
     #[test]

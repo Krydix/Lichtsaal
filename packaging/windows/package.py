@@ -7,7 +7,8 @@ import shutil
 import struct
 import subprocess
 import tempfile
-import urllib.request
+import tomllib
+import os
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,15 +67,24 @@ def check_shaders(path):
 
 def install(name, url, expected, dest):
     archive = CACHE / url.rsplit("/", 1)[-1]
-    if not archive.is_file():
+    def verified(path):
+        with path.open("rb") as file:
+            return hashlib.file_digest(file, "sha256").hexdigest() == expected
+
+    if not archive.is_file() or not verified(archive):
         with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
             download = Path(tmp) / archive.name
-            with urllib.request.urlopen(url, timeout=120) as response, download.open("wb") as file:
-                shutil.copyfileobj(response, file)
+            print(f"Fetching {archive.name}", flush=True)
+            # LunarG rejects urllib's default client. Keep redirects HTTPS-only
+            # and never promote an incomplete or unexpected download into cache.
+            subprocess.run([
+                "curl", "--disable", "--fail", "--silent", "--show-error", "--location",
+                "--proto", "=https", "--retry", "3", "--connect-timeout", "20",
+                "--max-time", "180", "--output", str(download), url,
+            ], check=True)
+            if not verified(download):
+                raise ValueError(f"Checksum mismatch for {archive.name}")
             download.replace(archive)
-    with archive.open("rb") as file:
-        if hashlib.file_digest(file, "sha256").hexdigest() != expected:
-            raise ValueError(f"Checksum mismatch. Remove {archive} and retry.")
     output = dest / name
     output.parent.mkdir(exist_ok=True, parents=True)
     if archive.suffix == ".7z":
@@ -99,8 +109,21 @@ def install(name, url, expected, dest):
     check_binary(output)
 
 
+def build_installer(app, output):
+    iscc = shutil.which("ISCC.exe") or str(Path(os.environ["ProgramFiles(x86)"]) / "Inno Setup 6/ISCC.exe")
+    with (ROOT / "Cargo.toml").open("rb") as cargo:
+        version = tomllib.load(cargo)["workspace"]["package"]["version"]
+    subprocess.run([
+        iscc, "/Qp", f"/DProductVersion={version}", f"/DPackageDir={app}", f"/O{app.parent}",
+        str(Path(__file__).with_name("Lichtsaal.iss")),
+    ], check=True)
+    (app.parent / output.name).replace(output)
+    print(output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--installer", action="store_true", help="Also build a per-user installer with Inno Setup 6")
     parser.add_argument("--binary", type=Path, default=TARGET / "release/Lichtsaal.exe")
     parser.add_argument("--prepare", action="store_true", help="Extract verified dependencies for Windows tests")
     args = parser.parse_args()
@@ -135,6 +158,8 @@ def main():
         with zipfile.ZipFile(archive) as zip_file:
             if bad := zip_file.testzip():
                 raise RuntimeError(f"Invalid ZIP entry {bad}")
+        if args.installer:
+            build_installer(app, output.with_name("Lichtsaal-windows-x64-setup.exe"))
         archive.replace(output)
         print(output)
 
