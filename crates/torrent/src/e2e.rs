@@ -210,7 +210,13 @@ async fn streams_a_file_in_playing_order_while_it_downloads() {
     let start = tokio::time::timeout(Duration::from_secs(20), download.read_file(0, 0, 100_000)).await.unwrap().unwrap();
     assert!(!start.is_empty() && start[..] == data[..start.len()]);
     // The beginning and the end of the file arrive long before the middle.
-    let tail = tokio::time::timeout(Duration::from_secs(20), download.read_file(0, 5_990_000, 100_000)).await.unwrap().unwrap();
+    // A read returns what is verified so far, so the last bytes may take more than one.
+    let mut tail = Vec::new();
+    while tail.len() < 10_000 {
+        let part = tokio::time::timeout(Duration::from_secs(20), download.read_file(0, 5_990_000 + tail.len() as u64, 100_000)).await.unwrap().unwrap();
+        assert!(!part.is_empty());
+        tail.extend(part);
+    }
     assert!(tail[..] == data[5_990_000..]);
     let done = download.files()[0].bytes_completed;
     assert!(done < 3_000_000, "start and end were readable only after {done} bytes");
