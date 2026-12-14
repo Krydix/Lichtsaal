@@ -51,6 +51,10 @@ export const api = {
             headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {},
             body: JSON.stringify(payload),
         }),
+    watchStatus: signal => request("/api/media/v1/watch", { signal }),
+    watchMediaRequest: id => request(`/api/media/v1/requests/${encodeURIComponent(id)}/watch`, { method: "POST" }),
+    watchPlayNow: () => request("/api/media/v1/watch/play", { method: "POST" }),
+    stopWatching: () => request("/api/media/v1/watch", { method: "DELETE" }),
     cancelMediaRequest: id => request(`/api/media/v1/requests/${encodeURIComponent(id)}`, { method: "DELETE" }),
     searchMediaReleases: id =>
         request(`/api/media/v1/requests/${encodeURIComponent(id)}/releases/search`, { method: "POST" }),

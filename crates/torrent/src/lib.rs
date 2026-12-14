@@ -86,6 +86,8 @@ impl Session {
             stats: Stats::default(),
             left: 0,
             name_hint,
+            storage: None,
+            progress: watch::channel(0).0,
         }));
         let (ready_tx, ready) = watch::channel(false);
         let (cmd, cmds) = mpsc::unbounded_channel();
@@ -183,6 +185,58 @@ impl Torrent {
 
     pub fn storage_dir(&self) -> PathBuf {
         self.inner.dir.clone()
+    }
+
+    /// Fetches a file in playing order, starting at `offset` inside it: the
+    /// pieces a player reads next come first, then the end of the file (where
+    /// most containers keep their index), then the rest in order. The file
+    /// becomes wanted. The latest call wins.
+    pub fn stream_from(&self, index: usize, offset: u64) {
+        let _ = self.inner.cmd.send(Cmd::Focus { file: index, offset });
+    }
+
+    /// Returns to fetching the rarest pieces first.
+    pub fn stop_streaming(&self) {
+        let _ = self.inner.cmd.send(Cmd::Unfocus);
+    }
+
+    /// Verified bytes of a file that can be read without a gap from `offset`.
+    pub fn available_from(&self, index: usize, offset: u64) -> u64 {
+        torrent::available_from(&self.inner.shared.lock(), index, offset)
+    }
+
+    /// Reads up to `max_len` verified bytes of a file at `offset`, waiting
+    /// for the download when they are not there yet and steering it to this
+    /// position meanwhile. Returns fewer bytes when only part is verified,
+    /// and nothing at the end of the file. Fails once the torrent stops.
+    pub async fn read_file(&self, index: usize, offset: u64, max_len: usize) -> Result<Vec<u8>> {
+        let mut progress = self.inner.shared.lock().progress.subscribe();
+        loop {
+            let (storage, at, len) = {
+                let shared = self.inner.shared.lock();
+                let (Some(info), Some(storage)) = (&shared.info, &shared.storage) else { bail!("torrent metadata is not known yet") };
+                let Some(file) = info.files.get(index).filter(|file| !file.padding) else { bail!("no such file in this torrent") };
+                if offset >= file.length || max_len == 0 {
+                    return Ok(Vec::new());
+                }
+                let len = torrent::available_from(&shared, index, offset).min(max_len as u64) as usize;
+                (storage.clone(), file.offset + offset, len)
+            };
+            if len > 0 {
+                return Ok(tokio::task::spawn_blocking(move || {
+                    let mut data = vec![0u8; len];
+                    storage.read_at(at, &mut data).map(|()| data)
+                })
+                .await??);
+            }
+            self.stream_from(index, offset);
+            tokio::select! {
+                _ = self.inner.cancel.cancelled() => bail!("torrent stopped"),
+                // Another reader may have moved the download elsewhere; claim it back regularly.
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+                changed = progress.changed() => if changed.is_err() { bail!("torrent stopped") },
+            }
+        }
     }
 
     /// Adds peer addresses learned outside the trackers and DHT.

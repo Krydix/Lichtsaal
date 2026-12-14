@@ -157,6 +157,10 @@ async fn authorize(State(pairing): State<Pairing>, mut req: Request, next: Next)
         && (req.method() != Method::GET || path.contains("/releases")) {
         return denied(StatusCode::FORBIDDEN, "A household member must approve this request.");
     }
+    // Starting a film searches and downloads; like a request, that is for the household.
+    if !device.admin && !device.household && path.starts_with("/api/media/v1/watch") && req.method() != Method::GET {
+        return denied(StatusCode::FORBIDDEN, "A household member must approve this request.");
+    }
     if (pairing.native_settings || !device.admin) && path == "/api/vpn/status" {
         req.extensions_mut().insert(crate::vpn::Remote);
     }

@@ -86,6 +86,30 @@ pub trait RuntimeTorrent: Send + Sync {
     /// continues until the torrent is dropped or the runtime closed.
     async fn start_download(&self, file_indices: &[usize]) -> anyhow::Result<()>;
 
+    /// Fetches a file in playing order from `offset` inside it instead of
+    /// in swarm-friendly order, and starts the file if it was not wanted.
+    /// The latest call wins. Engines that cannot do this ignore the call.
+    fn stream_from(&self, file_index: usize, offset: u64) {
+        let _ = (file_index, offset);
+    }
+
+    /// Ends [`stream_from`](Self::stream_from); the download itself goes on.
+    fn stop_streaming(&self) {}
+
+    /// Verified bytes of a file readable without a gap from `offset`.
+    fn available_from(&self, file_index: usize, offset: u64) -> u64 {
+        let _ = (file_index, offset);
+        0
+    }
+
+    /// Up to `max_len` verified bytes of a file at `offset`. Waits while
+    /// they are still downloading, returns fewer when only part is there and
+    /// nothing at the end of the file, and fails once the torrent is gone.
+    async fn read_file(&self, file_index: usize, offset: u64, max_len: usize) -> anyhow::Result<Vec<u8>> {
+        let _ = (file_index, offset, max_len);
+        anyhow::bail!("this torrent engine cannot stream")
+    }
+
     /// Removes the torrent from the runtime and stops its networking. The
     /// payload on disk is kept (the library may hold hard links to it).
     /// Idempotent.

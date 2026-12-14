@@ -454,3 +454,223 @@ async fn acquisition_job_waits_for_vpn_then_starts_and_fails_requests_after_last
     let _ = &failing.store;
     let _ = &h.store;
 }
+
+#[derive(Default)]
+struct Screen {
+    played: std::sync::Mutex<Vec<(String, String)>>,
+    broken: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl crate::ports::ScreenPlayer for Screen {
+    fn stream_url(&self, token: &str) -> String {
+        format!("http://screen.test/stream/{token}")
+    }
+    async fn play(&self, source: &str, title: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.broken.load(std::sync::atomic::Ordering::SeqCst), "no window");
+        self.played.lock().unwrap().push((source.to_string(), title.to_string()));
+        Ok(())
+    }
+}
+
+const GIB: i64 = 1 << 30;
+const MIB: i64 = 1 << 20;
+
+/// A 6 GiB film (about 0.9 MiB/s at the assumed running time) and a watcher driven by the test.
+async fn watching(gate: Arc<TestGate>) -> (Harness, Watcher, Arc<Screen>, String) {
+    let h = harness_with(gate, FixtureSearcher::default(), TorrentState::single("Arrival.2016.mkv", 6 * GIB, 0), |_| {}).await;
+    h.service.create_indexer(torznab_command("Fixture")).await.unwrap();
+    let request = h.service.create_request(movie_command("329865", "Arrival")).await.unwrap();
+    let watcher = Watcher::new(h.service.clone(), h.supervisor.clone(), h.gate.clone()).with_clock(h.clock.clock(), Duration::from_secs(3600));
+    let screen = Arc::new(Screen::default());
+    watcher.set_screen(screen.clone());
+    (h, watcher, screen, request.id)
+}
+
+impl Harness {
+    /// What the acquisition job does once a release is selected.
+    async fn start_selected(&self, request_id: &str) -> Arc<FakeTorrent> {
+        let request = self.service.get_request(request_id).await.unwrap();
+        assert_eq!(request.status, RequestStatus::ReleaseSelected);
+        self.supervisor.queue(request_id, &request.selected_release_id).await.unwrap();
+        self.factory.runtime().torrent()
+    }
+    /// Lets `seconds` pass in which the engine received `rate` bytes per second.
+    async fn receive(&self, torrent: &FakeTorrent, seconds: u64, rate: i64, buffered: i64, tail_ready: bool) {
+        self.clock.advance(Duration::from_secs(seconds));
+        let mut state = torrent.state.lock().unwrap();
+        state.stats.bytes_read += rate * seconds as i64;
+        state.files[0].bytes_completed += rate * seconds as i64;
+        let mut stream = torrent.stream.lock().unwrap();
+        stream.buffered = buffered as u64;
+        stream.tail_ready = tail_ready;
+    }
+}
+
+#[tokio::test]
+async fn watching_picks_a_release_buffers_and_starts_the_player_when_ready() {
+    let (h, watcher, screen, request_id) = watching(TestGate::closed()).await;
+    assert!(watcher.status().is_none());
+    assert!(matches!(watcher.play_now().await, Err(AppError::NotFound)));
+
+    // Nothing is searched while the VPN is down; the session says what it waits for.
+    let status = watcher.start(&request_id, true).await.unwrap();
+    assert_eq!((status.phase, status.message.as_str(), status.title.as_str()), (WatchPhase::WaitingVpn, "VPN is not connected", "Arrival"));
+    assert_eq!(h.status(&request_id).await, RequestStatus::Requested);
+
+    // With the VPN up it finds and selects a release by itself.
+    h.gate.set_open();
+    let status = watcher.step_now().await;
+    assert_eq!((status.phase, status.can_play_now), (WatchPhase::Preparing, false));
+    let torrent = h.start_selected(&request_id).await;
+
+    // Downloading: the torrent is put into playing order and the buffer is reported.
+    let status = watcher.step_now().await;
+    assert_eq!((status.phase, status.message.as_str(), status.buffer_progress), (WatchPhase::Buffering, "Getting ready to play.", 0.0));
+    assert_eq!(torrent.stream.lock().unwrap().focus.last(), Some(&(0, 0)));
+    assert_eq!((status.total_bytes, status.seeders, status.peers), (6 * GIB as u64, 1, 2));
+    assert!(status.warning.is_empty() && !status.can_play_now);
+    assert!(screen.played.lock().unwrap().is_empty());
+
+    h.receive(&torrent, 4, 5 * MIB, 20 * MIB, false).await;
+    let status = watcher.step_now().await;
+    assert_eq!(status.phase, WatchPhase::Buffering);
+    assert!(status.buffer_progress > 0.3 && status.buffer_progress < 0.6, "{status:?}");
+    assert!(status.can_play_now && status.download_rate == 5 * MIB as u64);
+
+    // Enough buffer, the index at the end and a download faster than the film: it plays.
+    h.receive(&torrent, 21, 5 * MIB, 125 * MIB, true).await;
+    let status = watcher.step_now().await;
+    assert_eq!((status.phase, status.message.as_str(), status.can_play_now), (WatchPhase::Playing, "Playing.", false));
+    assert_eq!(status.buffer_progress, 1.0);
+    assert!(status.completes_in_seconds.is_some_and(|seconds| (1100..1300).contains(&seconds)) && status.completes_at.is_some());
+    let token = watcher.token();
+    assert_eq!(screen.played.lock().unwrap().as_slice(), [(format!("http://screen.test/stream/{token}"), "Arrival".to_string())]);
+    let source = watcher.stream(&token).expect("the stream of the session");
+    assert_eq!((source.file_index, source.length, source.path.as_str()), (0, 6 * GIB as u64, "Arrival.2016.mkv"));
+    assert!(watcher.stream("another-token").is_none());
+
+    // It is started once, and the player now decides where the download reads.
+    let steered = torrent.stream.lock().unwrap().focus.len();
+    watcher.step_now().await;
+    assert_eq!(watcher.play_now().await.unwrap().phase, WatchPhase::Playing);
+    assert_eq!((screen.played.lock().unwrap().len(), torrent.stream.lock().unwrap().focus.len()), (1, steered));
+    // Asking again for the same film keeps the session.
+    assert_eq!(watcher.start(&request_id, true).await.unwrap().phase, WatchPhase::Playing);
+    assert_eq!(watcher.token(), token);
+
+    // Ending the session leaves a playing film and its download alone.
+    assert_eq!(watcher.stop().unwrap().phase, WatchPhase::Playing);
+    assert!(watcher.status().is_none() && watcher.stream(&token).is_none());
+    assert!(!torrent.stream.lock().unwrap().stopped && !torrent.is_dropped());
+}
+
+#[tokio::test]
+async fn watching_a_badly_shared_film_warns_and_waits_for_the_viewer() {
+    let (h, watcher, screen, request_id) = watching(TestGate::open()).await;
+    watcher.start(&request_id, true).await.unwrap();
+    watcher.step_now().await;
+    let torrent = h.start_selected(&request_id).await;
+    watcher.step_now().await;
+
+    // 0.3 MiB/s for a film that plays at 0.9 MiB/s, from a single seeder.
+    h.receive(&torrent, 25, 3 * MIB / 10, 7 * MIB, true).await;
+    let status = watcher.step_now().await;
+    assert_eq!(status.phase, WatchPhase::Slow);
+    assert!(status.low_seeders && status.can_play_now && status.download_rate < status.bitrate);
+    let wait = status.starts_in_seconds.unwrap();
+    assert!((16_000..18_000).contains(&wait), "{wait}");
+    assert_eq!(status.message, "It is better to wait: the film can play in one go in about 4 hours 55 minutes.");
+    assert_eq!(
+        status.warning,
+        "Only one person is sharing this film, so streaming now would keep pausing. It can play in one go in about 4 hours 55 minutes. The whole film arrives in about 5 hours 45 minutes."
+    );
+    assert_eq!(status.starts_at, Some(status.updated_at + chrono::Duration::seconds(wait as i64)));
+    assert!(screen.played.lock().unwrap().is_empty(), "a film that would keep pausing must not start by itself");
+    let json = serde_json::to_value(&status).unwrap();
+    assert_eq!((json["phase"].as_str(), json["lowSeeders"].as_bool(), json["canPlayNow"].as_bool()), (Some("slow"), Some(true), Some(true)));
+    assert!(json["startsAt"].is_string() && json["completesInSeconds"].is_u64() && json["swarmSeeders"] == 0);
+
+    // The swarm dries up: there is no honest estimate any more.
+    h.receive(&torrent, 40, 0, 7 * MIB, true).await;
+    let status = watcher.step_now().await;
+    assert_eq!((status.phase, status.starts_in_seconds, status.starts_at), (WatchPhase::Stalled, None, None));
+    assert!(status.warning.starts_with("Only one person is sharing this film, and nothing is arriving"));
+
+    // The viewer may play anyway. A player that cannot start is reported, not retried forever.
+    screen.broken.store(true, std::sync::atomic::Ordering::SeqCst);
+    let failed = watcher.play_now().await.unwrap();
+    assert_eq!((failed.phase, failed.message.as_str()), (WatchPhase::Failed, "The player could not start: no window"));
+    screen.broken.store(false, std::sync::atomic::Ordering::SeqCst);
+    let status = watcher.start(&request_id, false).await.unwrap();
+    assert!(!status.auto_play);
+    let status = watcher.step_now().await;
+    assert!(status.can_play_now, "{status:?}");
+    let playing = watcher.play_now().await.unwrap();
+    assert_eq!(playing.phase, WatchPhase::Playing);
+    assert_eq!(screen.played.lock().unwrap().len(), 1);
+
+    // Another film replaces the session; a download that is not playing goes back to its normal order.
+    let other = h.service.create_request(movie_command("603", "The Matrix")).await.unwrap();
+    let season = h.service.create_request(request_command(MediaType::Tv, "1399", "Thrones", RequestScope::season(1))).await.unwrap();
+    assert!(matches!(watcher.start(&season.id, true).await, Err(AppError::Invalid(_))));
+    assert!(matches!(watcher.start("missing", true).await, Err(AppError::NotFound)));
+    assert_eq!(watcher.status().unwrap().request_id, request_id, "a refused start must not end the running session");
+    // (The session that failed to start the player was not playing, and did hand its download back.)
+    assert!(std::mem::take(&mut torrent.stream.lock().unwrap().stopped));
+    watcher.start(&other.id, false).await.unwrap();
+    assert_eq!(watcher.step_now().await.request_id, other.id);
+    assert!(!torrent.stream.lock().unwrap().stopped, "the first film is still playing from its torrent");
+
+    // A failed or cancelled request ends the wait with its reason.
+    h.service.cancel_request(&other.id, "user:test", "").await.unwrap();
+    let status = watcher.step_now().await;
+    assert_eq!((status.phase, status.message.as_str()), (WatchPhase::Failed, "The request was cancelled."));
+}
+
+#[tokio::test]
+async fn watching_a_film_that_is_already_downloaded_plays_the_file() {
+    let (h, watcher, screen, request_id) = watching(TestGate::open()).await;
+    watcher.start(&request_id, false).await.unwrap();
+    watcher.step_now().await;
+    let torrent = h.start_selected(&request_id).await;
+    let download = h.download(&request_id).await;
+    let file = std::path::Path::new(&download.download_path).join("Arrival.2016.mkv");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"film").unwrap();
+    torrent.complete();
+    h.supervisor.refresh_now().await;
+    assert_eq!(h.download(&request_id).await.state, DownloadState::Completed);
+
+    // Even without auto play there is nothing to wait for or to warn about.
+    let status = watcher.step_now().await;
+    assert_eq!((status.phase, status.download_progress, status.warning.as_str()), (WatchPhase::Playing, 1.0, ""));
+    assert_eq!(screen.played.lock().unwrap().as_slice(), [(file.to_string_lossy().into_owned(), "Arrival".to_string())]);
+}
+
+#[tokio::test]
+async fn requested_films_download_without_anyone_choosing_a_release() {
+    let h = harness(TestGate::closed()).await;
+    h.service.create_indexer(torznab_command("Fixture")).await.unwrap();
+    let mut command = movie_command("329865", "Arrival");
+    command.auto_download = true;
+    let request = h.service.create_request(command).await.unwrap();
+    let jobs = h.service.list_jobs(&request.id, 10).await.unwrap();
+    assert_eq!((jobs.len(), jobs[0].job_type.as_str(), jobs[0].status), (1, JOB_TYPE_AUTO_SELECT, JobStatus::Pending));
+    // Asking twice queues one search.
+    assert_eq!(h.service.download_automatically(&request.id).await.unwrap().id, jobs[0].id);
+
+    let handler = AutoSelectHandler::new(h.service.clone(), h.gate.clone());
+    assert!(matches!(handler.handle(&jobs[0]).await, JobResult::Wait { reason, .. } if reason == "VPN is not connected"));
+    assert_eq!(h.status(&request.id).await, RequestStatus::Requested);
+    h.gate.set_open();
+    assert!(matches!(handler.handle(&jobs[0]).await, JobResult::Succeeded));
+    let selected = h.service.get_request(&request.id).await.unwrap();
+    assert_eq!(selected.status, RequestStatus::ReleaseSelected);
+    assert!(!selected.selected_release_id.is_empty());
+    let acquire = h.service.list_jobs(&request.id, 10).await.unwrap().into_iter().find(|job| job.job_type == JOB_TYPE_ACQUIRE_RELEASE);
+    assert!(acquire.is_some(), "selecting a release queues its download");
+    // Running again after the choice was made changes nothing.
+    assert!(matches!(handler.handle(&jobs[0]).await, JobResult::Succeeded));
+    assert_eq!(h.service.get_request(&request.id).await.unwrap().selected_release_id, selected.selected_release_id);
+}

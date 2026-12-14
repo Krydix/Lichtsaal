@@ -283,6 +283,26 @@ impl Service {
         Ok(ReleaseSelection { request, candidate, job: stored_job })
     }
 
+    /// Finds releases for a request and starts the best one, without anyone
+    /// choosing: the first accepted candidate of the ranked search, unless
+    /// too few people share it. With `streaming` the film is about to be
+    /// watched while it downloads, so a well-shared release matters more.
+    /// A request that already has a release is returned as it is.
+    pub async fn acquire_best_release(&self, request_id: &str, actor_id: &str, streaming: bool) -> AppResult<MediaRequest> {
+        let request = self.get_request(request_id).await?;
+        if !matches!(request.status, RequestStatus::Requested | RequestStatus::Searching) {
+            return Ok(request);
+        }
+        let search = self.search_request_releases(&request.id, actor_id, "").await?;
+        let Some(best) = best_release(&search.items, streaming) else {
+            let reason = "No suitable release was found";
+            let request = self.get_request(&request.id).await?;
+            self.transition_request(request, RequestStatus::Failed, "request.failed", actor_id, "", reason).await?;
+            return Err(AppError::conflict(reason));
+        };
+        Ok(self.select_release_candidate(&request.id, &best.id, actor_id, "").await?.request)
+    }
+
     pub async fn list_jobs(&self, request_id: &str, limit: i64) -> AppResult<Vec<Job>> {
         let request_id = request_id.trim();
         if !request_id.is_empty() {
@@ -304,4 +324,40 @@ fn builtin_configuration_id(builtin_id: &str) -> String {
     } else {
         format!("{BUILTIN_INDEXER_ID_PREFIX}{builtin_id}")
     }
+}
+
+/// The release to take when nobody chooses. `items` are ranked best first.
+pub fn best_release(items: &[ReleaseCandidate], streaming: bool) -> Option<&ReleaseCandidate> {
+    let healthy = if streaming { 10 } else { 3 };
+    let mut accepted = items.iter().filter(|item| item.decision.accepted && !item.download_url.trim().is_empty());
+    let first = accepted.next()?;
+    if first.seeders >= healthy {
+        return Some(first);
+    }
+    // The best-looking release is barely shared: prefer the best one that is, else the most shared.
+    let rest: Vec<&ReleaseCandidate> = accepted.collect();
+    rest.iter().find(|item| item.seeders >= healthy).copied().or_else(|| rest.into_iter().chain([first]).reduce(|best, item| if item.seeders > best.seeders { item } else { best }))
+}
+
+#[cfg(test)]
+#[test]
+fn the_best_release_is_the_top_ranked_one_that_is_shared_well_enough() {
+    let release = |id: &str, seeders: i32, accepted: bool| ReleaseCandidate {
+        id: id.into(),
+        seeders,
+        download_url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".into(),
+        decision: ReleaseDecision { accepted, score: 0, reasons: Vec::new() },
+        ..ReleaseCandidate::default()
+    };
+    let pick = |items: &[ReleaseCandidate], streaming| best_release(items, streaming).map(|item| item.id.clone());
+    let ranked = [release("rejected", 900, false), release("remux", 4, true), release("web", 40, true), release("old", 80, true)];
+    assert_eq!(pick(&ranked, false).as_deref(), Some("remux"));
+    assert_eq!(pick(&ranked, true).as_deref(), Some("web"));
+    let rare = [release("a", 1, true), release("b", 2, true), release("c", 2, true)];
+    assert_eq!(pick(&rare, true).as_deref(), Some("b"));
+    assert_eq!(pick(&rare[..1], true).as_deref(), Some("a"));
+    assert_eq!(pick(&ranked[..1], false), None);
+    let mut hidden = release("no-link", 50, true);
+    hidden.download_url.clear();
+    assert_eq!(pick(&[hidden], false), None);
 }

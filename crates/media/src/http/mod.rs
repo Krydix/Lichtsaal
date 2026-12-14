@@ -9,6 +9,7 @@ mod catalog;
 mod events;
 mod requests;
 mod settings;
+mod watch;
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +36,10 @@ use crate::{
 };
 
 pub const API_PREFIX: &str = "/api/media/v1";
+/// Films that are still downloading are served to the player below this
+/// path, by an unguessable token. It is outside the API prefix because the
+/// player sends no pairing credential.
+pub const STREAM_PREFIX: &str = "/api/stream/torrent";
 const MAX_BODY_BYTES: usize = 1 << 20;
 const CORRELATION_HEADER: &str = "x-correlation-id";
 
@@ -42,6 +47,8 @@ const CORRELATION_HEADER: &str = "x-correlation-id";
 pub struct HttpState {
     pub library: Option<Arc<dyn crate::CatalogLibrary>>,
     pub service: Service,
+    /// "Play this film" sessions; `None` answers like an unconfigured backend.
+    pub watch: Option<crate::downloads::Watcher>,
     /// TMDB token management; `None` answers like an unconfigured backend.
     pub tmdb: Option<Arc<tmdb::Provider>>,
     /// Reports which catalog is active; `None` when no catalog is wired.
@@ -86,8 +93,15 @@ pub fn router(state: HttpState) -> Router {
         .route("/requests/{id}/releases/{candidate_id}/select", post(requests::select_release))
         .route("/events", get(events::stream))
         .merge(no_store);
+    let no_store_watch = Router::new()
+        .route("/requests/{id}/watch", post(watch::start))
+        .route("/watch", get(watch::status).delete(watch::stop))
+        .route("/watch/play", post(watch::play_now))
+        .layer(middleware::from_fn(no_store_header));
+    let api = api.merge(no_store_watch);
     Router::new()
         .route("/healthz", get(health))
+        .route(&format!("{STREAM_PREFIX}/{{token}}"), get(watch::stream).head(watch::stream))
         .nest(API_PREFIX, api)
         .fallback(|| async { ApiError(AppError::NotFound) })
         .method_not_allowed_fallback(|| async { error_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "method not allowed") })

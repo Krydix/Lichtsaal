@@ -4,17 +4,20 @@
 
 mod acquisition;
 mod metainfo;
+pub mod readiness;
 pub mod runtime;
 mod selection;
 mod supervisor;
 mod update;
+pub mod watch;
 
 #[cfg(test)]
 mod tests;
 
-pub use acquisition::AcquisitionHandler;
+pub use acquisition::{AcquisitionHandler, AutoSelectHandler};
 pub use runtime::{RuntimeFactory, RuntimeFile, RuntimeStats, RuntimeTorrent, TorrentRuntime};
 pub use supervisor::{DownloadsConfig, Supervisor};
+pub use watch::{WatchPhase, WatchStatus, Watcher};
 
 /// Persisted on a download (and mirrored to its request) when the gate
 /// closes underneath a running torrent.
