@@ -1,0 +1,146 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lichtsaal • Screen studies</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ivory:#fff0d9;--orange:#f96851;--paper:#c6bbb1;--serif:'Bodoni 72',Didot,Georgia,serif}
+body{margin:0;background:#141312;color:var(--ivory);font:14px/1.5 system-ui,sans-serif}
+header,nav,.modes,.two,header strong{display:flex;align-items:center}
+header{height:74px;padding:0 3vw;border-bottom:1px solid #ffffff19;gap:14px}
+header strong{font:700 29px/1 var(--serif);letter-spacing:-.05em;gap:10px}
+header svg{color:var(--orange);width:29px;height:24px}
+.sub,figcaption,.kicker{font:600 10.5px/1.4 system-ui;letter-spacing:.14em;text-transform:uppercase;color:#aca39a}
+.sub{border-left:1px solid #ffffff27;padding-left:16px}
+nav{margin-left:auto;gap:12px}
+button,select{border:1px solid #ffffff20;background:#282523;color:var(--ivory);border-radius:8px;font:600 13px system-ui;cursor:pointer;min-height:37px;padding:0 13px}
+button:hover,select:hover{border-color:#ffffff60}
+button:focus-visible,select:focus-visible{outline:2px solid #ffab8b}
+.modes{background:#24211f;padding:3px;gap:2px;border-radius:10px}
+.modes button{background:transparent;min-height:32px;border-color:transparent;color:var(--paper)}
+.modes [aria-pressed=true]{background:var(--ivory);color:#251c15}
+.layout{display:grid;grid-template-columns:minmax(206px,272px) minmax(0,1fr);gap:clamp(22px,4vw,85px);max-width:1330px;margin:0 auto;padding:24px 3vw 32px}
+aside{padding-top:25px;align-self:start}
+.kicker{color:#eab384}
+h1{font:700 clamp(38px,3.8vw,60px)/1 var(--serif);letter-spacing:-.045em;margin:12px 0 23px;text-wrap:balance}
+aside p{color:#dacfc2;font-size:15px;line-height:1.55}
+aside p:last-child{border-top:1px solid #ffffff22;padding-top:16px;font-size:12px;color:#b1a69b}
+.two{gap:7px;margin:28px 0 20px}
+.two button{flex:1}
+main{display:flex;justify-content:center;align-items:start;gap:clamp(18px,3.4vw,58px);min-width:0}
+figure{margin:0;width:min(100%,395px);min-width:0}
+figcaption{display:flex;gap:7px;align-items:center;margin-bottom:12px}
+figcaption i{width:7px;height:7px;background:#888;border-radius:50%}
+#after figcaption{color:var(--ivory)}
+#after figcaption i{background:var(--orange)}
+figure iframe{width:100%;display:block;border:1px solid #ffffff2b;height:clamp(615px,calc(100dvh - 163px),845px);border-radius:28px;background:#100f0f;box-shadow:0 21px 48px #0006}
+body[data-mode=current] #after,body[data-mode=lichtsaal] #before{display:none}
+body.tv main{display:grid;grid-template-columns:1fr;gap:16px}
+body.tv figure{width:100%}
+body.tv iframe{height:auto;aspect-ratio:16/9;border-radius:10px}
+@media(min-width:1450px){body.tv[data-mode=both] .layout{max-width:1740px}body.tv[data-mode=both] main{display:flex}}
+@media(max-width:1090px){
+.layout{display:flex;flex-direction:column;gap:15px;padding:14px 2vw}
+aside{padding:0;display:grid;grid-template-columns:220px auto 162px;gap:8px 18px;align-items:center;width:100%}
+h1,.two,aside p{margin:0}h1{font-size:28px}aside p{font-size:13px}
+.kicker,aside p:last-child,.sub{display:none}header{height:62px;padding:0 2vw}
+}
+@media(max-width:790px){
+header{flex-wrap:wrap;gap:10px;height:auto;padding:12px}
+header strong{font-size:25px}nav{display:contents}select{margin-left:auto;max-width:54vw;min-width:0}
+.modes{width:100%}.modes button{flex:1}
+aside{display:block}h1,.two{display:none}aside p{padding:0 8px} main{flex-direction:column;align-items:center}
+.layout{padding:10px 8px 24px}figure iframe{border-radius:16px;height:calc(100dvh - 240px);min-height:570px}figcaption{margin-bottom:6px}
+}
+</style>
+<header><strong>__ARCH__Lichtsaal</strong><span class="sub">Screen studies</span>
+<nav><select aria-label="Screen to review" id="page"></select><div class="modes"><button data-mode="current">Current</button><button data-mode="both">Compare</button><button data-mode="lichtsaal">Lichtsaal</button></div></nav></header>
+<div class="layout"><aside>
+<span class="kicker" id="num"></span><h1 id="title"></h1><p id="note"></p>
+<div class="two"><button id="prev">← Prev</button><button id="next">Next →</button></div>
+<p id="info"></p>
+</aside>
+<main><figure id="before"><figcaption><i></i> Current</figcaption><iframe title="Current design"></iframe></figure><figure id="after"><figcaption><i></i> Lichtsaal</figcaption><iframe title="Lichtsaal design"></iframe></figure></main>
+</div>
+<script>
+const data=__DATA__;
+const scenes=[
+['library','Movie library','Use the projector’s lettering on section titles and the lead film. Keep the posters in color and let a thin red line show progress. The search dock stays within thumb reach.'],
+['movie','Movie details','With a good backdrop, let the image span the screen. Give the plot and Resume the full width. Keep a poster fallback for films without a backdrop.'],
+['shows','TV library','Lead with the episode in progress. Leave season and episode numbers in plain type so they are easy to scan.'],
+['episodes','Episode list','Give the series one title treatment at the top. Keep episodes compact, numbered and easy to resume.'],
+['remote','Now playing','Give the built-in player a larger cover on tall phones. An ivory pause button is the easiest target to find in a dark room. Keep every control within reach.'],
+['kodi','Kodi remote','The directional pad already fills the useful space. Keep the small poster, pad and shortcut positions. Change the materials and contrast only.'],
+['idle','Idle remote','Use the cinema entrance mark here. Keep the transport controls visible so they stay in the same place once playback starts.'],
+['subtitles','Subtitles','Use the same panel for language, size and timing. Keep quarter-second changes, selected states and the reset button clear.'],
+['next','Next episode','Keep the countdown readable. Reserve the bright action for Play now and give Cancel a stable, separate target.'],
+['youtube','YouTube home','Keep the compact grid and color thumbnails. One serif heading is enough. Channel names, duration and actions stay in the interface font.'],
+['rich','Rich feed','Keep the larger thumbnails and full metadata. Coordinate the mini player and tab bar with the warm background.'],
+['search','YouTube search','Keep the bottom field and paste behavior. Carry the identity through the empty state, then let results take over.'],
+['channel','Channel','Give the channel its own headline, while keeping the channel description and normal video layout.'],
+['queue','Queue & comments','Leave playback, drag handles, chapters and comments in familiar positions. Use the display face only on section headings.'],
+['browse','Movie requests','Give requests the same poster proportions as the library. Repeating six bright Request buttons competes with the artwork, so soften them here.'],
+['series','Series requests','Preserve the distinction between choosing episodes and requesting a movie. Keep availability badges readable against artwork.'],
+['requests','Request details','Reuse the type hierarchy from film details. Keep the Request action explicit so it cannot be confused with playback.'],
+['activity','Activity','Keep progress, file size, status and recovery actions in plain language. Preserve green for success and red for failures.'],
+['pair','Phone pairing','Use the same arches as the app icon. Echo the empty auditorium behind a quiet code entry form. Keep this screen still while someone types.'],
+['share','Watch together','Keep browsing private by default. Give Show on TV priority and keep the QR invitation available as a separate action.'],
+['admin','Admin access','Keep the administrator prompt distinct from ordinary pairing. Use the same typography without an additional theatrical sequence.'],
+['settings','Settings','Keep the category links and technical copy. Use the new typeface once on the page title. Leave connection, privacy and download status colors functional.'],
+['empty','Empty library','Keep the existing shortcut to Requests. A little warmth and a clear headline are enough for a screen people need to navigate away from.'],
+['failed','Load failure','Give the error message and Try again button priority. Film grain and flicker would make a connection issue harder to diagnose.'],
+['tvIdle','TV lobby','After pairing, let the unlit auditorium linger. Keep the instruction for sharing on screen and leave the phones in control.'],
+['tvBrowse','TV browsing','Use the selected artwork to light the room. Keep the poster, synopsis and other titles legible from the couch. Remove all projector effects here.'],
+['tvNext','TV up next','Keep the next episode and both choices on screen. Avoid a new intro between episodes and leave actual playback free of branding.']
+]
+const $=s=>document.querySelector(s),page=$('#page')
+for(const [id,title] of scenes)page.add(new Option(title,id))
+const photo='url(data:image/png;base64,'+data.image+')',house='url(data:image/png;base64,'+data.room+')'
+const url=s=>'<style>'+s+'</style>'
+const assets=key=>url(':root{--art:'+photo+(['pair','tvIdle'].includes(key)?';--house:'+house:'')+'}')
+const sheet=url(data.css),skin=url(data.warm+data.design), shared=url(data.shared)
+const poster=(i,wide=false)=>'<img src="'+(wide?'wide':'art')+i+'" alt="">'
+function television(key,newLook){
+const brand=newLook?data.arch+' Lichtsaal':'KodiYT'
+const top='<div class="bar"><b>'+brand+'</b><span>● &nbsp; WATCH TOGETHER</span><small>2 remotes connected</small></div>'
+const tv=key==='tvIdle'?'<div class="intro"><h1>What should we watch?</h1><p>Tap the screen icon on your phone and choose “Show on TV”.</p><small>To invite someone, open the same menu and show the QR code.</small></div>':key==='tvNext'?'<div class="coming">'+poster(0,true)+'<div><span>NEXT EPISODE &nbsp; · &nbsp; 8 s</span><h1>The Last Train</h1><p>Night Shift &nbsp; · &nbsp; S1 E3</p><button>Play now</button><button>Cancel</button></div></div>':'<div class="hero">'+poster(0)+'<div><span>Library &nbsp; · &nbsp; Movies</span><h1>After Midnight</h1><small>2025 &nbsp; · &nbsp; 1h 54m &nbsp; · &nbsp; Mystery &nbsp; · &nbsp; Drama</small><p>A Berlin projectionist finds a message spliced into the last reel of a film. By sunrise, the cinema will be gone.</p></div></div><small>More to explore</small><div class="strip">'+['The Last Fjord','Beyond the Gate','Glasshouse','The Landing','Signal Loss'].map((t,i)=>'<div>'+poster(i+1)+'<em>'+t+'</em></div>').join('')+'</div>'
+return '<div class="tv '+(newLook?'new ':'')+key+'">'+(key==='tvNext'?'':top)+tv+'</div>'
+}
+function build(key,warm){
+const tv=key.startsWith('tv')
+let html=tv?television(key,warm):data.screens[key]
+if(warm){
+html=html.replaceAll('KodiYT-Remote','Lichtsaal').replaceAll('KodiYT','Lichtsaal').replace(/<span class="brand-mark[^>]*>.*?<\/span>/,data.arch)
+if(key==='pair')html=html.replace(/<p [^>]+class="eyebrow".*?<\/p>/,'<div class="ticket">'+data.arch+'Lichtsaal</div>')
+if(key==='idle')html=html.replace(/<span class="remote-idle-icon".*?<\/span>/,'<span class="idle-mark">'+data.arch+'</span>')
+}
+html=html.replace(/src="(art|wide)(\d)"/g,(_,a,i)=>'data-pic="'+i+'" data-kind="'+a+'" src="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\''+(a==='art'?200:320)+'\' height=\''+(a==='art'?300:180)+'\'/%3E"')
+.replace(/class="detail-hero" style="[^"]*"/,'class="detail-hero has-art"')
+.replace('style="background-image:url(wide0)"','')
+return '<!doctype html><html lang="en"><meta charset="utf-8">'+[assets(key),warm?skin:sheet,shared].join('')+'<body class="'+(warm?'alt':'original')+'">'+html+'</body></html>'
+}
+let mode=innerWidth<790?'lichtsaal':'both'
+function layout(){
+ document.body.dataset.mode=mode
+ for(const b of document.querySelectorAll('button[data-mode]'))b.setAttribute('aria-pressed',String(mode===b.dataset.mode))
+}
+function show(){
+ const idx=page.selectedIndex,[id,name,note]=scenes[idx],tv=id.startsWith('tv')
+ document.body.classList.toggle('tv',tv)
+ $('#num').textContent=(tv?'Big screen':'Phone')+'   /   '+String(idx+1).padStart(2,'0')+' of '+scenes.length
+ $('#title').textContent=name;$('#note').textContent=note
+ $('#info').textContent=tv?'Both TV views are layout sketches based on the native Mac app. The separate film shows the pairing sequence.':'Scroll inside either phone. These are sample screens rendered from the Vue templates. Use the menu above to change scenes. No controls connect to your player.'
+ for(const [i,frame] of [...document.querySelectorAll('iframe')].entries()){
+  frame.onload=()=>{const doc=frame.contentDocument;if(!doc)return
+   if(id==='share'||id==='subtitles')doc.querySelector(id==='share'?'.screen-panel:not([open])':'.choice-panel:not([open])')?.showModal()
+   for(const input of doc.querySelectorAll('input'))input.readOnly=true
+   doc.addEventListener('keydown',e=>{if(e.key==='ArrowRight')step(1);if(e.key==='ArrowLeft')step(-1)})
+   doc.addEventListener('submit',e=>e.preventDefault())
+   doc.addEventListener('click',e=>{if(e.target.closest('button,a'))e.preventDefault()})
+  }
+  frame.srcdoc=build(id,!!i)
+ }
+}
+function step(n){page.selectedIndex=(page.selectedIndex+n+scenes.length)%scenes.length;show()}
+page.onchange=show;$('#prev').onclick=()=>step(-1);$('#next').onclick=()=>step(1)
+for(const b of document.querySelectorAll('button[data-mode]'))b.onclick=()=>{mode=b.dataset.mode;layout()}
+document.addEventListener('keydown',e=>{if(e.target===page)return;if(e.key==='ArrowRight')step(1);if(e.key==='ArrowLeft')step(-1)})
+layout();show()
+</script></html>

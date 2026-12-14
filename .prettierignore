@@ -5,3 +5,9 @@ target
 crates
 .claude
 pnpm-lock.yaml
+
+# Frozen UI snapshots, comparison shell and compiled preview
+design/screens/screens.json
+design/screens/scoped.css
+design/screens/review.html
+design/Lichtsaal-Screen-Review.html

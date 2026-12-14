@@ -1,0 +1,386 @@
+:root {
+    --accent: #fa624a;
+    --accent-soft: #fc614621;
+    --text: #fff3df;
+    --text-dim: #c5bdb4;
+    --text-faint: #ada398;
+    --gold: #e4bf87;
+    --surface: #201d1b;
+    --surface-2: #292523;
+    --surface-3: #37312d;
+    --line: #ead7bb22;
+    --bg: #100f0f;
+    --display: "Bodoni 72", "Bodoni MT", Didot, Georgia, serif;
+    --edge-glow: #281b19;
+    color: var(--text);
+    background: var(--bg);
+}
+body {
+    background: radial-gradient(ellipse 120% 30rem at 10% -9rem, #50271e 0, transparent 90%), var(--bg);
+    min-height: 100dvh;
+}
+.brand,
+.page-heading h1,
+.narrow-page h1,
+.detail-content h1,
+.request-detail-copy h2,
+.empty-state h2,
+.screen-panel h2,
+.pairing h2,
+.remote.native .remote-meta h2,
+.shelves h2,
+.episode-section > h2,
+.section-heading h2 {
+    font-family: var(--display);
+    font-weight: 700;
+    letter-spacing: -0.038em;
+    line-height: 1.04;
+    color: var(--text);
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+}
+.topbar .brand {
+    font-size: 25px;
+    letter-spacing: -0.05em;
+}
+.page-heading h1,
+.narrow-page h1 {
+    font-size: clamp(36px, 5vw, 51px);
+}
+.eyebrow,
+.detail-content .eyebrow,
+.remote-meta .eyebrow,
+.screen-panel .eyebrow {
+    font:
+        650 10px/1.4 -apple-system,
+        BlinkMacSystemFont,
+        Arial,
+        sans-serif;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--gold);
+    margin: 0 0 6px;
+}
+.library-heading h1 small {
+    font: 500 14px system-ui;
+    letter-spacing: 0;
+    color: var(--text-dim);
+}
+.page-heading {
+    margin-bottom: 20px;
+}
+.shelves h2,
+.episode-section > h2,
+.section-heading h2 {
+    font-size: 25px;
+    margin: 17px 0 13px;
+}
+.shelves h2 {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+.shelves h2:after {
+    content: "";
+    height: 1px;
+    background: linear-gradient(90deg, #d1aa724d, transparent);
+    flex: 1;
+}
+.shelves .feature {
+    flex-basis: min(81vw, 370px);
+    border-radius: 11px;
+    padding: 17px;
+    border: none;
+}
+.shelves .feature:after {
+    background: linear-gradient(transparent 25%, #0d0807ec);
+}
+.shelves .feature strong {
+    font: 700 24px/1.05 var(--display);
+    letter-spacing: -0.03em;
+}
+.shelves .feature small {
+    font-size: 12px;
+    color: #faecdc;
+}
+.shelves .feature i,
+.mini-progress,
+.poster-art b {
+    height: 3px;
+    background: var(--accent);
+}
+.shelves section + section .feature {
+    flex-basis: min(66vw, 265px);
+}
+.shelves section + section .feature strong {
+    font-size: 20px;
+}
+.poster-art,
+.request-card .poster-art,
+.detail-content > img,
+.thumbnail-button,
+.request-detail-poster {
+    border-radius: 8px;
+}
+.poster-card > small,
+.request-card-copy small,
+.muted,
+.video-meta,
+.media-details .channel-link,
+.detail-meta,
+.genre-list,
+.request-heading-copy,
+.request-detail-genres {
+    color: var(--text-dim);
+}
+.poster-card > strong,
+.request-card-copy strong,
+.media-details h3 {
+    letter-spacing: -0.015em;
+}
+.detail-content h1,
+.request-detail-copy h2 {
+    line-height: 1.04;
+}
+.detail-plot,
+.request-detail-overview {
+    color: #e0d9ce;
+    line-height: 1.55;
+}
+.detail-back {
+    background: #100f0fa6;
+    border-radius: 20px;
+    padding: 9px 14px;
+    color: var(--text);
+}
+.detail-actions .primary,
+.request-detail-actions .primary,
+.pairing .primary,
+.screen-panel .primary,
+.button.primary:not(.request-button) {
+    background: var(--accent);
+    color: #1e0a07;
+    border: 0;
+    font-weight: 720;
+}
+.button.secondary,
+.view-toggle,
+.header-settings,
+.remote-open,
+.settings-links button {
+    color: var(--text);
+    background: #ffffff0b;
+}
+.app-shell .bottom-nav,
+.app-shell .search-dock,
+.mini-player {
+    background: #211e1cf5;
+    border-color: #ffe8bd21;
+    box-shadow: 0 7px 25px #0006;
+}
+.app-shell .section-tabs button.active,
+.app-shell .bottom-nav button.active {
+    background: #fedfc911;
+    color: #fff4e6;
+}
+.app-shell .bottom-nav button.active svg,
+.app-shell .screen-trigger.sharing {
+    color: var(--accent);
+}
+.section-tabs i {
+    color: #160e0a;
+}
+.section-tabs button:not(.active),
+.bottom-nav button:not(.active) {
+    color: #c6bbb1;
+}
+.search-dock input,
+.field input,
+.form-input {
+    background: #100e0e;
+    color: #fff4e4;
+}
+input::placeholder {
+    color: #b0a599;
+}
+.app-shell .remote .play-button {
+    background: #f9e9d1;
+    color: #211912;
+    box-shadow:
+        inset 0 0 0 3px #f9e9d1,
+        inset 0 0 0 4px #39291145,
+        0 5px 25px #0005;
+}
+.remote.native .remote-now {
+    border-color: transparent;
+    background: transparent;
+    backdrop-filter: none;
+    padding: 6px;
+    box-shadow: none;
+}
+.remote.native .remote-meta h2 {
+    font-size: clamp(24px, 6.6vw, 32px);
+}
+.remote.native .remote-now.poster .remote-art {
+    width: 64px;
+    border-radius: 5px;
+}
+.remote.native .remote-scrub {
+    font-size: 12px;
+}
+.remote .remote-backdrop {
+    filter: blur(65px) saturate(0.72);
+    opacity: 0.2;
+}
+.remote.native .remote-now.idle {
+    border: none;
+}
+.remote .remote-idle-icon,
+.idle-mark {
+    color: var(--accent);
+    background: none;
+}
+.request-card .request-button.primary {
+    background: #fff0d410;
+    color: #ffb19b;
+    border: 1px solid #ffa28a27;
+}
+.settings-card,
+.now-playing,
+.queue-panel,
+.recommendations-panel,
+.comments-section,
+.request-activity-item,
+.request-dialog,
+.choice-surface,
+.screen-panel,
+.episode-list article {
+    background-color: var(--surface);
+    border-color: var(--line);
+}
+.narrow-page .settings-title h2,
+.narrow-page .settings-card h2 {
+    font-family: inherit;
+    font-size: 19px;
+    letter-spacing: -0.02em;
+}
+.pairing h2,
+.screen-panel h2 {
+    font-size: 32px;
+    margin: 6px 0 12px;
+}
+.pairing.standalone {
+    background:
+        linear-gradient(to bottom, #0b090960, #100f0f 54%),
+        var(--house) 20% 0 / auto 60% no-repeat;
+}
+.pairing.standalone .settings-card {
+    background: #171413f5;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 25px;
+    box-shadow: 0 18px 70px #0008;
+}
+.pairing.standalone .button {
+    width: 100%;
+    margin-right: 0;
+}
+.ticket {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font: 700 27px/1 var(--display);
+    letter-spacing: -0.04em;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 19px;
+    margin-bottom: 20px;
+}
+.ticket svg,
+.brand svg,
+.idle-mark svg {
+    color: var(--accent);
+    width: 29px;
+    height: 24px;
+}
+@media (min-height: 740px) and (max-width: 650px) {
+    .remote.native .remote-now.poster {
+        grid-template-columns: 1fr;
+        text-align: center;
+        padding: 0;
+        gap: 9px;
+    }
+    .remote.native .remote-now.poster .remote-art {
+        width: clamp(84px, calc((100dvh - 602px) * 0.58), 149px);
+        justify-self: center;
+        box-shadow: 0 10px 24px #0006;
+    }
+}
+@media (max-width: 650px) {
+    .page {
+        width: calc(100% - 32px);
+        padding-top: 17px;
+    }
+    .topbar .header-settings {
+        min-width: 40px;
+        height: 40px;
+    }
+    .page-heading h1 {
+        font-size: 36px;
+    }
+    .library-heading {
+        gap: 0;
+    }
+    .detail-hero {
+        margin-top: -79px;
+        padding: clamp(183px, 55vw, 300px) 20px 24px;
+    }
+    .detail-content {
+        display: block;
+    }
+    .detail-hero.has-art .detail-content > img {
+        display: none;
+    }
+    .detail-content h1 {
+        font-size: clamp(36px, 10.5vw, 52px);
+        margin-bottom: 10px;
+    }
+    .detail-meta,
+    .genre-list {
+        font-size: 14px;
+        margin: 5px 0;
+    }
+    .detail-plot {
+        margin: 18px 0;
+        font-size: 15px;
+    }
+    .detail-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 9px;
+    }
+    .detail-actions .button {
+        white-space: normal;
+        min-height: 46px;
+        padding: 9px 5px;
+    }
+    .detail-actions .primary,
+    .detail-actions .button:only-child,
+    .detail-actions .primary + .button:last-child {
+        grid-column: 1/-1;
+    }
+    .episode-section {
+        padding-top: 0;
+    }
+    .episode-section > h2 {
+        margin-top: 0;
+    }
+    .request-detail-copy h2 {
+        font-size: 30px;
+    }
+    .page-heading .view-toggle {
+        min-width: 42px;
+    }
+    .topbar:has(.screen-trigger) .section-tabs button {
+        padding-inline: clamp(5px, calc(5vw - 11px), 12px);
+    }
+}
