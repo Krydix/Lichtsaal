@@ -94,6 +94,18 @@ pub struct Node {
     pub kind: Kind,
 }
 
+impl Node {
+    /// This node and everything inside it.
+    pub fn count(&self) -> usize {
+        1 + match &self.kind {
+            Kind::Row(flex) | Kind::Column(flex) => flex.children.iter().map(Node::count).sum(),
+            Kind::List { children, .. } => children.iter().map(Node::count).sum(),
+            Kind::Card(child) => child.count(),
+            _ => 0,
+        }
+    }
+}
+
 struct Walk<'a> {
     surface: &'a Surface,
     stack: Vec<&'a str>,

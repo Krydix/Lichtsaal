@@ -2,7 +2,7 @@
 use gpui::{StyledImage, Div, FontWeight, ObjectFit, RenderImage, Window, div, img, prelude::*, px, rgb};
 use lichtsaal_server::{
     Server,
-    screen::{Browse, Card, Display},
+    screen::{Browse, Card, Display, Page},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -128,13 +128,17 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
         let mut attempted = HashSet::new();
         let mut pending = HashMap::<String, tokio::task::AbortHandle>::new();
         loop {
-            let upcoming = scene.next.as_ref().map(next_card);
-            let cards = if let Some(card) = upcoming.as_ref() {
-                std::slice::from_ref(card)
-            } else {
-                scene.display.browse.as_ref().map(|b| b.cards.as_slice()).unwrap_or_default()
+            let art: Vec<String> = match (&scene.next, &scene.display.page) {
+                (Some(next), _) => vec![next.art.clone()],
+                (None, Some(Page::Titles(page))) => page.cards.iter().map(|c| c.art.clone()).collect(),
+                (None, Some(Page::Board(board))) => {
+                    let mut urls = Vec::new();
+                    pictures(&board.root, &mut urls);
+                    urls
+                }
+                (None, None) => Vec::new(),
             };
-            let wanted = |url: &String| cards.iter().any(|c| c.art == *url);
+            let wanted = |url: &String| art.contains(url);
             pending.retain(|url, job| {
                 if !wanted(url) {
                     job.abort();
@@ -145,14 +149,14 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
             attempted.retain(wanted);
             scene.images.retain(|url, _| wanted(url));
             if let Some(http) = &client {
-                for card in cards {
+                for source in &art {
                     if jobs.len() >= 3 {
                         break;
                     }
-                    if card.art.is_empty() || !attempted.insert(card.art.clone()) {
+                    if source.is_empty() || !attempted.insert(source.clone()) {
                         continue;
                     }
-                    let (url, http, player) = (card.art.clone(), http.clone(), player.clone());
+                    let (url, http, player) = (source.clone(), http.clone(), player.clone());
                     let job = jobs.spawn(async move {
                         let image = tokio::time::timeout(Duration::from_secs(7), fetch(&url, &http, player.as_ref()))
                             .await
@@ -160,7 +164,7 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
                             .flatten();
                         (url, image)
                     });
-                    pending.insert(card.art.clone(), job);
+                    pending.insert(source.clone(), job);
                 }
             }
             if tx.send(scene.clone()).is_err() {
@@ -187,6 +191,17 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
         }
     });
     rx
+}
+
+/// The pictures on a board, in reading order and at most a page's worth.
+fn pictures(node: &a2ui::Node, urls: &mut Vec<String>) {
+    match &node.kind {
+        a2ui::Kind::Image(image) if urls.len() < 24 && !urls.contains(&image.url) => urls.push(image.url.clone()),
+        a2ui::Kind::Row(flex) | a2ui::Kind::Column(flex) => flex.children.iter().for_each(|child| pictures(child, urls)),
+        a2ui::Kind::List { children, .. } => children.iter().for_each(|child| pictures(child, urls)),
+        a2ui::Kind::Card(child) => pictures(child, urls),
+        _ => {}
+    }
 }
 
 const PAPER: u32 = 0xf5f6fa;

@@ -235,7 +235,9 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "app"
 version = "0.2.0"
 dependencies = [
+ "a2ui",
  "anyhow",
+ "chrono",
  "gateway",
  "gpui",
  "gpui_platform",
@@ -3488,6 +3490,7 @@ dependencies = [
 name = "lichtsaal-server"
 version = "0.2.0"
 dependencies = [
+ "a2ui",
  "anyhow",
  "async-trait",
  "axum",

@@ -1,0 +1,376 @@
+{
+  "view": "a2ui",
+  "seconds": 900,
+  "messages": [
+    {
+      "version": "1.0",
+      "createSurface": {
+        "surfaceId": "evening",
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": [
+          {
+            "id": "root",
+            "component": "Row",
+            "children": [
+              "weather",
+              "rule_left",
+              "departures",
+              "rule_right",
+              "next"
+            ]
+          },
+          {
+            "id": "weather",
+            "component": "Column",
+            "weight": 5,
+            "children": [
+              "weather_label",
+              "now",
+              "summary",
+              "outlook",
+              "forecast_rule",
+              "forecast"
+            ]
+          },
+          {
+            "id": "weather_label",
+            "component": "Text",
+            "text": {
+              "@call": "formatString",
+              "args": {
+                "value": "#### ${/weather/place} tonight"
+              }
+            }
+          },
+          {
+            "id": "now",
+            "component": "Row",
+            "align": "center",
+            "children": [
+              "now_icon",
+              "now_temp"
+            ]
+          },
+          {
+            "id": "now_icon",
+            "component": "Icon",
+            "name": {
+              "@path": "/weather/icon"
+            }
+          },
+          {
+            "id": "now_temp",
+            "component": "Text",
+            "text": {
+              "@call": "formatString",
+              "args": {
+                "value": "# ${/weather/temp}°"
+              }
+            }
+          },
+          {
+            "id": "summary",
+            "component": "Text",
+            "text": {
+              "@call": "formatString",
+              "args": {
+                "value": "### ${/weather/summary}"
+              }
+            }
+          },
+          {
+            "id": "outlook",
+            "component": "Text",
+            "text": {
+              "@path": "/weather/outlook"
+            }
+          },
+          {
+            "id": "forecast_rule",
+            "component": "Divider"
+          },
+          {
+            "id": "forecast",
+            "component": "Row",
+            "children": {
+              "path": "/weather/forecast",
+              "componentId": "day"
+            }
+          },
+          {
+            "id": "day",
+            "component": "Column",
+            "weight": 1,
+            "align": "center",
+            "children": [
+              "day_name",
+              "day_icon",
+              "day_temp"
+            ]
+          },
+          {
+            "id": "day_name",
+            "component": "Text",
+            "text": {
+              "@call": "formatString",
+              "args": {
+                "value": "##### ${formatDate(value: ${date}, format: 'EEE')}"
+              }
+            }
+          },
+          {
+            "id": "day_icon",
+            "component": "Icon",
+            "name": {
+              "@path": "icon"
+            }
+          },
+          {
+            "id": "day_temp",
+            "component": "Text",
+            "text": {
+              "@call": "formatString",
+              "args": {
+                "value": "**${temp}°**"
+              }
+            }
+          },
+          {
+            "id": "rule_left",
+            "component": "Divider",
+            "axis": "vertical"
+          },
+          {
+            "id": "departures",
+            "component": "Column",
+            "weight": 6,
+            "children": [
+              "departures_label",
+              "stop",
+              "board",
+              "board_note"
+            ]
+          },
+          {
+            "id": "departures_label",
+            "component": "Text",
+            "text": "#### Departures"
+          },
+          {
+            "id": "stop",
+            "component": "Text",
+            "text": {
+              "@call": "formatString",
+              "args": {
+                "value": "## ${/transit/stop}"
+              }
+            }
+          },
+          {
+            "id": "board",
+            "component": "List",
+            "children": {
+              "path": "/transit/departures",
+              "componentId": "departure"
+            }
+          },
+          {
+            "id": "departure",
+            "component": "Row",
+            "align": "center",
+            "children": [
+              "line",
+              "destination",
+              "due"
+            ]
+          },
+          {
+            "id": "line",
+            "component": "Text",
+            "text": {
+              "@call": "formatString",
+              "args": {
+                "value": "`${line}`"
+              }
+            }
+          },
+          {
+            "id": "destination",
+            "component": "Text",
+            "weight": 1,
+            "text": {
+              "@path": "to"
+            }
+          },
+          {
+            "id": "due",
+            "component": "Text",
+            "text": {
+              "@call": "formatString",
+              "args": {
+                "value": "**${due}**"
+              }
+            }
+          },
+          {
+            "id": "board_note",
+            "component": "Text",
+            "variant": "caption",
+            "text": {
+              "@path": "/transit/note"
+            }
+          },
+          {
+            "id": "rule_right",
+            "component": "Divider",
+            "axis": "vertical"
+          },
+          {
+            "id": "next",
+            "component": "Column",
+            "weight": 4,
+            "children": [
+              "next_label",
+              "next_card"
+            ]
+          },
+          {
+            "id": "next_label",
+            "component": "Text",
+            "text": "#### Up next in the Saal"
+          },
+          {
+            "id": "next_card",
+            "component": "Card",
+            "child": "next_body"
+          },
+          {
+            "id": "next_body",
+            "component": "Column",
+            "children": [
+              "poster",
+              "film",
+              "film_meta",
+              "film_blurb"
+            ]
+          },
+          {
+            "id": "poster",
+            "component": "Image",
+            "url": {
+              "@path": "/film/poster"
+            },
+            "description": {
+              "@path": "/film/title"
+            },
+            "fit": "cover",
+            "variant": "mediumFeature"
+          },
+          {
+            "id": "film",
+            "component": "Text",
+            "text": {
+              "@call": "formatString",
+              "args": {
+                "value": "### ${/film/title}"
+              }
+            }
+          },
+          {
+            "id": "film_meta",
+            "component": "Text",
+            "variant": "caption",
+            "text": {
+              "@path": "/film/meta"
+            }
+          },
+          {
+            "id": "film_blurb",
+            "component": "Text",
+            "text": {
+              "@path": "/film/blurb"
+            }
+          }
+        ],
+        "dataModel": {
+          "weather": {
+            "place": "Berlin",
+            "icon": "rain",
+            "temp": 4,
+            "summary": "Light rain until two, then clearing",
+            "outlook": "Low 1°, high 6° tomorrow. A west wind at 18 km/h; take the long coat.",
+            "forecast": [
+              {
+                "date": "2026-12-15",
+                "icon": "rain",
+                "temp": 5
+              },
+              {
+                "date": "2026-12-16",
+                "icon": "cloud",
+                "temp": 6
+              },
+              {
+                "date": "2026-12-17",
+                "icon": "sun",
+                "temp": 3
+              },
+              {
+                "date": "2026-12-18",
+                "icon": "snow",
+                "temp": 0
+              },
+              {
+                "date": "2026-12-19",
+                "icon": "snow",
+                "temp": -1
+              }
+            ]
+          },
+          "transit": {
+            "stop": "Kottbusser Tor",
+            "note": "Night buses replace the U8 after 00:30.",
+            "departures": [
+              {
+                "line": "U8",
+                "to": "Hermannstraße",
+                "due": "2 min"
+              },
+              {
+                "line": "U1",
+                "to": "Warschauer Straße",
+                "due": "4 min"
+              },
+              {
+                "line": "U8",
+                "to": "Wittenau",
+                "due": "6 min"
+              },
+              {
+                "line": "M29",
+                "to": "Roseneck",
+                "due": "9 min"
+              },
+              {
+                "line": "U3",
+                "to": "Krumme Lanke",
+                "due": "11 min"
+              },
+              {
+                "line": "N8",
+                "to": "Osloer Straße",
+                "due": "23:52"
+              }
+            ]
+          },
+          "film": {
+            "title": "The Third Man",
+            "meta": "1949 · 1 h 44 min · Carol Reed",
+            "blurb": "Pulp novelist Holly Martins arrives in post-war Vienna to find his friend dead.",
+            "poster": "https://image.tmdb.org/t/p/w780/the-third-man-poster-from-search_catalog.jpg"
+          }
+        }
+      }
+    }
+  ]
+}
