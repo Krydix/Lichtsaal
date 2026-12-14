@@ -1,7 +1,7 @@
 PNPM ?= pnpm
 CARGO ?= cargo
 
-.PHONY: install ui app mac benchmark-video run dev server test lint format-check check
+.PHONY: install ui app mac mac-installers benchmark-video run dev server test lint format-check check
 
 install:
 	$(PNPM) install
@@ -15,6 +15,9 @@ app: ui
 
 mac: app
 	./packaging/macos/bundle.sh
+
+mac-installers: mac
+	./packaging/macos/installers.sh
 
 benchmark-video:
 	bash packaging/macos/benchmark-video.sh
