@@ -45,7 +45,7 @@ void reel(double x,double y,double radius,double spool,double a){
  paint(.16,1);ring(0,0,122,.8);ring(0,0,18,1.3);paint(.35,1);ring(0,0,8,1.8);paint(.8,1);dot(0,0,3.8);
  CGContextRestoreGState(c);
 }
-void feed(double x,double y,double R,double X,double Y,double travel){
+void feed(double x,double y,double R,double X,double Y,double travel,int plates){
  // Tangent in the plane of the reel. The last part wraps underneath the flange.
  double rx=.96*R,ry=R,u=(X-x)/rx,v=(Y-y)/ry;
  double phi=atan2(v,u)+acos(1/hypot(u,v));
@@ -56,10 +56,11 @@ void feed(double x,double y,double R,double X,double Y,double travel){
    double t=j/60.,r=1-.23*t*t;
    CGContextAddLineToPoint(c,x+rx*r*cos(phi+t),y+ry*r*sin(phi+t));
  }
- paint(.042,1);CGContextSetLineWidth(c,6.1);CGContextStrokePath(c);
+ paint(.042,1);CGContextSetLineWidth(c,plates?7.4:6.1);CGContextStrokePath(c);
  CGContextTranslateCTM(c,a,b);CGContextRotateCTM(c,atan2(a-X,Y-b));
  // Perforations follow the film and stop underneath the rim of the guide.
- for(double s=travel-floor(travel/7.8)*7.8;s<len-5;s+=7.8){
+ // The live screen moves these on a separate layer behind the reel spokes.
+ if(!plates)for(double s=travel-floor(travel/7.8)*7.8;s<len-5;s+=7.8){
     paint(.52,.9*smooth(s/9));CGContextFillRect(c,CGRectMake(-1,s,2,2.7));
  }
  CGContextRestoreGState(c);
@@ -137,8 +138,8 @@ int main(int argc,char **argv){@autoreleasepool{
  // Equal linear speed, increasing take-up radius and decreasing supply.
  double distance=plates?0:p*164,dr=.082/PI;
  double r1=sqrt(72*72-dr*distance),r2=sqrt(35*35+dr*distance);
- feed(221,321,r1-1.6,149,507,distance);
- feed(409,363,r2-1.6,350,474,-distance);
+ feed(221,321,r1-1.6,149,507,distance,plates);
+ feed(409,363,r2-1.6,350,474,-distance,plates);
  // Supply the native UI with matching dark and lit plates. Live reels, text
  // and the session-specific QR are painted separately in GPUI.
  if(plates){

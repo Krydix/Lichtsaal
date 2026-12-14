@@ -1,7 +1,7 @@
 //! The projector is only scenery. The sharp, opaque QR is the same session
 //! image used for an in-playback invitation and never enters the artwork.
 use gpui::{
-    Div, FontWeight, RenderImage, TimedTransformation, Transformation, Window, div, img,
+    Div, FontWeight, RenderImage, TimedTransformation, Transformation, Window, div, img, point,
     prelude::*, px, radians, rgb, svg,
 };
 use std::f32::consts::TAU;
@@ -12,6 +12,43 @@ const WIDTH: f32 = 1672.;
 const HEIGHT: f32 = 940.;
 const CENTER: f32 = 1190.;
 const READY: u32 = 60;
+// In plate pixels per second. Advance less than half a pitch per frame
+// at 24 fps so the perforations never appear to run backwards.
+const FILM_SPEED: f32 = 120.;
+const PITCH: f32 = 14.;
+
+struct FilmRun {
+    // First visible point outside the winding, then the guide wheel center.
+    // These follow the tangents drawn by design/pairing/projector.m.
+    exit: (f32, f32),
+    guide: (f32, f32),
+    // Radius of wound film. Negative unwinds, positive takes up.
+    roll: f32,
+}
+
+const SUPPLY: FilmRun = FilmRun {
+    exit: (152.73, 349.26),
+    guide: (149., 507.),
+    roll: -72.,
+};
+const TAKE_UP: FilmRun = FilmRun {
+    exit: (373.52, 373.58),
+    guide: (350., 474.),
+    roll: 35.,
+};
+
+impl FilmRun {
+    // The local y axis of the strip points down from the reel to the guide.
+    fn angle(&self) -> f32 {
+        (self.exit.0 - self.guide.0).atan2(self.guide.1 - self.exit.1)
+    }
+
+    fn travel(&self) -> (f32, f32) {
+        let (sin, cos) = self.angle().sin_cos();
+        let distance = -self.roll.signum() * PITCH;
+        (-sin * distance, cos * distance)
+    }
+}
 
 static DARK: LazyLock<Arc<RenderImage>> = LazyLock::new(|| plate(include_bytes!("dark.jpg")));
 static LIT: LazyLock<Arc<RenderImage>> = LazyLock::new(|| plate(include_bytes!("lit.jpg")));
@@ -69,6 +106,42 @@ impl Layout {
             .child(text.into())
     }
 
+    fn film(self, run: &FilmRun, motion: bool) -> Div {
+        let (x, y) = run.exit;
+        let (gx, gy) = run.guide;
+        let u = self.0;
+        // Overscan both ends by more than a pitch. Clip behind the winding
+        // and just above the guide so the repeat never exposes a loose end.
+        let side = 16. * PITCH;
+        let start = Transformation::rotate(radians(run.angle()));
+        let strip = svg()
+            .data(include_bytes!("film.svg"))
+            .absolute()
+            .size(px(side * u))
+            .left(px(((x - gx - side) / 2. + 6.) * u))
+            .top(px((gy - y - side) / 2. * u))
+            .text_color(rgb(0x9c9c9c));
+        let strip = if motion {
+            let (dx, dy) = run.travel();
+            strip.with_timed_transformation(
+                TimedTransformation::new(Duration::from_secs_f32(PITCH / FILM_SPEED))
+                    .from(start)
+                    .to(start.with_translation(point(px(dx * u), px(dy * u))))
+                    .with_max_fps(30.),
+            )
+        } else {
+            strip.with_transformation(start)
+        };
+        div()
+            .absolute()
+            .left(px((gx - 6.) * u))
+            .top(px(y * u))
+            .w(px((x - gx + 12.) * u))
+            .h(px((gy - y - 7.) * u))
+            .overflow_hidden()
+            .child(strip)
+    }
+
     fn reel(self, x: f32, y: f32, radius: f32, roll: f32, motion: bool) -> impl IntoElement {
         let reel = svg()
             .data(include_bytes!("reel.svg"))
@@ -81,7 +154,7 @@ impl Layout {
         // moves just the sprites after the initial countdown finishes.
         reel.when(motion, |r| {
             r.with_timed_transformation(
-                TimedTransformation::new(Duration::from_secs_f32(TAU * roll.abs() / 164.))
+                TimedTransformation::new(Duration::from_secs_f32(TAU * roll.abs() / FILM_SPEED))
                     .to(Transformation::rotate(radians(TAU * roll.signum())))
                     .with_max_fps(24.),
             )
@@ -179,8 +252,10 @@ impl Projector {
                 d.child(img(DARK.clone()).absolute().size_full())
             })
             .child(img(LIT.clone()).absolute().size_full().opacity(exposure))
-            .child(layout.reel(221., 321., 119., -72., motion))
-            .child(layout.reel(409., 363., 77., 35., motion))
+            .child(layout.film(&SUPPLY, motion))
+            .child(layout.film(&TAKE_UP, motion))
+            .child(layout.reel(221., 321., 116., SUPPLY.roll, motion))
+            .child(layout.reel(409., 363., 75., TAKE_UP.roll, motion))
             .when(motion && frame >= 8, |d| {
                 d.child(
                     svg()
@@ -262,6 +337,34 @@ mod tests {
     }
 
     #[test]
+    fn film_advances_one_pitch_down_the_supply_and_up_the_take_up() {
+        for run in [&SUPPLY, &TAKE_UP] {
+            let (dx, dy) = run.travel();
+            assert!((dx.hypot(dy) - PITCH).abs() < 0.001);
+            let along = (run.guide.0 - run.exit.0, run.guide.1 - run.exit.1);
+            assert!((dx * along.1 - dy * along.0).abs() < 0.001);
+            assert!(along.0.hypot(along.1) + 2. * PITCH < 16. * PITCH);
+        }
+        assert!(SUPPLY.travel().1 > 0.);
+        assert!(TAKE_UP.travel().1 < 0.);
+    }
+
+    #[test]
+    fn background_has_no_fixed_perforations_under_the_moving_film() {
+        for run in [&SUPPLY, &TAKE_UP] {
+            let (x, y) = run.exit;
+            let (gx, gy) = run.guide;
+            for row in y.ceil() as usize..(gy - 7.) as usize {
+                let col = (x + (gx - x) * (row as f32 - y) / (gy - y)) as usize;
+                let pixel = 4 * (row * WIDTH as usize + col);
+                for plate in [&DARK, &LIT] {
+                    assert!(plate.as_bytes(0).unwrap()[pixel] < 60);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn gpui_rasterizes_the_moving_parts() {
         let renderer = gpui::SvgRenderer::new(Arc::new(()));
         for part in [
@@ -269,6 +372,7 @@ mod tests {
             include_bytes!("leader.svg"),
             include_bytes!("hand.svg"),
             include_bytes!("beam.svg"),
+            include_bytes!("film.svg"),
         ] {
             let svg = renderer.parse_svg(part).unwrap();
             let image = renderer.render_parsed(&svg, 1.0).unwrap();
