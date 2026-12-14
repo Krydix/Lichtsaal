@@ -1533,6 +1533,7 @@ impl Render for Desktop {
         self.poll(cx);
         let w = f32::from(window.viewport_size().width);
         self.nav.begin();
+        let overlay = self.overlay();
         let ui = Ui {
             d: self,
             window,
@@ -1542,6 +1543,53 @@ impl Render for Desktop {
             zone: Cell::new(Zone::Chrome),
             artwork: RefCell::new(vec![]),
         };
+        // Playback options float over the running film, so changes to speed,
+        // audio and subtitles show while they are made.
+        if overlay {
+            let body = ui.tracks();
+            let done = ui.primary("Done", Action::Back);
+            drop(ui);
+            return div()
+                .id("playback-overlay")
+                .size_full()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .p_4()
+                .text_color(rgb(TEXT))
+                .text_size(px(14.))
+                // A click on the picture above the panel returns to the film.
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|v, _, window, cx| {
+                        window.focus(&v.focus, cx);
+                        v.act(Action::Back, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .id("playback-panel")
+                        .max_h(gpui::relative(0.7))
+                        .overflow_y_scroll()
+                        .p_4()
+                        .rounded(px(20.))
+                        .bg(rgba(0x0b0d10d9))
+                        .border_1()
+                        .border_color(rgba(0xffffff14))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .mb_3()
+                                .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).child("Playback"))
+                                .child(done),
+                        )
+                        .child(body),
+                )
+                .into_any_element();
+        }
         let topbar = ui.topbar(w < 1240.);
         let main = ui.main();
         let hints = ui.hints();
@@ -1619,6 +1667,6 @@ impl Render for Desktop {
         {
             cx.defer_in(window, move |_, window, cx| window.focus(&handle, cx));
         }
-        root
+        root.into_any_element()
     }
 }

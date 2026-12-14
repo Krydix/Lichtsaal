@@ -470,6 +470,10 @@ impl Desktop {
         }
     }
 
+    /// Playback options shown over the running film instead of as a page.
+    pub fn overlay(&self) -> bool {
+        self.playing && matches!(self.location.page, Page::Main(Section::Tracks))
+    }
     pub fn tracks(&mut self, cx: &mut Context<Self>) {
         if matches!(self.location.page, Page::Main(Section::Tracks)) {
             self.refresh(cx);

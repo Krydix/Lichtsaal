@@ -837,6 +837,8 @@ impl Render for PlayerView {
         // Loading, metadata updates and the camera move are not requests for
         // controls. Discard earlier activity so the bar cannot flash on landing.
         let desktop_visible = self.desktop_visible();
+        // Playback options float over the film rather than replacing it.
+        let overlay = desktop_visible && self.desktop.as_ref().is_some_and(|d| d.read(cx).overlay());
         let was_visible = self.bar_visible;
         let has_video = self.latest.picture.is_some();
         if !state.active || shot.is_some() || self.seen.as_ref().is_none_or(|(prev, _)| !prev.active || state.title != prev.title) {
@@ -883,7 +885,7 @@ impl Render for PlayerView {
             None => content,
         };
         let stage = match (picture, &self.error, shared) {
-            _ if desktop_visible => div().size_full().children(self.desktop.clone()),
+            _ if desktop_visible && !overlay => div().size_full().children(self.desktop.clone()),
             (Some(picture), _, _) => stage.child(project(video(picture, mono, self.return_gray.as_ref()))),
             (_, Some(error), _) => stage.child(div().text_color(rgb(0xff8a80)).child(error.clone())),
             (_, _, Some(page)) => {
@@ -992,6 +994,7 @@ impl Render for PlayerView {
             .children(target)
             .children(notice)
             .children(bar)
+            .children(overlay.then(|| div().absolute().inset_0().occlude().children(self.desktop.clone())))
             .children(((state.active || sharing) && display.invite).then(|| {
                 div()
                     .absolute()
