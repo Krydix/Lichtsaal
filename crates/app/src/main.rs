@@ -1,5 +1,7 @@
 //! Native app: the built-in player window with the whole backend running inside it.
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod browse;
 mod desktop;
 mod frames;
@@ -42,7 +44,6 @@ fn set_dock_icon() {
 }
 
 fn main() {
-    #[cfg(target_os = "macos")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--benchmark-renderer")) {
         if let Err(error) = frames::benchmark() {
             eprintln!("{error:#}");

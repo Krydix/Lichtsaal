@@ -39,35 +39,7 @@ pub struct BrowserAuth {
     next_id: AtomicU64,
 }
 
-fn browser_candidates(executable_override: Option<&str>) -> Vec<PathBuf> {
-    if let Some(executable) = executable_override.filter(|path| !path.is_empty()) {
-        return vec![PathBuf::from(executable)];
-    }
-    if cfg!(target_os = "macos") {
-        vec![
-            PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-            PathBuf::from("/Applications/Chromium.app/Contents/MacOS/Chromium"),
-        ]
-    } else if cfg!(windows) {
-        ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"]
-            .iter()
-            .map(|variable| {
-                PathBuf::from(std::env::var_os(variable).unwrap_or_default())
-                    .join("Google/Chrome/Application/chrome.exe")
-            })
-            .collect()
-    } else {
-        [
-            "/usr/bin/google-chrome",
-            "/usr/bin/google-chrome-stable",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-        ]
-        .iter()
-        .map(PathBuf::from)
-        .collect()
-    }
-}
+use platform::browser_candidates;
 
 fn find_browser_executable(executable_override: Option<&str>) -> Option<PathBuf> {
     browser_candidates(executable_override)

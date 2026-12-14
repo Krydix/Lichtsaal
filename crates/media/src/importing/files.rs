@@ -6,7 +6,6 @@
 use std::{
     fs,
     io::{self, Read},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -19,11 +18,7 @@ pub type Linker = dyn Fn(&Path, &Path) -> io::Result<()> + Send + Sync;
 /// A relative, already-clean, slash-separated path that stays inside its
 /// root.
 pub(crate) fn safe_relative_path(value: &str) -> bool {
-    !value.is_empty()
-        && !value.contains('\0')
-        && !value.contains('\\')
-        && !value.starts_with('/')
-        && value.split('/').all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+    value.split('/').all(platform::safe_component)
 }
 
 fn join_relative(root: &Path, relative: &str) -> PathBuf {
@@ -87,16 +82,17 @@ pub(crate) fn file_sha256(path: &Path, expected_length: i64, cancelled: &AtomicB
 }
 
 fn real_directory(path: &Path) -> io::Result<bool> {
-    Ok(fs::symlink_metadata(path)?.file_type().is_dir())
+    Ok(platform::plain_directory(&fs::symlink_metadata(path)?))
 }
 
 /// Creates `root/relative` one segment at a time, refusing to walk through
 /// anything that is not a real directory (a symlink could lead outside the
 /// library).
 pub(crate) fn ensure_directory(root: &Path, relative: &str) -> Result<PathBuf, String> {
-    use std::os::unix::fs::DirBuilderExt;
     let mut builder = fs::DirBuilder::new();
-    builder.mode(0o750);
+    builder.recursive(false);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o750);
     if !root.is_absolute() {
         return Err("library root is not absolute".to_string());
     }
@@ -130,10 +126,6 @@ pub(crate) fn ensure_directory(root: &Path, relative: &str) -> Result<PathBuf, S
     Ok(current)
 }
 
-fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
-    left.dev() == right.dev() && left.ino() == right.ino()
-}
-
 /// Makes `destination` a hard link of `source`. Returns whether the link was
 /// created now (false: it already was that link). An existing different
 /// file is a collision and is never overwritten. `label` names the
@@ -145,7 +137,7 @@ pub(crate) fn ensure_hardlink(source: &Path, destination: &Path, label: &str, li
     }
     match fs::symlink_metadata(destination) {
         Ok(existing) => {
-            return if existing.file_type().is_file() && same_file(&source_metadata, &existing) {
+            return if existing.file_type().is_file() && same_file::is_same_file(source, destination).unwrap_or(false) {
                 Ok(false)
             } else {
                 Err(format!("library collision at {label:?}"))
@@ -155,7 +147,7 @@ pub(crate) fn ensure_hardlink(source: &Path, destination: &Path, label: &str, li
         Err(error) => return Err(format!("inspect {label:?}: {}", describe(&error))),
     }
     if let Err(error) = link(source, destination) {
-        if error.raw_os_error() == Some(rustix::io::Errno::XDEV.raw_os_error()) {
+        if error.kind() == io::ErrorKind::CrossesDevices {
             return Err("torrent and library paths are on different filesystems; hardlink import requires one filesystem".to_string());
         }
         if error.kind() == io::ErrorKind::AlreadyExists {
@@ -164,7 +156,7 @@ pub(crate) fn ensure_hardlink(source: &Path, destination: &Path, label: &str, li
         return Err(format!("link {label:?}: {}", describe(&error)));
     }
     match fs::symlink_metadata(destination) {
-        Ok(created) if created.file_type().is_file() && same_file(&source_metadata, &created) => Ok(true),
+        Ok(created) if created.file_type().is_file() && same_file::is_same_file(source, destination).unwrap_or(false) => Ok(true),
         _ => {
             // Whatever the linker produced is not our payload.
             Err(format!("hardlink verification failed for {label:?}"))
@@ -207,12 +199,15 @@ mod tests {
         assert_eq!(safe_payload_path(&root, "sub/a.mkv").unwrap(), root.join("sub/a.mkv"));
         assert!(safe_payload_path(&root, "../outside.mkv").unwrap_err().contains("unsafe"));
         assert!(safe_payload_path(&root, "sub").unwrap_err().contains("not a regular file"));
-        std::os::unix::fs::symlink(directory.path().join("outside.mkv"), root.join("link.mkv")).unwrap();
-        assert!(safe_payload_path(&root, "link.mkv").unwrap_err().contains("not a regular file"));
-        // A symlinked directory that leads out of the root.
-        std::os::unix::fs::symlink(directory.path(), root.join("escape")).unwrap();
-        let escaped = safe_payload_path(&root, "escape/outside.mkv").unwrap_err();
-        assert!(escaped.contains("escapes the torrent root"), "{escaped}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(directory.path().join("outside.mkv"), root.join("link.mkv")).unwrap();
+            assert!(safe_payload_path(&root, "link.mkv").unwrap_err().contains("not a regular file"));
+            // A symlinked directory that leads out of the root.
+            std::os::unix::fs::symlink(directory.path(), root.join("escape")).unwrap();
+            let escaped = safe_payload_path(&root, "escape/outside.mkv").unwrap_err();
+            assert!(escaped.contains("escapes the torrent root"), "{escaped}");
+        }
         let missing = safe_payload_path(&root, "missing.mkv").unwrap_err();
         assert!(!missing.contains(directory.path().to_str().unwrap()), "{missing}");
     }
@@ -236,15 +231,18 @@ mod tests {
         assert!(!directory.path().join("unmounted").exists());
         assert_eq!(ensure_directory(&root, "Movies/Arrival").unwrap(), root.join("Movies/Arrival"));
         assert_eq!(ensure_directory(&root, "").unwrap(), root);
-        let outside = directory.path().join("outside");
-        fs::create_dir(&outside).unwrap();
-        std::os::unix::fs::symlink(&outside, root.join("TV")).unwrap();
-        assert!(ensure_directory(&root, "TV/Show").unwrap_err().contains("not a real directory"));
-        assert!(!outside.join("Show").exists());
         assert!(ensure_directory(&root, "../x").unwrap_err().contains("unsafe"));
-        let linked_root = directory.path().join("linked-root");
-        std::os::unix::fs::symlink(&outside, &linked_root).unwrap();
-        assert!(ensure_directory(&linked_root, "x").unwrap_err().contains("real directory"));
+        #[cfg(unix)]
+        {
+            let outside = directory.path().join("outside");
+            fs::create_dir(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("TV")).unwrap();
+            assert!(ensure_directory(&root, "TV/Show").unwrap_err().contains("not a real directory"));
+            assert!(!outside.join("Show").exists());
+            let linked_root = directory.path().join("linked-root");
+            std::os::unix::fs::symlink(&outside, &linked_root).unwrap();
+            assert!(ensure_directory(&linked_root, "x").unwrap_err().contains("real directory"));
+        }
     }
 
     #[test]
@@ -254,18 +252,21 @@ mod tests {
         fs::write(&source, b"payload").unwrap();
         let destination = directory.path().join("destination.mkv");
         assert!(ensure_hardlink(&source, &destination, "d.mkv", &hard_link).unwrap());
-        assert!(same_file(&fs::metadata(&source).unwrap(), &fs::metadata(&destination).unwrap()));
+        assert!(same_file::is_same_file(&source, &destination).unwrap());
         assert!(!ensure_hardlink(&source, &destination, "d.mkv", &hard_link).unwrap(), "an existing link is not created again");
 
         let foreign = directory.path().join("foreign.mkv");
         fs::write(&foreign, b"other").unwrap();
         assert_eq!(ensure_hardlink(&source, &foreign, "f.mkv", &hard_link).unwrap_err(), "library collision at \"f.mkv\"");
         assert_eq!(fs::read(&foreign).unwrap(), b"other");
-        let symlink = directory.path().join("symlink.mkv");
-        std::os::unix::fs::symlink(&source, &symlink).unwrap();
-        assert!(ensure_hardlink(&source, &symlink, "s.mkv", &hard_link).unwrap_err().contains("collision"));
+        #[cfg(unix)]
+        {
+            let symlink = directory.path().join("symlink.mkv");
+            std::os::unix::fs::symlink(&source, &symlink).unwrap();
+            assert!(ensure_hardlink(&source, &symlink, "s.mkv", &hard_link).unwrap_err().contains("collision"));
+        }
 
-        let cross = |_: &Path, _: &Path| Err(io::Error::from_raw_os_error(rustix::io::Errno::XDEV.raw_os_error()));
+        let cross = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::CrossesDevices));
         let error = ensure_hardlink(&source, &directory.path().join("x.mkv"), "x.mkv", &cross).unwrap_err();
         assert_eq!(error, "torrent and library paths are on different filesystems; hardlink import requires one filesystem");
         // A linker that copies instead of linking is detected.

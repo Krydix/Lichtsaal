@@ -10,12 +10,12 @@ name = "Lichtsaal"
 path = "src/main.rs"
 
 [dependencies]
+platform.workspace = true
 anyhow.workspace = true
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 player = { path = "../player" }
-renderer = { path = "../renderer" }
 smallvec = "1"
 gateway = { path = "../gateway" }
 lichtsaal-server = { path = "../server" }
@@ -26,8 +26,12 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 url.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+renderer = { path = "../renderer" }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBase", "CVReturn", "CVPixelBufferPool", "CVPixelBuffer", "CVBuffer", "CVImageBuffer"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFNumber", "CFDictionary"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { version = "0.3.0", features = ["x11", "wayland"] }

@@ -164,7 +164,7 @@ impl Ui<'_, '_> {
             row()
                 .flex_wrap()
                 .child(self.choice(
-                    "This Mac",
+                    if cfg!(target_os = "macos") { "This Mac" } else { "This computer" },
                     data["player"] == "builtin",
                     put("/api/player", json!({"player":"builtin"})),
                 ))
@@ -257,7 +257,7 @@ impl Ui<'_, '_> {
                     actions = actions.child(self.button(
                         format!("Use {} sign-in", text(browser, "name")),
                         confirm(
-                            "Use this browser’s YouTube session on this Mac?",
+                            "Use this browser’s YouTube session on this computer?",
                             post("/api/account/import", json!({"browser":browser["id"]})),
                         ),
                     ));
@@ -308,7 +308,14 @@ impl Ui<'_, '_> {
                 actions = actions.child(self.primary("Enter token", edit("nordvpn", &Value::Null)));
             }
             network = network.child(label(guide.instructions))
-                .child(label("Select up to eight .conf files for automatic fallback. Saving replaces the current VPN and starts verification. Keys are saved in Keychain."))
+                .child(label("Select up to eight .conf files for automatic fallback. Saving replaces the current VPN and starts verification."))
+                .child(label(if cfg!(target_os = "macos") {
+                    "Keys are saved in Keychain."
+                } else if cfg!(windows) {
+                    "Windows encrypts the keys for your user account."
+                } else {
+                    "Keys are stored in a private file in your user account."
+                }))
                 .child(label("Verification compares your normal IP and tunnel IP using ipify, icanhazip or ifconfig.me. Downloads stay blocked until they differ."))
                 .child(actions.child(self.button("Import .conf…",Action::ImportVpn)).child(self.button("Paste profile",edit("wireguard",&Value::Null))));
         }
@@ -392,7 +399,7 @@ impl Ui<'_, '_> {
                     languages = languages.child(self.choice(lang,prefs["language"].as_str().unwrap_or("System")==lang,Action::Pref("language",json!(lang))));
                 }
                 if data["player"] == "builtin" { body = body.child(self.folders(&data["folders"])); }
-                else { body = body.child(label("Switch to This Mac to add media folders.")); }
+                else { body = body.child(label("Switch to the built-in player to add media folders.")); }
                 let auto = prefs["autoMatch"] == true;
                 body = body.child(group("Watch progress").child(label("Backups include local titles and positions. Merging keeps the newest entry for each title."))
                     .child(row().flex_wrap().child(self.button("Back up…",Action::Backup(false))).child(self.button("Merge backup…",Action::Backup(true)))));

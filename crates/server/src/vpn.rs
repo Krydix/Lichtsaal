@@ -36,7 +36,7 @@ const NORD_API: &str = "https://api.nordvpn.com";
 const RECHECK_EVERY: Duration = Duration::from_secs(300);
 const RECOVERY_GRACE: Duration = Duration::from_secs(25);
 
-/// Stored in the macOS Keychain or a private file on other systems. A NordVPN access token is exchanged for
+/// Stored in Keychain on macOS, with DPAPI on Windows or in a private file on Linux. A NordVPN access token is exchanged for
 /// the WireGuard key once and then discarded.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "lowercase")]
@@ -521,7 +521,7 @@ async fn status_route(State(vpn): State<VpnManager>, remote: Option<axum::Extens
     let v = vpn.status();
     if remote.is_some() {
         return Json(json!({"configured": v.configured, "phase":v.phase, "gateOpen":v.gate_open,
-            "reason": if v.gate_open { "" } else { "Downloads paused. Check VPN settings on the Mac." }}));
+            "reason": if v.gate_open { "" } else { "Downloads paused. Check VPN settings in the desktop app." }}));
     }
     Json(json!(v))
 }
@@ -594,7 +594,6 @@ mod tests {
 
     #[tokio::test]
     async fn unreachable_server_keeps_gate_closed_and_secret_file_is_private() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let vpn = VpnManager::start(dir.path().to_path_buf()).unwrap();
         let key = base64::engine::general_purpose::STANDARD.encode([9u8; 32]);
@@ -605,8 +604,18 @@ mod tests {
             dead.local_addr().unwrap()
         );
         vpn.configure_wireguard(&config).unwrap();
-        let mode = std::fs::metadata(dir.path().join("vpn.json")).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(windows)]
+        {
+            let bytes = std::fs::read(dir.path().join("vpn.json")).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains(&key));
+            assert!(storage::load(&dir.path().join("vpn.json")).unwrap().is_some());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join("vpn.json")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         tokio::time::sleep(Duration::from_millis(300)).await;
         let status = vpn.status();
         assert!(status.configured && !status.gate_open);

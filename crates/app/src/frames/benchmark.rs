@@ -18,6 +18,8 @@ pub fn run() -> Result<()> {
         Err(_) => Output::configured(),
         _ => bail!("Choose metal, wgpu or image for LICHTSAAL_VIDEO_OUTPUT"),
     };
+    #[cfg(not(target_os = "macos"))]
+    ensure!(requested == Output::Image, "Only image output is available on this platform");
     let mut renderer = Renderer {
         output: requested,
         ..Default::default()

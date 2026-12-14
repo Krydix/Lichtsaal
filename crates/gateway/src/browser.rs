@@ -3,7 +3,7 @@
 //! the session cookies over the DevTools protocol and hand them to the
 //! session connector.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -22,29 +22,7 @@ pub struct BrowserAuth {
     process: Mutex<Option<Child>>,
 }
 
-fn candidates(executable_override: Option<&str>) -> Vec<PathBuf> {
-    if let Some(executable) = executable_override {
-        return vec![PathBuf::from(executable)];
-    }
-    if cfg!(target_os = "macos") {
-        return vec![
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(),
-            "/Applications/Chromium.app/Contents/MacOS/Chromium".into(),
-        ];
-    }
-    if cfg!(windows) {
-        return ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"]
-            .iter()
-            .filter_map(|name| std::env::var(name).ok())
-            .filter(|base| !base.is_empty())
-            .map(|base| Path::new(&base).join("Google/Chrome/Application/chrome.exe"))
-            .collect();
-    }
-    ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
-        .iter()
-        .map(PathBuf::from)
-        .collect()
-}
+use platform::browser_candidates as candidates;
 
 /// Only cookies for youtube.com / google.com (and subdomains) are exported.
 pub fn is_session_cookie_domain(domain: &str) -> bool {

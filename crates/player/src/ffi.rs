@@ -47,6 +47,7 @@ pub struct mpv_render_param {
     pub data: *mut c_void,
 }
 
+#[cfg_attr(windows, link(name = "libmpv-2", kind = "raw-dylib"))]
 unsafe extern "C" {
     pub fn mpv_create() -> *mut mpv_handle;
     pub fn mpv_initialize(ctx: *mut mpv_handle) -> c_int;

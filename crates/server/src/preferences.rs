@@ -12,25 +12,7 @@ fn read(data: &Path) -> anyhow::Result<Value> {
 
 pub(super) fn language() -> String {
     static LANGUAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    LANGUAGE.get_or_init(system_language).clone()
-}
-
-fn system_language() -> String {
-    #[cfg(target_os = "macos")]
-    if let Ok(out) = std::process::Command::new("/usr/bin/defaults")
-        .args(["read", "-g", "AppleLanguages"])
-        .output()
-    {
-        let locale = String::from_utf8_lossy(&out.stdout);
-        if let Some(first) = locale
-            .split('"')
-            .nth(1)
-            .filter(|s| s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-'))
-        {
-            return first.to_string();
-        }
-    }
-    "en-US".into()
+    LANGUAGE.get_or_init(platform::system_language).clone()
 }
 
 pub(super) fn configure(data: &Path, config: &mut MediaConfig) {

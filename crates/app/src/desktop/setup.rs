@@ -21,7 +21,7 @@ pub(super) const GUIDES: &[Guide] = &[
     Guide {
         name: "Mullvad",
         site: "https://mullvad.net/en/account/wireguard-config",
-        instructions: "Generate a WireGuard key for this Mac and choose server locations. Download and unzip your configurations before importing.",
+        instructions: "Generate a WireGuard key for this computer and choose server locations. Download and unzip your configurations before importing.",
     },
     Guide {
         name: "Surfshark",
@@ -103,7 +103,7 @@ impl Desktop {
         }
     }
     pub(super) fn backup(&mut self, restore: bool, cx: &mut Context<Self>) {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let home = std::env::home_dir().unwrap_or_default();
         let save = (!restore).then(|| cx.prompt_for_new_path(&home, Some("Lichtsaal-progress.json")));
         let open = restore.then(|| {
             cx.prompt_for_paths(PathPromptOptions {

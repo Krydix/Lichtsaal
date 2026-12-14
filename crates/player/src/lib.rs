@@ -210,7 +210,7 @@ impl Player {
     /// Starts playing a local file path or an http(s) URL. `audio_url` adds a
     /// separate audio stream, which YouTube uses for its higher qualities.
     pub fn play(&self, source: &str, title: Option<&str>, start_seconds: f64, audio_url: Option<&str>) -> Result<()> {
-        let local = source.starts_with('/');
+        let local = std::path::Path::new(source).is_absolute();
         if !local && !source.starts_with("http://") && !source.starts_with("https://") {
             bail!("only local files and http(s) streams can be played");
         }

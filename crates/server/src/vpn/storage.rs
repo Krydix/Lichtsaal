@@ -42,6 +42,8 @@ pub(super) fn load(path: &Path) -> Result<Option<Stored>> {
     if data == vault::MARKER {
         return Ok(Some(serde_json::from_slice(&vault::get(path)?)?));
     }
+    #[cfg(windows)]
+    let data = platform::dpapi::unprotect(&data)?;
     let stored = serde_json::from_slice(&data)?;
     // Replace a legacy file only once Keychain has accepted the credential.
     #[cfg(all(target_os = "macos", not(test)))]
@@ -58,6 +60,8 @@ pub(super) fn save(path: &Path, stored: Option<&Stored>) -> Result<()> {
             vault::put(path, &data)?;
             vault::MARKER
         };
+        #[cfg(windows)]
+        let data = platform::dpapi::protect(&data)?;
         file.write_all(data.as_ref())?;
         file.persist(path)?;
     } else {

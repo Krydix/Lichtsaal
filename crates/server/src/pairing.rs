@@ -151,7 +151,7 @@ async fn authorize(State(pairing): State<Pairing>, mut req: Request, next: Next)
     if pairing.native_settings && req.method() != Method::GET
         && (path.starts_with("/api/account/") || path.starts_with("/api/media/v1/settings/")
             || path.starts_with("/api/vpn/") || path.starts_with("/api/settings/kodi")) {
-        return denied(StatusCode::FORBIDDEN, "Configure accounts and downloads in Lichtsaal on the Mac.");
+        return denied(StatusCode::FORBIDDEN, "Configure accounts and downloads in the Lichtsaal desktop app.");
     }
     if !device.admin && !device.household && path.starts_with("/api/media/v1/requests/")
         && (req.method() != Method::GET || path.contains("/releases")) {
@@ -184,7 +184,7 @@ async fn pair(State(pairing): State<Pairing>, headers: HeaderMap, Json(input): J
         }
         if !admin && !household && input.code != pairing.remote {
             attempts.push(Instant::now());
-            return denied(StatusCode::FORBIDDEN, "Check the code on the Mac.");
+            return denied(StatusCode::FORBIDDEN, "Check the code in the Lichtsaal desktop app.");
         }
     }
     let mut devices = pairing.devices.lock().await;

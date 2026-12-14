@@ -48,10 +48,7 @@ impl Info {
 }
 
 fn safe_component(value: &str) -> bool {
-    !value.is_empty()
-        && value != "."
-        && value != ".."
-        && !value.contains(['/', '\\', '\0'])
+    platform::safe_component(value)
         && !value.ends_with([' ', '.'])
         && value.len() <= 255
 }

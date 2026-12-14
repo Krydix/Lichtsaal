@@ -129,13 +129,6 @@ fn absolute(path: &Path) -> anyhow::Result<PathBuf> {
     std::path::absolute(path).with_context(|| "resolve a configured directory")
 }
 
-fn private_directory(path: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-    Ok(())
-}
-
 #[async_trait::async_trait]
 pub trait CatalogLibrary: Send + Sync {
     async fn annotate(&self, payload: serde_json::Value) -> serde_json::Value;
@@ -163,7 +156,7 @@ impl Media {
         player: Arc<dyn LibraryPlayer>,
     ) -> anyhow::Result<Self> {
         let data_dir = absolute(&config.data_dir)?;
-        private_directory(&data_dir).context("create data directory")?;
+        platform::private_dir(&data_dir).context("create data directory")?;
         let store = store::Store::open(data_dir.join("media.db")).await.context("open media database")?;
         let bus = events::Bus::new();
 

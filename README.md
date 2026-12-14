@@ -1,6 +1,6 @@
 # Lichtsaal
 
-Lichtsaal is a home cinema app for Mac. Play films, series and YouTube on the big screen. Everyone in the room can scan a QR code, browse on their phone and add videos to a shared queue. Kodi is optional.
+Lichtsaal is a home cinema app for the desktop. macOS is the primary build. Windows and Linux builds are experimental. Play films, series and YouTube on the big screen. Everyone in the room can scan a QR code, browse on their phone and add videos to a shared queue. Kodi is optional.
 
 See the [design studies](design/README.md) for the projector sequence and the proposed interface.
 
@@ -18,7 +18,44 @@ See the [design studies](design/README.md) for the projector sequence and the pr
 
 Unzip `Lichtsaal-macOS.zip`, move `Lichtsaal.app` to Applications and open it. The app includes the player, phone remote, FFmpeg, ffprobe, yt-dlp and Python. It uses macOS’s built-in JavaScriptCore. Homebrew is only needed on the build Mac. Optional YouTube sign-in opens Chrome or Chromium on the Mac. Catalog search works without an account. A TMDB token is optional.
 
+## Windows and Linux previews
+
+| Platform         | Installation                                                                            | App data                                                       | Default managed storage                            |
+| ---------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------- |
+| Windows x64      | Extract the entire unsigned `Lichtsaal-windows-x64.zip` and open `Lichtsaal.exe`        | `%LOCALAPPDATA%\Lichtsaal`                                     | `Lichtsaal` in the user's Videos folder            |
+| Ubuntu 24.04 x64 | Run `sudo apt install ./Lichtsaal-linux-amd64.deb` and open Lichtsaal from the app menu | `$XDG_DATA_HOME/Lichtsaal`, usually `~/.local/share/Lichtsaal` | `Lichtsaal` in the XDG videos folder or `~/Videos` |
+
+Both builds include the phone remote and use the built-in player with image output. The shared wgpu video shader still needs a native surface bridge on these platforms. Test playback, audio, fullscreen, sleep prevention and phone pairing on real hardware before relying on either preview. Chrome or Chromium is optional for the separate YouTube sign-in window. Importing an existing browser session is Mac-only.
+
+Windows includes libmpv, FFmpeg, the Vulkan loader, standalone yt-dlp and Deno. Keep the executable, DLL, `helpers` and `ui` together. Linux uses system media packages. Some YouTube videos may require a newer yt-dlp and a JavaScript runtime. Set `YT_DLP_BIN` to override the system executable.
+
 ## Build from source
+
+Use recent stable Rust, Node.js 22 and pnpm 10. Run `pnpm install --frozen-lockfile` and `pnpm build` first on Windows and Linux. CI runs native tests on each OS and checks the Windows and Linux packages by decoding a generated video from a temporary directory.
+
+### Windows x64
+
+Use the MSVC Rust toolchain, Visual Studio C++ Build Tools, a Windows SDK with `fxc.exe`, 7-Zip on PATH and Python 3.11 or newer for packaging. GPUI compiles the interface shaders on Windows. The packaging script checks SHA-256 hashes before extracting each pinned download.
+
+```powershell
+cargo build --release --locked -p app
+python packaging/windows/package.py
+python packaging/test-playback.py target/release/Lichtsaal-windows-x64.zip
+```
+
+For Cargo tests, first run `python packaging/windows/package.py --prepare` and add `target/windows-runtime` and its `helpers` directory to PATH for that session.
+
+### Ubuntu 24.04 x64
+
+Install the packages listed in the Linux dependency step of [CI](.github/workflows/ci.yml). The desktop supports X11 and Wayland. Install a working Vulkan driver and a desktop portal for file dialogs.
+
+```sh
+cargo build --release --locked -p app
+bash packaging/linux/package.sh
+python3 packaging/test-playback.py target/release/Lichtsaal-linux-amd64.deb
+```
+
+### macOS
 
 Use a Mac with Xcode, a recent Rust toolchain (edition 2024), Node.js 22 and pnpm 10. Run `brew install mpv yt-dlp ffmpeg` before building.
 
@@ -38,20 +75,22 @@ Update the Homebrew packages and rebuild to refresh the bundled tools. The app u
 
 The macOS CI job packages a test ZIP. To create a public build locally, set `LICHTSAAL_SIGN_IDENTITY` to a Developer ID Application identity and `LICHTSAAL_NOTARY_PROFILE` to the Keychain profile for notarytool, then run `make mac`. The build signs nested tools, submits the ZIP to Apple, staples the accepted ticket to the app and runs Gatekeeper assessment before creating the final ZIP. Omit both variables for local test builds. Verify public builds on a clean Mac before distributing them.
 
-### On this Mac
+## Using the desktop app
+
+Use Ctrl for the ⌘ shortcuts on Windows and Linux.
 
 First launch opens optional setup. Skip it to browse the library, play a file or search YouTube. The app remembers your last desktop or TV mode. In TV mode, the projector is your home screen. **Click the illuminated screen** or press **Return** to open the desktop library. Choose **TV mode** in the sidebar to return to the projector. A phone is optional.
 
 - Choose **Open file…** (⌘O) to play a file directly. Open a movie or series to resume, start over or change watched status. Click a YouTube thumbnail to play, or choose **Details** for related videos and comments.
 - Use ⌘1 through ⌘8 for the sidebar sections, ⌘F to search, ⌘R to refresh, and Escape to go back. Tab and Shift-Tab move between controls.
 - Move the pointer during video to show controls. **Browse** keeps playback running, **Now playing** returns to the picture and **Stop** (S) ends playback. **Playback** opens audio, speed and subtitle controls.
-- **Settings** (⌘,) gives anyone at the unlocked Mac administrator access. No pairing or code is required. Use ⌘S or **Save** for configuration forms. **Pair phone → Forget all remotes** revokes saved browser credentials. Restart to rotate the codes and close existing connections.
+- **Settings** (⌘,) gives anyone at the unlocked computer administrator access. No pairing or code is required. Use ⌘S or **Save** for configuration forms. **Pair phone → Forget all remotes** revokes saved browser credentials. Restart to rotate the codes and close existing connections.
 
 ### Media folders
 
-With **This Mac** selected as the player, open **Settings → Library** (⌘,). Use **Add folder…** under **Movies** or **TV Shows** to add as many separate folders as you need. For a network share, mount it in Finder first. Choose the folder containing the films or individual show directories. Use one directory per show, with episodes named like `Show S01E01.mkv`. A movie folder with multiple videos uses the largest non-sample video.
+With the built-in player selected, open **Settings → Library** (⌘,). Use **Add folder…** under **Movies** or **TV Shows** to add as many separate folders as you need. For a network share, mount it on the computer first. Choose the folder containing the films or individual show directories. Use one directory per show, with episodes named like `Show S01E01.mkv`. A movie folder with multiple videos uses the largest non-sample video.
 
-Lichtsaal reads these folders and shows the titles to all paired devices. **Remove** leaves files and watch history intact. Disconnected folders keep their last index and appear offline. Reconnect at the same path and choose **Scan library** to refresh immediately. Phone admins can check numbered source status and rescan in Settings. Only the Mac can view or change paths.
+Lichtsaal reads these folders and shows the titles to all paired devices. **Remove** leaves files and watch history intact. Disconnected folders keep their last index and appear offline. Reconnect at the same path and choose **Scan library** to refresh immediately. Phone admins can check numbered source status and rescan in Settings. Only the desktop app can show or change folder paths.
 
 **Managed storage** is separate from those read-only sources. It holds downloads in `torrents/` and imported titles in `library/Movies` and `library/TV Shows`. Choose an empty folder on a filesystem that supports hard links. Changes apply on restart once the folder is online and downloads, imports and seeding have finished. Existing files stay where they are. Add the previous Movies and TV Shows folders as sources if you want to keep browsing them. An explicit `LICHTSAAL_MEDIA_ROOT` takes precedence. External Kodi continues to use its own sources.
 
@@ -61,21 +100,21 @@ Optional **Match by title and year** sends untagged titles with a known year to 
 
 ### Optional downloads
 
-Open **Settings → Downloads** on the Mac. Choose NordVPN for token setup, or follow the WireGuard guides for Proton VPN, Mullvad, Surfshark, IVPN, AirVPN or another provider. Select up to eight extracted client profiles at once. Each needs one peer, IPv4 address and DNS, and a default IPv4 route. Profiles with shell hooks, split routing or OpenVPN directives are unsupported. Saving replaces the previous configuration. The Mac stores credentials in Keychain and migrates an existing VPN file on startup.
+Open **Settings → Downloads** in the desktop app. Choose NordVPN for token setup, or follow the WireGuard guides for Proton VPN, Mullvad, Surfshark, IVPN, AirVPN or another provider. Select up to eight extracted client profiles at once. Each needs one peer, IPv4 address and DNS, and a default IPv4 route. Profiles with shell hooks, split routing or OpenVPN directives are unsupported. Saving replaces the previous configuration. macOS stores VPN credentials in Keychain and migrates existing profiles on startup. Windows protects VPN profiles and the media key with user-bound DPAPI. Linux stores VPN profiles in a private file under the app data directory.
 
 The app checks the VPN exit against the normal IP with ipify, icanhazip or ifconfig.me. Failed connections and failed checks advance to the next server. Downloads stay blocked until verified. Normal playback, catalog lookups and YouTube use the regular network. Enable at least one release source. New sources start disabled. Set the seeding limit and free-space reserve here, then restart to apply those limits.
 
 ### From a phone
 
-Use a trusted local network. The remote uses HTTP. **Settings → Pair phone** lists addresses. The Mac advertises its service via Bonjour and tries a different port if the default `8095` is occupied. Explicit port overrides are honored.
+Use a trusted local network. The remote uses HTTP. **Settings → Pair phone** lists addresses. Lichtsaal advertises its service via mDNS and tries a different port if the default `8095` is occupied. Explicit port overrides are honored.
 
 | Access    | How to connect                                                           | Permissions                                                                 |
 | --------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
 | Guest     | Scan the TV QR code or enter eight digits                                | Browse, play, queue and request until restart or 12 hours                   |
-| Household | Enter the nine-digit code from Mac settings                              | Also find releases, approve downloads or cancel requests for 90 days        |
+| Household | Enter the nine-digit code from desktop settings                          | Also find releases, approve downloads or cancel requests for 90 days        |
 | Owner     | Press **P** on the idle TV screen and enter ten digits in phone settings | Also change player preferences, rescan and revoke other devices for 90 days |
 
-After upgrading, pair previous non-owner remotes again. Account, Kodi connection, VPN, source and folder setup stays on the Mac when running the desktop app. The standalone server prints all three codes and retains web administration.
+After upgrading, pair previous non-owner remotes again. Account, Kodi connection, VPN, source and folder setup stays on the computer running the desktop app. The standalone server prints all three codes and retains web administration.
 
 - Tap the active bottom tab again to cycle through its sections in the order shown at the top. On a library detail or channel page, the first tap returns to the list. Switching back to a tab restores your last section and scroll position.
 - In **YouTube → Search**, type a query or paste a video link to preview it. Pasting never starts playback. Links to channels open the channel. The last five text searches stay in this browser. After two characters the server requests suggestions from Google without your YouTube account.
@@ -92,13 +131,13 @@ After upgrading, pair previous non-owner remotes again. Account, Kodi connection
 
 ### Watch together
 
-In TV mode the projector is the Mac home screen. A silent countdown plays once at startup, then the QR code appears. Pairing replaces it with “What should we watch?” and a live count of connected remotes. Everyone can browse privately.
+In TV mode the projector is the home screen. A silent countdown plays once at startup, then the QR code appears. Pairing replaces it with “What should we watch?” and a live count of connected remotes. Everyone can browse privately.
 
 To share, tap the screen icon on the phone and choose **Show on TV**. Sharing or starting a video from home brings the live picture onto the cinema screen in black and white. The camera moves through the theatre as color returns. The camera waits for the first video frame and keeps the progress bar hidden throughout the move. Reduce Motion skips the animation.
 
 Stopping playback or ending a share pulls the camera back to the projector. If someone is still sharing when playback stops, their shared page stays on screen.
 
-As you scroll through Library, Requests or YouTube, the Mac shows the focused title and nearby picks. Open a movie or series for the synopsis and episodes. The TV uses a native Rust layout. Settings, typed search text and private account controls stay on the phone.
+As you scroll through Library, Requests or YouTube, the big screen shows the focused title and nearby picks. Open a movie or series for the synopsis and episodes. The TV uses a native Rust layout. Settings, typed search text and private account controls stay on the phone.
 
 - Any paired phone can choose **Take over TV**. Only the current presenter shares browsing. Everyone keeps playback controls.
 - Choose **Stop sharing** to browse privately. Closing the page releases the screen. A disconnected or backgrounded phone times out after about 16 seconds.
@@ -138,20 +177,20 @@ The tests use local fixtures. Several Rust integration tests bind loopback socke
 
 ## Settings
 
-Everything works without configuration. These environment variables override the defaults:
+The table shows macOS defaults. See the preview table above for Windows and Linux paths. Packaged apps use the bundled remote.
 
-| Variable                   | Default                                   | Purpose                                       |
-| -------------------------- | ----------------------------------------- | --------------------------------------------- |
-| `HOST`                     | `0.0.0.0`                                 | Address the remote is served on               |
-| `PORT`                     | `8095`                                    | Port the remote is served on                  |
-| `LICHTSAAL_DATA_DIR`       | `~/Library/Application Support/Lichtsaal` | Settings, database, sign-ins (kept private)   |
-| `LICHTSAAL_MEDIA_ROOT`     | `~/Movies/Lichtsaal`                      | Downloads and the library, on one filesystem  |
-| `LICHTSAAL_UI_DIR`         | `dist`                                    | Built remote page to serve                    |
-| `LICHTSAAL_MEDIA_BASE_URL` | Local server URL                          | Media service health check                    |
-| `MPV_LIB_DIR`              | Homebrew's library folder                 | Where `libmpv` is found at build time         |
-| `YT_DLP_BIN`               | Bundled tool or `yt-dlp`                  | yt-dlp executable                             |
-| `FFMPEG_BIN`               | Bundled tool or `ffmpeg`                  | FFmpeg executable for remuxing                |
-| `LICHTSAAL_VIDEO_OUTPUT`   | Automatic                                 | `metal` (default), `wgpu` (opt-in) or `image` |
+| Variable                   | Default                                   | Purpose                                          |
+| -------------------------- | ----------------------------------------- | ------------------------------------------------ |
+| `HOST`                     | `0.0.0.0`                                 | Address the remote is served on                  |
+| `PORT`                     | `8095`                                    | Port the remote is served on                     |
+| `LICHTSAAL_DATA_DIR`       | `~/Library/Application Support/Lichtsaal` | Settings, database, sign-ins (kept private)      |
+| `LICHTSAAL_MEDIA_ROOT`     | `~/Movies/Lichtsaal`                      | Downloads and the library, on one filesystem     |
+| `LICHTSAAL_UI_DIR`         | `dist`                                    | Built remote page to serve                       |
+| `LICHTSAAL_MEDIA_BASE_URL` | Local server URL                          | Media service health check                       |
+| `MPV_LIB_DIR`              | Homebrew's library folder                 | Where `libmpv` is found at build time            |
+| `YT_DLP_BIN`               | Bundled tool or `yt-dlp`                  | yt-dlp executable                                |
+| `FFMPEG_BIN`               | Bundled tool or `ffmpeg`                  | FFmpeg executable for remuxing                   |
+| `LICHTSAAL_VIDEO_OUTPUT`   | Automatic                                 | Mac: `metal`, `wgpu` or `image`. Others: `image` |
 
 On upgrade, Lichtsaal reuses existing settings, browser profiles and media folders in place when the corresponding new folder is absent. If both exist, Lichtsaal uses its own folder and leaves the other untouched. Explicit environment overrides take priority. Older `KODIYT_*` overrides still work when the corresponding `LICHTSAAL_*` value is unset. Paired browsers retain access until their credentials expire.
 
@@ -159,7 +198,7 @@ On macOS, libmpv renders frames on a worker. The default `metal` mode uses Video
 
 Pairing codes change on each server start. Household and owner credentials last 90 days across restarts. Guest credentials expire on restart or after 12 hours. An administrator can remove other devices under **Settings → Advanced**. Restart the app as well if a code was shared unintentionally. Previously opened live connections may continue to receive updates until disconnected.
 
-The built-in server uses plain HTTP. Use a trusted network, keep the port off the public internet and set `HOST=127.0.0.1` for Mac-only access. Direct media stream URLs contain temporary access tokens and should stay private.
+The built-in server uses plain HTTP. Use a trusted network, keep the port off the public internet and set `HOST=127.0.0.1` for local-only access. Direct media stream URLs contain temporary access tokens and should stay private.
 
 ## Testing the video renderer
 
@@ -182,7 +221,8 @@ Run `cargo test --release -p app wgpu_writes_real_gpui_surfaces -- --ignored` on
 ## Repository layout
 
 ```text
-crates/app          The Mac app: window, player view, QR code
+crates/app          Desktop window, player view, QR code
+crates/platform     Directories, power management and OS-specific services
 crates/player       Built-in player on libmpv
 crates/renderer     Shared wgpu video passes and the macOS surface bridge
 crates/gateway      Remote API, playback, queue, Kodi and library access

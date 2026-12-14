@@ -63,13 +63,15 @@ fn configured_path(key: &str) -> Option<PathBuf> {
 // Prefer the bundle or Cargo workspace that owns the executable over the cwd.
 fn remote_ui(exe: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
     let bin = exe.and_then(Path::parent);
-    let bundled = bin.and_then(Path::parent).map(|dir| dir.join("Resources/ui"));
+    let bundled = bin.filter(|dir| dir.ends_with("Contents/MacOS"))
+        .and_then(Path::parent).map(|dir| dir.join("Resources/ui"));
+    let portable = bin.map(|dir| dir.join("ui"));
     // Both target/<profile> and target/<triple>/<profile> are valid Cargo layouts.
     let workspace = bin
         .and_then(|dir| dir.ancestors().skip(1).take(2).find(|p| p.ends_with("target")))
         .and_then(Path::parent)
         .map(|dir| dir.join("dist"));
-    [bundled, workspace, Some(cwd.join("dist"))].into_iter().flatten().find(|dir| dir.join("index.html").is_file())
+    [bundled, portable, workspace, Some(cwd.join("dist"))].into_iter().flatten().find(|dir| dir.join("index.html").is_file())
 }
 
 #[cfg(test)]
@@ -92,17 +94,26 @@ fn remote_ui_follows_the_executable_when_launched_from_finder() -> Result<()> {
     assert_eq!(remote_ui(Some(&release), &cwd), Some(workspace.clone()));
     assert_eq!(remote_ui(Some(&root.join("Lichtsaal/target/aarch64-apple-darwin/debug/Lichtsaal")), &cwd), Some(workspace));
     assert_eq!(remote_ui(None, &cwd), Some(cwd.join("dist")));
+    let portable = root.join("Windows build/ui");
+    std::fs::create_dir_all(&portable)?;
+    std::fs::write(portable.join("index.html"), "Lichtsaal")?;
+    assert_eq!(remote_ui(Some(&root.join("Windows build/Lichtsaal.exe")), &cwd), Some(portable));
     Ok(())
 }
 
 impl Config {
     /// Works with no configuration at all; every value has an environment override.
     pub fn from_env() -> Result<Self> {
-        let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+        let data_dir = configured_path("DATA_DIR")
+            .or_else(|| platform::data_base().map(|base| default_dir(&base, "KodiYT-Remote")))
+            .context("Set LICHTSAAL_DATA_DIR to a writable data directory")?;
+        let media_root = configured_path("MEDIA_ROOT")
+            .or_else(|| platform::video_base().map(|base| default_dir(&base, "KodiYT")))
+            .context("Set LICHTSAAL_MEDIA_ROOT to a media directory")?;
         let ui_dir = configured_path("UI_DIR").or_else(|| remote_ui(std::env::current_exe().ok().as_deref(), Path::new(".")));
         Ok(Self {
-            data_dir: configured_path("DATA_DIR").unwrap_or_else(|| default_dir(&home.join("Library/Application Support"), "KodiYT-Remote")),
-            media_root: configured_path("MEDIA_ROOT").unwrap_or_else(|| default_dir(&home.join("Movies"), "KodiYT")),
+            data_dir,
+            media_root,
             bind: std::env::var("HOST").ok().and_then(|host| host.parse().ok()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
             port: std::env::var("PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(8095),
             ui_dir,
@@ -124,13 +135,6 @@ fn fresh_installs_and_upgrades_select_the_expected_directories() {
     std::fs::create_dir(&current).unwrap();
     assert_eq!(default_dir(base, "previous"), current);
     assert!(previous.is_dir());
-}
-
-fn private_dir(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(path).with_context(|| format!("create {}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-    Ok(())
 }
 
 struct Gate(VpnManager);
@@ -336,9 +340,11 @@ impl Server {
     }
 
     pub async fn start(mut config: Config) -> Result<Self> {
-        private_dir(&config.data_dir)?;
+        platform::private_dir(&config.data_dir).context("Create private data directory")?;
         // A fallback port must never start a second writer on the same library.
-        let instance = std::fs::OpenOptions::new().create(true).append(true).open(config.data_dir.join("instance.lock"))?;
+        // Windows cannot lock an append-only handle.
+        let instance = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false)
+            .open(config.data_dir.join("instance.lock"))?;
         instance.try_lock().context("Lichtsaal is already running with this data folder. Quit it before opening another copy.")?;
         let listener = match TcpListener::bind((config.bind, config.port)).await {
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && config.output.is_some()

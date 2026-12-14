@@ -234,7 +234,7 @@ impl TemporaryDirectory {
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&path)?;
+        builder.recursive(false).create(&path)?;
         Ok(Self(path))
     }
 }
@@ -267,7 +267,7 @@ pub async fn mark_video_watched_with_yt_dlp(
         )?;
     }
 
-    let mut command = tokio::process::Command::new(yt_dlp_bin);
+    let mut command = crate::media_command(yt_dlp_bin);
     command
         .args([
             "--ignore-config",

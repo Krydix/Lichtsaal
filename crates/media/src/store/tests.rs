@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use chrono::{Duration, Utc};
@@ -119,8 +120,11 @@ async fn indexer_secrets_and_release_decision_history_are_persisted() {
     assert!(loaded.api_key == "secret" && loaded.has_api_key);
     let stored_key = raw_string(&store, "SELECT api_key FROM indexer_configurations WHERE id = ?1", "indexer-1".into()).await;
     assert!(stored_key != "secret" && stored_key.starts_with(ENCRYPTED_VALUE_PREFIX), "{stored_key}");
-    let key_mode = std::fs::metadata(directory.path().join("media.db.key")).unwrap().permissions().mode() & 0o777;
-    assert_eq!(key_mode, 0o600);
+    #[cfg(unix)]
+    {
+        let key_mode = std::fs::metadata(directory.path().join("media.db.key")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(key_mode, 0o600);
+    }
     // A duplicate name (case-insensitive) is a conflict.
     let mut duplicate = configuration.clone();
     duplicate.id = "indexer-2".into();

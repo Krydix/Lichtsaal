@@ -18,7 +18,7 @@ use bytes::Bytes;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::Command;
+use ytsession::media_command;
 use tokio::sync::mpsc;
 use unicode_normalization::UnicodeNormalization;
 
@@ -254,7 +254,9 @@ const PREFER_ACCOUNT_FOR: Duration = Duration::from_secs(30 * 60);
 impl YtDlp {
     pub fn new(bin: String, ffmpeg_bin: String, timeout: Duration) -> Self {
         // Keep explicit extractors (including local integrations) authoritative.
-        let standard = bin == "yt-dlp" || std::path::Path::new(&bin).ends_with("Contents/Helpers/yt-dlp");
+        let tool = std::path::Path::new(&bin);
+        let standard = bin == "yt-dlp" || tool.ends_with("Contents/Helpers/yt-dlp")
+            || tool.ends_with("helpers/yt-dlp.exe") || tool.ends_with("helpers/yt-dlp");
         Self {
             native: standard.then(native::Native::new).flatten(),
             native_retry: Mutex::new(None),
@@ -317,7 +319,7 @@ impl YtDlp {
     /// Run yt-dlp and return its stdout. Arguments are passed directly
     /// (no shell); callers validate anything user-controlled.
     async fn run(&self, args: &[&str]) -> Result<String> {
-        let mut child = Command::new(&self.bin)
+        let mut child = media_command(&self.bin)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -616,7 +618,7 @@ impl YtDlp {
             bail!("Invalid video.");
         }
         let watch = format!("https://www.youtube.com/watch?v={video_id}");
-        let mut source = Command::new(&self.bin)
+        let mut source = media_command(&self.bin)
             .args(["--no-warnings", "--no-playlist", "-f", "best[ext=mp4][vcodec^=avc1][acodec!=none]", "-o", "-", &watch])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -630,7 +632,7 @@ impl YtDlp {
             .ok_or_else(|| anyhow!("Unable to read yt-dlp output."))?
             .try_into()
             .map_err(|error| anyhow!("Unable to connect yt-dlp to ffmpeg: {error}"))?;
-        let mut remux = Command::new(&self.ffmpeg_bin)
+        let mut remux = media_command(&self.ffmpeg_bin)
             .args([
                 "-hide_banner",
                 "-loglevel",

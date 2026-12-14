@@ -703,7 +703,7 @@ impl Desktop {
                             .spawn(async move {
                                 anyhow::ensure!(
                                     api.get("/api/player").await?["player"] == "builtin",
-                                    "Choose This Mac in Settings before opening a file."
+                                    "Choose the built-in player in Settings before opening a file."
                                 );
                                 api.request("POST", "/api/kodi/input", json!({"action":"stop"})).await
                             })

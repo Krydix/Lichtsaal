@@ -360,7 +360,7 @@ fn parent_of(relative: &str) -> &str {
 pub(crate) fn clean_library_folder(value: &str) -> Result<String, &'static str> {
     let normalized = value.trim().replace('\\', "/");
     let segments: Vec<&str> = normalized.split('/').filter(|segment| !segment.is_empty() && *segment != ".").collect();
-    if normalized.starts_with('/') || segments.is_empty() || segments.contains(&"..") || normalized.contains('\0') {
+    if normalized.starts_with('/') || segments.is_empty() || !segments.iter().all(|part| platform::safe_component(part)) {
         return Err("must be a safe relative path below the media root");
     }
     Ok(segments.join("/"))

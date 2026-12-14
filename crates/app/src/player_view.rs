@@ -158,19 +158,7 @@ pub(crate) fn clock(seconds: f64) -> String {
     if hours > 0 { format!("{hours}:{minutes:02}:{secs:02}") } else { format!("{minutes}:{secs:02}") }
 }
 
-struct Awake(std::process::Child);
-impl Awake {
-    fn start() -> Option<Self> {
-        std::process::Command::new("/usr/bin/caffeinate")
-            .args(["-di", "-w", &std::process::id().to_string()]).spawn().ok().map(Self)
-    }
-}
-impl Drop for Awake {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
+use platform::Awake;
 
 impl PlayerView {
     pub fn new(

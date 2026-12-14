@@ -1,5 +1,4 @@
 use std::{
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool, atomic::Ordering},
 };
@@ -72,8 +71,7 @@ impl Fixture {
 }
 
 fn same_inode(left: &Path, right: &Path) -> bool {
-    let (left, right) = (std::fs::metadata(left).unwrap(), std::fs::metadata(right).unwrap());
-    left.dev() == right.dev() && left.ino() == right.ino()
+    same_file::is_same_file(left, right).unwrap()
 }
 
 #[tokio::test]
@@ -137,7 +135,7 @@ async fn fails_explicitly_across_filesystems() {
     let fixture = movie_fixture().await;
     let processor = fixture
         .processor()
-        .with_linker(Arc::new(|_: &Path, _: &Path| Err(std::io::Error::from_raw_os_error(rustix::io::Errno::XDEV.raw_os_error()))));
+        .with_linker(Arc::new(|_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices))));
     let error = processor.process(&fixture.download.id).await.unwrap_err().to_string();
     assert!(error.contains("different filesystems"), "{error}");
     let imports = fixture.imports().await;
@@ -203,6 +201,7 @@ async fn validates_configured_library_folders() {
     assert!(imports[0].files[0].relative_path.starts_with("movies/"), "{:?}", imports[0].files);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn rejects_a_symlink_payload() {
     let fixture = movie_fixture().await;

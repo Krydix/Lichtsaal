@@ -197,9 +197,8 @@ impl Supervisor {
             return Ok(());
         }
         ensure_private_directory(&self.inner.config.data_dir)?;
-        let stats = rustix::fs::statvfs(&self.inner.config.data_dir)
+        let available = fs4::available_space(&self.inner.config.data_dir)
             .map_err(|error| AppError::invalid(format!("inspect torrent filesystem capacity: {error}")))?;
-        let available = stats.f_bavail.saturating_mul(stats.f_frsize);
         let required = (payload_bytes as u64).saturating_add(self.inner.config.min_free_bytes);
         if available < required {
             let gigabytes = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1_073_741_824.0);
@@ -537,15 +536,19 @@ pub(super) fn initial_progress_at(download: &Download, now: DateTime<Utc>, stall
 }
 
 pub(super) fn ensure_private_directory(path: &Path) -> AppResult<()> {
-    use std::os::unix::fs::PermissionsExt;
     // A missing parent can be a disconnected managed drive. Never recreate it.
     match std::fs::create_dir(path) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.symlink_metadata().is_ok_and(|m| platform::plain_directory(&m)) => {}
         Err(e) => return Err(AppError::invalid(format!("create torrent data directory: {}", e.kind()))),
     }
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-        .map_err(|error| AppError::invalid(format!("protect torrent data directory: {}", error.kind())))
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .map_err(|error| AppError::invalid(format!("protect torrent data directory: {}", error.kind())))?;
+    }
+    Ok(())
 }
 
 
@@ -556,7 +559,10 @@ fn disconnected_storage_is_not_recreated_and_symlinks_are_refused() {
     let missing = dir.path().join("unmounted");
     assert!(ensure_private_directory(&missing.join("torrents")).is_err());
     assert!(!missing.exists());
-    let linked = dir.path().join("linked");
-    std::os::unix::fs::symlink(dir.path(), &linked).unwrap();
-    assert!(ensure_private_directory(&linked).is_err());
+    #[cfg(unix)]
+    {
+        let linked = dir.path().join("linked");
+        std::os::unix::fs::symlink(dir.path(), &linked).unwrap();
+        assert!(ensure_private_directory(&linked).is_err());
+    }
 }

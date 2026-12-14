@@ -1,6 +1,5 @@
 //! Tests for the built-in player: a temporary library of empty files and a
 //! fake video output. Nothing here leaves 127.0.0.1.
-#![cfg(unix)]
 
 use std::sync::atomic::AtomicUsize;
 
@@ -313,6 +312,7 @@ fn id_collisions_resolve_deterministically() {
 
 // --- scanning --------------------------------------------------------------------
 
+#[cfg(unix)]
 #[tokio::test]
 async fn scans_the_documented_layout_and_tolerates_odd_ones() {
     let fixture = Fixture::standard();
@@ -533,9 +533,12 @@ async fn metadata_is_fetched_in_the_background_cached_and_retried() {
             && file["seasons"]["tv:tmdb:2190:s14"]["episodes"][0]["episode"] == 3
     })
     .await;
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(fixture.data.join("library-metadata.json")).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(fixture.data.join("library-metadata.json")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
     let offline = fixture.player();
     assert_eq!(offline.library_movies().await.unwrap()[0]["poster"], matrix["poster"]);
 
@@ -591,9 +594,12 @@ async fn plays_movies_with_and_without_resume() {
     assert!(player.playback_state().await.unwrap().active.unwrap().paused);
     let key = "Movies/The Matrix (1999) {tmdb=603}";
     assert_eq!(fixture.watch_file()["items"][key]["position"], json!(1_200.0));
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(fixture.data.join("library-watch.json")).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(fixture.data.join("library-watch.json")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
 
     // And so does the ten-second interval.
     player.play_pause().await.unwrap();
@@ -1230,6 +1236,7 @@ async fn without_a_local_config_the_gateway_only_knows_kodi() {
     assert_eq!(saved_state(&fixture.data)["player"], json!("builtin"));
 }
 
+#[cfg(unix)]
 async fn delayed_playback(
     fixture: &Fixture,
 ) -> (Gateway, tokio::task::JoinHandle<Result<axum::response::Response, std::convert::Infallible>>) {
@@ -1267,6 +1274,7 @@ async fn delayed_playback(
     (g, yt)
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn projector_follows_latest_selection_before_streams_resolve() {
     let fixture = Fixture::standard();
@@ -1292,7 +1300,7 @@ async fn projector_follows_latest_selection_before_streams_resolve() {
 #[tokio::test]
 async fn failed_lookup_clears_the_projector_title() {
     let fixture = Fixture::empty();
-    let server = Server::with_binary(&fixture.data, Some(fixture.config(true, None)), "/usr/bin/true".into()).await;
+    let server = Server::start(&fixture.data, Some(fixture.config(true, None))).await;
     let title = server.gateway.loading_title();
     let play = json!({"id":"abcdefghijk","title":"Missing film"});
     let (code, _) = server.send(reqwest::Method::POST, "/api/playback/play", play).await;
@@ -1301,6 +1309,7 @@ async fn failed_lookup_clears_the_projector_title() {
     assert!(title.borrow().is_none());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn library_supersedes_pending_youtube() {
     use axum::{body::Body, http::Request};
@@ -1317,6 +1326,7 @@ async fn library_supersedes_pending_youtube() {
     assert_eq!(fixture.output.calls().len(), 1, "The latest play intent must win");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn stop_cancels_pending_youtube() {
     let fixture = Fixture::standard();
@@ -1329,6 +1339,7 @@ async fn stop_cancels_pending_youtube() {
     assert_eq!(g.core.snapshot()["playback"]["buffering"], false);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn switching_output_cancels_pending_youtube() {
     let fixture = Fixture::standard();
@@ -1418,6 +1429,7 @@ async fn only_natural_episode_end_offers_a_single_shared_countdown() {
     assert!(next.borrow().is_none());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn youtube_link_queue_chapters_and_resume_through_the_router() {
     use reqwest::Method;
@@ -1552,6 +1564,7 @@ async fn additional_folders_are_private_stable_and_recover_after_disconnect() ->
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_cached_item_cannot_follow_a_replaced_file_outside_its_source() -> Result<()> {
     let fixture = Fixture::standard();
@@ -1583,6 +1596,7 @@ async fn local_sidecars_are_bounded_and_manual_matches_are_reversible() {
     assert_eq!(player.fetch_image(source).await.unwrap().bytes.len(),4);
     assert!(player.fetch_image(&format!("{source}:../")).await.is_err());
     std::fs::remove_file(&poster).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(f.root.join("outside.jpg"),&poster).unwrap();
     std::fs::write(f.root.join("outside.jpg"),[0xff,0xd8,0xff,0xd9]).unwrap();
     assert!(player.fetch_image(source).await.is_err());

@@ -109,7 +109,7 @@ pub fn parse_arp_output(output: &str, local_addresses: &[Ipv4Addr]) -> Vec<Strin
 }
 
 async fn run_briefly(command: &str, args: &[&str], duration: Duration) -> String {
-    let Ok(mut child) = tokio::process::Command::new(command)
+    let Ok(mut child) = tokio::process::Command::from(platform::background_command(command))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -1,0 +1,16 @@
+[package]
+name = "lichtsaal-platform"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Host directories, filesystem rules and desktop services for Lichtsaal"
+
+[dependencies]
+dirs = "6"
+sys-locale = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Power"] }
+
+[dev-dependencies]
+tempfile = "3"

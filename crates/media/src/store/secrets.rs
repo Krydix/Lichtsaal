@@ -4,9 +4,11 @@
 use std::{
     fs,
     io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chacha20poly1305::{
@@ -25,7 +27,7 @@ pub(crate) struct SecretBox {
 
 impl SecretBox {
     /// Loads the 32-byte key stored next to the database, creating it with
-    /// mode 0600 on first use.
+    /// mode 0600 on Unix or user-bound DPAPI on Windows.
     pub(crate) fn open(key_path: &Path) -> AppResult<Self> {
         let key = load_or_create_key(key_path)?;
         Ok(Self { cipher: XChaCha20Poly1305::new_from_slice(&key).map_err(|_| AppError::invalid("create secret cipher"))? })
@@ -77,9 +79,13 @@ impl SecretBox {
 fn load_or_create_key(path: &Path) -> AppResult<Vec<u8>> {
     match fs::read(path) {
         Ok(key) => {
+            #[cfg(windows)]
+            let key = platform::dpapi::unprotect(&key)
+                .map_err(|error| AppError::Invalid(format!("unlock media key: {error}")))?;
             if key.len() != 32 {
                 return Err(AppError::invalid("secret key file must contain exactly 32 bytes"));
             }
+            #[cfg(unix)]
             fs::set_permissions(path, fs::Permissions::from_mode(0o600))
                 .map_err(|error| AppError::Invalid(format!("secure secret key file: {error}")))?;
             Ok(key)
@@ -87,9 +93,14 @@ fn load_or_create_key(path: &Path) -> AppResult<Vec<u8>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let mut key = [0u8; 32];
             rand::fill(&mut key);
-            match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path) {
+            #[cfg(windows)]
+            let stored = platform::dpapi::protect(&key)
+                .map_err(|error| AppError::Invalid(format!("protect media key: {error}")))?;
+            #[cfg(not(windows))]
+            let stored = key;
+            match platform::private_file().open(path) {
                 Ok(mut file) => {
-                    if let Err(error) = file.write_all(&key).and_then(|_| file.sync_all()) {
+                    if let Err(error) = file.write_all(&stored).and_then(|_| file.sync_all()) {
                         let _ = fs::remove_file(path);
                         return Err(AppError::Invalid(format!("write secret key file: {error}")));
                     }
@@ -122,6 +133,7 @@ mod tests {
         // A second process reads the same key and can decrypt.
         let reopened = SecretBox::open(&key_path).unwrap();
         assert_eq!(reopened.open_str("setting:a", &sealed).unwrap(), "token-value");
+        #[cfg(unix)]
         assert_eq!(fs::metadata(&key_path).unwrap().permissions().mode() & 0o777, 0o600);
 
         fs::write(directory.path().join("short.key"), b"short").unwrap();

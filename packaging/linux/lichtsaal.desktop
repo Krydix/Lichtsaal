@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Lichtsaal
+Comment=Play films, series and YouTube with a shared phone remote
+Exec=lichtsaal %f
+Icon=lichtsaal
+Terminal=false
+Categories=AudioVideo;Video;Player;

@@ -79,8 +79,11 @@ async fn supervisor_fails_closed_pauses_on_gate_loss_and_resumes() {
     assert_eq!(first.data_dir, h.supervisor.inner.config.data_dir);
     assert_eq!(h.status(&request_id).await, RequestStatus::Downloading);
     // The payload directory is private.
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(std::fs::metadata(&first.data_dir).unwrap().permissions().mode() & 0o777, 0o700);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&first.data_dir).unwrap().permissions().mode() & 0o777, 0o700);
+    }
 
     // Gate loss: the runtime is closed and the download is persisted paused.
     h.gate.set_closed("tunnel handshake timed out");

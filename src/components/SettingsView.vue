@@ -2,7 +2,8 @@
     <div>
         <h1>Settings</h1>
         <p v-if="identity.nativeSettings" class="settings-card">
-            Configure Kodi, YouTube, metadata and downloads in Settings on the Mac. Credentials stay off the remote.
+            Configure Kodi, YouTube, metadata and downloads in the desktop app’s Settings. Credentials stay off the
+            remote.
         </p>
         <nav v-else class="settings-links" aria-label="Settings categories">
             <button v-for="(label, id) in categories" :key="id" @click="scrollSettings(id)">{{ label }}</button>

@@ -27,7 +27,6 @@ pub struct Update {
 struct Renderer {
     #[cfg(target_os = "macos")]
     transfer: Option<crate::surface::Transfer>,
-    #[cfg(target_os = "macos")]
     output: Output,
     pixels: Vec<u8>,
 }
@@ -65,16 +64,15 @@ impl Renderer {
     }
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
 enum Output {
-    #[default]
+    #[cfg_attr(target_os = "macos", default)]
     Metal,
     Wgpu,
+    #[cfg_attr(not(target_os = "macos"), default)]
     Image,
 }
 
-#[cfg(target_os = "macos")]
 impl Output {
     fn configured() -> Self {
         match std::env::var("LICHTSAAL_VIDEO_OUTPUT")
@@ -83,10 +81,12 @@ impl Output {
         {
             Ok("wgpu") => Self::Wgpu,
             Ok("image") => Self::Image,
-            _ => Self::Metal,
+            Ok("metal") => Self::Metal,
+            _ => Self::default(),
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn fallback(self) -> Self {
         match self {
             Self::Wgpu => Self::Metal,
@@ -95,9 +95,7 @@ impl Output {
     }
 }
 
-#[cfg(target_os = "macos")]
 mod benchmark;
-#[cfg(target_os = "macos")]
 pub use benchmark::run as benchmark;
 
 pub fn start(player: Player, projecting: Arc<AtomicBool>) -> anyhow::Result<watch::Receiver<Update>> {

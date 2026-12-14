@@ -6,6 +6,7 @@ version.workspace = true
 description = "Optional signed-in YouTube session: encrypted cookie store, guided browser sign-in and personalized page normalization."
 
 [dependencies]
+platform.workspace = true
 aes-gcm = "0.10"
 anyhow.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
@@ -26,5 +27,6 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }

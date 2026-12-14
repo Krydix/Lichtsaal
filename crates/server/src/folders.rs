@@ -47,22 +47,19 @@ fn validate_storage(path: &Path) -> Result<()> {
             continue;
         }
         ensure!(
-            matches!(name.to_str(), Some("library" | "torrents")) && entry.file_type()?.is_dir(),
+            matches!(name.to_str(), Some("library" | "torrents")) && platform::plain_directory(&fs::symlink_metadata(entry.path())?),
             "Choose an empty folder or an existing Lichtsaal storage folder."
         );
     }
-    let probe = tempfile::NamedTempFile::new_in(path).context("Can't write to this folder")?;
     let subdir = |name| {
         let child = path.join(name);
         if child.exists() { child } else { path.to_owned() }
     };
-    use std::os::unix::fs::MetadataExt;
-    ensure!(
-        fs::metadata(subdir("library"))?.dev() == fs::metadata(subdir("torrents"))?.dev(),
-        "Downloads and imports must share one filesystem."
-    );
-    let link = probe.path().with_extension("link");
-    fs::hard_link(probe.path(), &link).context("This folder must support hard links")?;
+    // Check an actual link between the two destinations, including mounts
+    // under the chosen folder. Missing children inherit their parent's volume.
+    let probe = tempfile::NamedTempFile::new_in(subdir("torrents")).context("Can't write to this folder")?;
+    let link = subdir("library").join(probe.path().file_name().unwrap()).with_extension("link");
+    fs::hard_link(probe.path(), &link).context("Downloads and imports must share a filesystem supporting hard links")?;
     fs::remove_file(link)?;
     Ok(())
 }
@@ -109,7 +106,7 @@ impl DesktopApi {
         let _guard = self.library.edit.lock().await;
         ensure!(
             self.get("/api/player").await?["player"] == "builtin",
-            "Choose This Mac before matching titles."
+            "Choose the built-in player before matching titles."
         );
         self.library.local.fix_match(movie, id, tag).await
     }

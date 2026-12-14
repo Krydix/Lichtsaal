@@ -38,7 +38,9 @@ const BROWSERS: [Browser; 4] = [
 ];
 
 fn support_dir() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support"))
+    // Existing-browser import uses macOS-specific storage. Other platforms
+    // use the separate sign-in window.
+    if cfg!(target_os = "macos") { platform::data_base() } else { None }
 }
 
 /// Cookie stores of every profile of a browser.
@@ -251,9 +253,9 @@ pub fn netscape(cookies: &[Value]) -> String {
 
 /// Writes the cookie file readable by this user only.
 pub fn write_cookie_file(path: &Path, cookies: &[Value]) -> Result<()> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    use std::io::Write;
     let _ = std::fs::remove_file(path);
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    let mut file = platform::private_file().open(path)?;
     file.write_all(netscape(cookies).as_bytes())?;
     Ok(())
 }
@@ -356,7 +358,9 @@ mod tests {
         write_cookie_file(&path, &cookies).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text, "# Netscape HTTP Cookie File\n#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t5\tSID\tv\n");
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
+        #[cfg(unix)]
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }

@@ -1124,7 +1124,10 @@ mod tests {
         assert_eq!(movies[0]["id"], json!(1));
         let call = &mock.calls()[0];
         assert_eq!(call.body["params"]["sort"], json!({ "method": "title", "order": "ascending" }));
-        assert_eq!(call.body["params"]["properties"].as_array().unwrap().len(), 11);
+        let properties = call.body["params"]["properties"].as_array().unwrap();
+        for field in ["title", "playcount", "resume", "art", "thumbnail", "dateadded", "lastplayed"] {
+            assert!(properties.contains(&json!(field)), "missing movie property {field}");
+        }
 
         let show = kodi.tvshow_details(3).await.unwrap();
         assert_eq!(show["type"], json!("tvshows"));

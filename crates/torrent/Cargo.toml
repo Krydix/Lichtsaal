@@ -6,6 +6,7 @@ version.workspace = true
 description = "Download-focused BitTorrent engine whose every socket comes from a vpnnet::Net."
 
 [dependencies]
+platform.workspace = true
 anyhow.workspace = true
 bytes.workspace = true
 parking_lot.workspace = true

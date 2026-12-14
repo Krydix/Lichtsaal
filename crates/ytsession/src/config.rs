@@ -121,14 +121,7 @@ impl Settings {
 /// The account connector and gateway must open the same sign-in profile.
 /// Keep the existing location on upgrades, including custom data directories.
 pub fn default_browser_profile_dir() -> PathBuf {
-    let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let base = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support")
-    } else if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or(home)
-    } else {
-        home.join(".local/share")
-    };
+    let base = platform::data_base().unwrap_or_else(|| PathBuf::from("."));
     let current = base.join("Lichtsaal/youtube-browser-profile");
     let previous = base.join("KodiYT-Remote/youtube-browser-profile");
     if !current.exists() && previous.is_dir() { previous } else { current }
@@ -150,6 +143,12 @@ fn resolve_tool(explicit: Option<String>, exe: Option<&Path>, name: &str) -> Str
     {
         return contents.join("Helpers").join(name).to_string_lossy().into_owned();
     }
+    if let Some(bin) = exe.and_then(Path::parent) {
+        let tool = bin.join("helpers").join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        if tool.is_file() {
+            return tool.to_string_lossy().into_owned();
+        }
+    }
     name.into()
 }
 
@@ -157,9 +156,39 @@ fn resolve_tool(explicit: Option<String>, exe: Option<&Path>, name: &str) -> Str
 fn media_tools_follow_the_bundle_even_when_moved() {
     let exe = Some(Path::new("/My Apps/Screen.app/Contents/MacOS/Lichtsaal"));
     for tool in ["yt-dlp", "ffmpeg"] {
-        assert_eq!(resolve_tool(None, exe, tool), format!("/My Apps/Screen.app/Contents/Helpers/{tool}"));
+        assert_eq!(resolve_tool(None, exe, tool), Path::new("/My Apps/Screen.app/Contents").join("Helpers").join(tool).to_string_lossy());
         assert_eq!(resolve_tool(Some("/custom/tool".into()), exe, tool), "/custom/tool");
         assert_eq!(resolve_tool(None, Some(Path::new("target/release/Lichtsaal")), tool), tool);
         assert_eq!(resolve_tool(None, None, tool), tool);
     }
+}
+
+/// Configure only our Windows bundle. Explicit integrations keep their own
+/// arguments and the Mac launcher already isolates yt-dlp from user config.
+pub fn media_command(path: &str) -> tokio::process::Command {
+    let mut command = tokio::process::Command::from(platform::background_command(path));
+    let program = Path::new(path);
+    if program.ends_with("helpers/yt-dlp.exe") && let Some(dir) = program.parent() {
+        command.args(["--ignore-config", "--no-plugin-dirs", "--ffmpeg-location"])
+            .arg(dir)
+            .arg("--js-runtimes")
+            .arg(format!("deno:{}", dir.join("deno.exe").display()));
+    }
+    command
+}
+
+#[test]
+fn portable_tools_and_runtime_follow_the_executable() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Lichtsaal tools");
+    let helpers = root.join("helpers");
+    std::fs::create_dir_all(&helpers).unwrap();
+    let tool = helpers.join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&tool, b"").unwrap();
+    let exe = root.join("Lichtsaal.exe");
+    assert_eq!(Path::new(&resolve_tool(None, Some(&exe), "ffmpeg")), tool);
+    assert_eq!(resolve_tool(Some("override".into()), Some(&exe), "ffmpeg"), "override");
+    let yt = helpers.join("yt-dlp.exe");
+    let command = media_command(yt.to_str().unwrap());
+    assert!(command.as_std().get_args().any(|arg| arg.to_string_lossy() == format!("deno:{}", helpers.join("deno.exe").display())));
 }

@@ -3,7 +3,7 @@
         <div class="settings-title">
             <div>
                 <h2>Library folders</h2>
-                <p>Add or remove folders in Lichtsaal Settings on the Mac.</p>
+                <p>Add or remove folders in the desktop app’s Library settings.</p>
             </div>
             <button type="button" class="button secondary" :disabled="busy" @click="load(true)">
                 {{ busy ? "Checking…" : "Scan library" }}

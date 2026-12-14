@@ -71,6 +71,9 @@ async fn request_flows_from_keyless_catalog_to_library_through_the_vpn_gate() {
     .await;
     let indexer_url = torznab_fixture().await;
 
+    // The server prepares managed storage before Media starts. A missing
+    // root represents an offline drive and must never be recreated by a job.
+    std::fs::create_dir(root.join("media")).unwrap();
     let mut config = MediaConfig::defaults(root.join("data"), root.join("media"));
     config.tmdb_token_env = None;
     config.min_free_bytes = 0;
@@ -87,9 +90,12 @@ async fn request_flows_from_keyless_catalog_to_library_through_the_vpn_gate() {
     let endpoints = CatalogEndpoints { cinemeta_base_url: Some(cinemeta.base_url.clone()), ..Default::default() };
     let media = Media::start_with_endpoints(config, endpoints, gate.clone(), factory.clone(), player.clone()).await.unwrap();
     let router = media.router();
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(std::fs::metadata(root.join("data/media.db.key")).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(std::fs::metadata(root.join("data")).unwrap().permissions().mode() & 0o777, 0o700);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(root.join("data/media.db.key")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(root.join("data")).unwrap().permissions().mode() & 0o777, 0o700);
+    }
 
     // Zero configuration: the keyless catalog is active and the built-in
     // indexers are present and require opt-in.
@@ -180,8 +186,7 @@ async fn request_flows_from_keyless_catalog_to_library_through_the_vpn_gate() {
     // The folder is tagged with the TMDB id the catalog supplied.
     let library_file = root.join("media/library/Movies/The Matrix (1999) {tmdb=603}/The Matrix (1999) {tmdb=603} [1080p BLU-RAY].mkv");
     assert!(library_file.exists(), "library file is missing: {:?}", std::fs::read_dir(root.join("media/library/Movies")).map(|entries| entries.flatten().map(|entry| entry.path()).collect::<Vec<_>>()));
-    use std::os::unix::fs::MetadataExt;
-    assert_eq!(std::fs::metadata(&library_file).unwrap().ino(), std::fs::metadata(&payload).unwrap().ino());
+    assert!(same_file::is_same_file(&library_file, &payload).unwrap());
     let (_, imports) = call(&router, "GET", &format!("/api/media/v1/imports?requestId={request_id}"), None).await;
     assert_eq!(imports["items"][0]["state"], "completed");
     let exposed = imports.to_string();

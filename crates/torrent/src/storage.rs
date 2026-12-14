@@ -1,10 +1,14 @@
 use std::{
     fs::{File, OpenOptions},
     io,
-    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
+#[cfg(windows)]
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use parking_lot::Mutex;
 use sha1::{Digest, Sha1};
@@ -24,6 +28,10 @@ struct Slot {
     length: u64,
     padding: bool,
     handle: Mutex<Option<Arc<File>>>,
+    // Windows synchronous handles share a cursor. Serialize seek plus I/O per
+    // file while keeping Unix pread/pwrite and independent files concurrent.
+    #[cfg(windows)]
+    cursor: Mutex<()>,
 }
 
 impl Storage {
@@ -38,6 +46,8 @@ impl Storage {
                 length: file.length,
                 padding: file.padding,
                 handle: Mutex::new(None),
+                #[cfg(windows)]
+                cursor: Mutex::new(()),
             })
             .collect();
         Self { files }
@@ -72,7 +82,16 @@ impl Storage {
             if slot.padding {
                 continue;
             }
-            Self::open(slot, true)?.write_all_at(&data[at..at + len], file_offset)?;
+            let file = Self::open(slot, true)?;
+            #[cfg(unix)]
+            file.write_all_at(&data[at..at + len], file_offset)?;
+            #[cfg(windows)]
+            {
+                let _guard = slot.cursor.lock();
+                let mut handle = file.as_ref();
+                handle.seek(SeekFrom::Start(file_offset))?;
+                handle.write_all(&data[at..at + len])?;
+            }
         }
         Ok(())
     }
@@ -83,7 +102,16 @@ impl Storage {
                 buf[at..at + len].fill(0);
                 continue;
             }
-            Self::open(slot, false)?.read_exact_at(&mut buf[at..at + len], file_offset)?;
+            let file = Self::open(slot, false)?;
+            #[cfg(unix)]
+            file.read_exact_at(&mut buf[at..at + len], file_offset)?;
+            #[cfg(windows)]
+            {
+                let _guard = slot.cursor.lock();
+                let mut handle = file.as_ref();
+                handle.seek(SeekFrom::Start(file_offset))?;
+                handle.read_exact(&mut buf[at..at + len])?;
+            }
         }
         Ok(())
     }

@@ -362,7 +362,7 @@ impl Ui<'_, '_> {
                         "Your library is empty"
                     }))
                     .child(label(
-                        "Open a video from your Mac or scan your Movies and TV Shows folders.",
+                        "Open a video from this computer or scan your Movies and TV Shows folders.",
                     ))
                     .child(
                         row()

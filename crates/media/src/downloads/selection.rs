@@ -107,11 +107,7 @@ fn largest_file<'a>(files: &[&'a RuntimeFile]) -> Option<&'a RuntimeFile> {
 /// A relative, already-clean, slash-separated path that stays inside its
 /// root.
 pub(crate) fn safe_torrent_path(value: &str) -> bool {
-    !value.is_empty()
-        && !value.contains('\0')
-        && !value.contains('\\')
-        && !value.starts_with('/')
-        && value.split('/').all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+    value.split('/').all(platform::safe_component)
 }
 
 /// A file id that survives restarts: hex of the first 16 bytes of

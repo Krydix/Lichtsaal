@@ -8,6 +8,7 @@ license = "AGPL-3.0-only"
 version = "0.2.0"
 
 [workspace.dependencies]
+platform = { package = "lichtsaal-platform", path = "crates/platform" }
 anyhow = "1"
 async-trait = "0.1"
 bytes = "1"
