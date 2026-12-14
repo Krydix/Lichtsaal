@@ -1,5 +1,5 @@
 #!/bin/bash
-# Local test build. The host supplies libmpv, yt-dlp and ffmpeg via Homebrew.
+# Stage and verify the complete Mac app before replacing the previous test build.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 release="${CARGO_TARGET_DIR:-target}/release"
@@ -52,8 +52,15 @@ const entries = Object.entries(sizes).map(([type, size]) =>
     chunk(type, fs.readFileSync(process.argv[2] + "/" + size + ".png")));
 fs.writeFileSync(process.argv[3], chunk("icns", Buffer.concat(entries)));
 JS
+brew_prefix=$(brew --prefix)
+python="$brew_prefix/opt/yt-dlp/libexec/bin/python"
+if [[ ! -x "$python" ]]; then
+    echo "Install the Homebrew build dependencies with brew install mpv yt-dlp ffmpeg deno" >&2
+    exit 1
+fi
+"$python" -I -S packaging/macos/vendor.py "$app" "$brew_prefix"
 codesign --force --sign - --timestamp=none "$app"
-codesign --verify --strict --verbose "$app"
+codesign --verify --deep --strict --verbose "$app"
 
 archive=Lichtsaal-macOS.zip
 ditto -c -k --keepParent --norsrc --noextattr "$app" "$stage/$archive"

@@ -27,7 +27,7 @@ mod tracking;
 use std::sync::Arc;
 
 use config::Settings;
-pub use config::{YtSessionConfig, default_browser_profile_dir};
+pub use config::{YtSessionConfig, default_browser_profile_dir, media_tool};
 use service::Service;
 
 /// Handle to the session service. Cheap to clone.

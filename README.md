@@ -14,15 +14,13 @@ See the [design studies](design/README.md) for the projector sequence and the pr
 - Kodi is optional: an existing Kodi on the network can be used as the player instead of the built-in one
 - A phone remote: scan the QR code in the app window, then add the page to your home screen to use it like an app
 
-## Requirements
+## Install on Mac
 
-- macOS with a recent Rust toolchain (edition 2024)
-- `mpv` (for `libmpv`): `brew install mpv`
-- YouTube playback and downloads use `brew install yt-dlp ffmpeg`
-- Node.js 22 and pnpm 10, only to build the remote's web page
-- A TMDB API token for film and series lookups (added in Settings)
+Unzip `Lichtsaal-macOS.zip`, move `Lichtsaal.app` to Applications and open it. The app includes the player, phone remote, FFmpeg, ffprobe, yt-dlp, Python and Deno. Homebrew is only needed on the build Mac. Optional YouTube sign-in opens Chrome or Chromium on the Mac. Film and series lookups use a TMDB API token added in Settings.
 
-## Run it
+## Build from source
+
+Use a Mac with Xcode, a recent Rust toolchain (edition 2024), Node.js 22 and pnpm 10. Run `brew install mpv yt-dlp ffmpeg deno` before building.
 
 ```sh
 pnpm install
@@ -30,7 +28,9 @@ make mac
 open target/release/Lichtsaal.app
 ```
 
-The Mac app starts the server and includes the phone remote. Quit any previous instance before opening the new build so port `8095` is free. The local test bundle uses the Homebrew media tools above. `make mac` also creates an ad hoc signed copy in `target/release/Lichtsaal-macOS.zip`.
+The Mac app starts the server and includes the phone remote. Quit any previous instance before opening the new build so port `8095` is free. `make mac` packages the installed media tools and their shared libraries, checks an offline video with a system-only search path, and creates the ad hoc signed test archive `target/release/Lichtsaal-macOS.zip`. The build targets the build Mac's architecture and depends on the macOS versions supported by those libraries. It is not notarized.
+
+Update the Homebrew packages and rebuild to refresh the bundled tools. The app uses its private yt-dlp configuration and disables external plugins. Cargo runs and the standalone server use tools on `PATH`.
 
 ### On this Mac
 
@@ -127,7 +127,8 @@ Everything works without configuration. These environment variables override the
 | `LICHTSAAL_UI_DIR`         | `dist`                                    | Built remote page to serve                    |
 | `LICHTSAAL_MEDIA_BASE_URL` | Local server URL                          | Media service health check                    |
 | `MPV_LIB_DIR`              | Homebrew's library folder                 | Where `libmpv` is found at build time         |
-| `YT_DLP_BIN`               | `yt-dlp`                                  | yt-dlp executable                             |
+| `YT_DLP_BIN`               | Bundled tool or `yt-dlp`                  | yt-dlp executable                             |
+| `FFMPEG_BIN`               | Bundled tool or `ffmpeg`                  | FFmpeg executable for remuxing                |
 | `LICHTSAAL_VIDEO_OUTPUT`   | Automatic                                 | Set to `image` to bypass macOS Metal surfaces |
 
 On upgrade, Lichtsaal reuses existing settings, browser profiles and media folders in place when the corresponding new folder is absent. If both exist, Lichtsaal uses its own folder and leaves the other untouched. Explicit environment overrides take priority. Older `KODIYT_*` overrides still work when the corresponding `LICHTSAAL_*` value is unset. Paired browsers retain access until their credentials expire.

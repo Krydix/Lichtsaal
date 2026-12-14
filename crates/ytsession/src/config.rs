@@ -1,7 +1,7 @@
 //! Configuration: the public [`YtSessionConfig`] plus the optional tuning
 //! knobs the Node connector read from the environment.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// How the session service is embedded.
 #[derive(Debug, Clone)]
@@ -105,7 +105,7 @@ impl Settings {
             history_mark_retry_ms: env_number("YT_SYNC_HISTORY_MARK_RETRY_MS", 1000 * 60 * 5)
                 as i64,
             yt_dlp_timeout_ms: env_number("YT_DLP_TIMEOUT_MS", 30_000),
-            yt_dlp_bin: env_string("YT_DLP_BIN").unwrap_or(defaults.yt_dlp_bin),
+            yt_dlp_bin: media_tool("YT_DLP_BIN", "yt-dlp"),
             max_cookie_header_length: env_number("YT_SYNC_MAX_COOKIE_HEADER_LENGTH", 7000) as usize,
             browser_executable: env_non_empty("YOUTUBE_BROWSER_EXECUTABLE"),
             browser_profile_dir: env_string("YOUTUBE_BROWSER_PROFILE_DIR")
@@ -132,4 +132,34 @@ pub fn default_browser_profile_dir() -> PathBuf {
     let current = base.join("Lichtsaal/youtube-browser-profile");
     let previous = base.join("KodiYT-Remote/youtube-browser-profile");
     if !current.exists() && previous.is_dir() { previous } else { current }
+}
+
+/// Keep the gateway and watch-history connector on the same bundled tools.
+/// Cargo runs and the standalone server continue to search PATH.
+pub fn media_tool(variable: &str, name: &str) -> String {
+    resolve_tool(env_non_empty(variable), std::env::current_exe().ok().as_deref(), name)
+}
+
+fn resolve_tool(explicit: Option<String>, exe: Option<&Path>, name: &str) -> String {
+    if let Some(path) = explicit {
+        return path;
+    }
+    if let Some(bin) = exe.and_then(Path::parent)
+        && bin.ends_with("Contents/MacOS")
+        && let Some(contents) = bin.parent()
+    {
+        return contents.join("Helpers").join(name).to_string_lossy().into_owned();
+    }
+    name.into()
+}
+
+#[test]
+fn media_tools_follow_the_bundle_even_when_moved() {
+    let exe = Some(Path::new("/My Apps/Screen.app/Contents/MacOS/Lichtsaal"));
+    for tool in ["yt-dlp", "ffmpeg"] {
+        assert_eq!(resolve_tool(None, exe, tool), format!("/My Apps/Screen.app/Contents/Helpers/{tool}"));
+        assert_eq!(resolve_tool(Some("/custom/tool".into()), exe, tool), "/custom/tool");
+        assert_eq!(resolve_tool(None, Some(Path::new("target/release/Lichtsaal")), tool), tool);
+        assert_eq!(resolve_tool(None, None, tool), tool);
+    }
 }

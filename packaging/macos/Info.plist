@@ -26,11 +26,5 @@
     </array>
     <key>NSMoviesFolderUsageDescription</key>
     <string>Lichtsaal reads your media library and saves downloads in Movies.</string>
-    <!-- Finder launches do not inherit Terminal's Homebrew search path. -->
-    <key>LSEnvironment</key>
-    <dict>
-        <key>PATH</key>
-        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-    </dict>
 </dict>
 </plist>

@@ -35,8 +35,8 @@ pub(crate) fn trim_base(url: &str) -> String {
 impl Settings {
     pub fn from_env(config: &GatewayConfig) -> Self {
         Self {
-            yt_dlp_bin: env_text("YT_DLP_BIN").unwrap_or_else(|| "yt-dlp".into()),
-            ffmpeg_bin: env_text("FFMPEG_BIN").unwrap_or_else(|| "ffmpeg".into()),
+            yt_dlp_bin: ytsession::media_tool("YT_DLP_BIN", "yt-dlp"),
+            ffmpeg_bin: ytsession::media_tool("FFMPEG_BIN", "ffmpeg"),
             resolve_timeout: Duration::from_millis(env_number("YT_DLP_TIMEOUT_MS", 30_000)),
             kodi_timeout: Duration::from_millis(env_number("KODI_REQUEST_TIMEOUT_MS", 5_000)),
             sponsorblock_api_url: trim_base(
