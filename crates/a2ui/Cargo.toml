@@ -1,0 +1,11 @@
+[package]
+name = "a2ui"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "A2UI v1.0 surfaces for a display-only renderer: envelopes, bindings, functions and a resolved tree."
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde.workspace = true
+serde_json.workspace = true
