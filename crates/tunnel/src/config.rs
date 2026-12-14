@@ -39,20 +39,37 @@ impl WgConfig {
     /// Parses a standard `wg-quick` configuration file, as exported by
     /// Mullvad, Proton VPN, IVPN, AirVPN and most other providers.
     pub fn parse(text: &str) -> Result<Self> {
+        if text.len() > 64 * 1024
+            || !text
+                .trim_start_matches('\u{feff}')
+                .to_ascii_lowercase()
+                .contains("[interface]")
+        {
+            bail!("Choose a WireGuard .conf file under 64 KB. OpenVPN profiles are unsupported.");
+        }
+        let mut peer = false;
+        let mut full_route = false;
         let mut section = String::new();
         let (mut private_key, mut public_key, mut preshared) = (None, None, None);
         let (mut endpoint, mut address, mut dns) = (None, None, Vec::new());
         let (mut keepalive, mut mtu) = (25u16, 1420usize);
-        for raw in text.lines() {
+        for raw in text.trim_start_matches('\u{feff}').lines() {
             let line = raw.split('#').next().unwrap_or_default().trim();
             if line.is_empty() {
                 continue;
             }
             if line.starts_with('[') {
                 section = line.trim_matches(['[', ']']).to_ascii_lowercase();
+                match section.as_str() {
+                    "interface" if !peer => {}
+                    "peer" if !peer => peer = true,
+                    _ => bail!("Use one WireGuard peer per file. Select separate files for fallback servers."),
+                }
                 continue;
             }
-            let Some((key, value)) = line.split_once('=') else { continue };
+            let Some((key, value)) = line.split_once('=') else {
+                bail!("Invalid WireGuard setting")
+            };
             let (key, value) = (key.trim().to_ascii_lowercase(), value.trim());
             match (section.as_str(), key.as_str()) {
                 ("interface", "privatekey") => private_key = Some(decode_key(value)?),
@@ -71,19 +88,39 @@ impl WgConfig {
                 ("peer", "presharedkey") => preshared = Some(decode_key(value)?),
                 ("peer", "endpoint") => endpoint = Some(value.to_string()),
                 ("peer", "persistentkeepalive") => keepalive = value.parse().context("invalid PersistentKeepalive")?,
-                _ => {}
+                ("peer", "allowedips") => full_route |= value.split(',').any(|v| v.trim() == "0.0.0.0/0"),
+                ("interface", "postup" | "preup" | "postdown" | "predown") => {
+                    bail!("Choose a WireGuard profile without shell hooks.")
+                }
+                _ => bail!("Unsupported WireGuard setting. Export a standard client profile."),
             }
         }
         if !(576..=1500).contains(&mtu) {
             bail!("MTU must be between 576 and 1500");
         }
+        if !full_route {
+            bail!("AllowedIPs must include 0.0.0.0/0. Split routing is unsupported.");
+        }
+        if dns.is_empty() {
+            bail!("Include an IPv4 DNS server in the WireGuard profile.");
+        }
+        let endpoint = endpoint.context("[Peer] Endpoint is missing")?;
+        if !endpoint.rsplit_once(':').is_some_and(|(host, port)| {
+            !host.is_empty()
+                && host
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+                && port.parse::<u16>().is_ok_and(|p| p > 0)
+        }) {
+            bail!("Endpoint must be an IPv4 address or host name followed by a port.");
+        }
         Ok(Self {
             private_key: private_key.context("[Interface] PrivateKey is missing")?,
             peer_public_key: public_key.context("[Peer] PublicKey is missing")?,
             preshared_key: preshared,
-            endpoint: endpoint.context("[Peer] Endpoint is missing")?,
+            endpoint,
             address: address.context("[Interface] Address needs an IPv4 address")?,
-            dns: if dns.is_empty() { vec![Ipv4Addr::new(1, 1, 1, 1)] } else { dns },
+            dns,
             keepalive_secs: if keepalive == 0 { 25 } else { keepalive },
             mtu,
         })
@@ -108,6 +145,15 @@ mod tests {
         let text = format!(
             "[Interface]\nPrivateKey = {key}\nAddress = fd00::2/128, 10.5.0.2/32\nDNS = 103.86.96.100, 2001::1\n\n[Peer]\nPublicKey = {key}\nAllowedIPs = 0.0.0.0/0\nEndpoint = example.net:51820 # comment\n"
         );
+        for bad in [
+            text.replace("0.0.0.0/0", "10.0.0.0/8"),
+            text.replace("103.86.96.100", "::1"),
+            text.replace(":51820", ":0"),
+            format!("{text}[Peer]"),
+            text.replace("[Peer]", "PostUp = ignored\n[Peer]"),
+        ] {
+            assert!(WgConfig::parse(&bad).is_err());
+        }
         let config = WgConfig::parse(&text).unwrap();
         assert_eq!(config.address, Ipv4Addr::new(10, 5, 0, 2));
         assert_eq!(config.dns, vec![Ipv4Addr::new(103, 86, 96, 100)]);

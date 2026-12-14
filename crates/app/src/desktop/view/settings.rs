@@ -177,6 +177,11 @@ impl Ui<'_, '_> {
                 .child(self.button("Discover", Action::Open(Page::Devices))),
         );
         let mut quality = row().flex_wrap().child(label("YouTube quality"));
+        quality = quality.child(self.choice(
+            "Auto",
+            data["options"]["maxHeight"] == 0,
+            put("/api/settings/quality", json!({"maxHeight":0})),
+        ));
         for max in [720, 1080, 1440, 2160] {
             quality = quality.child(self.choice(
                 format!("{max}p"),
@@ -271,25 +276,42 @@ impl Ui<'_, '_> {
                 }),
         );
         let vpn = &data["vpn"];
-        let network = group("Download VPN")
+        let mut network = group("Download VPN")
+            .child(label("Only downloads and release searches use this tunnel. Playback and YouTube use your regular connection."))
             .child(label(if vpn["gateOpen"] == true {
-                "Connected and verified".to_owned()
+                format!("Verified · {} · {}", text(vpn, "server"), text(vpn, "tunnelIp"))
             } else {
-                format!("Downloads blocked. {}", text(vpn, "reason"))
-            }))
-            .child(
+                format!("Downloads paused · {}", text(vpn, "reason"))
+            }));
+        if vpn["configured"] == true {
+            network = network.child(
                 row()
                     .flex_wrap()
-                    .child(self.button("NordVPN", edit("nordvpn", &Value::Null)))
-                    .child(self.button("WireGuard", edit("wireguard", &Value::Null)))
-                    .when(vpn["configured"] == true, |r| {
-                        r.child(self.button("Reconnect", post("/api/vpn/reconnect", Value::Null)))
-                            .child(self.button(
-                                "Remove",
-                                confirm("Remove the VPN and block downloads?", remove("/api/vpn/config")),
-                            ))
-                    }),
+                    .child(self.button("Reconnect and verify", post("/api/vpn/reconnect", Value::Null)))
+                    .child(self.button(
+                        "Remove VPN",
+                        confirm("Remove the VPN and block downloads?", remove("/api/vpn/config")),
+                    )),
             );
+        }
+        let mut choices = row().flex_wrap();
+        for (index, guide) in setup::GUIDES.iter().enumerate() {
+            choices = choices.child(self.choice(guide.name, self.d.guide == Some(index), Action::Guide(index)));
+        }
+        network = network.child(choices);
+        if let Some(guide) = self.d.guide.map(|i| &setup::GUIDES[i]) {
+            let mut actions = row().flex_wrap();
+            if !guide.site.is_empty() {
+                actions = actions.child(self.button(format!("Open {} ↗", guide.name), Action::Visit(guide.site)));
+            }
+            if guide.name == "NordVPN" {
+                actions = actions.child(self.primary("Enter token", edit("nordvpn", &Value::Null)));
+            }
+            network = network.child(label(guide.instructions))
+                .child(label("Select up to eight .conf files for automatic fallback. Saving replaces the current VPN and starts verification. Keys are saved in Keychain."))
+                .child(label("Verification compares your normal IP and tunnel IP using ipify, icanhazip or ifconfig.me. Downloads stay blocked until they differ."))
+                .child(actions.child(self.button("Import .conf…",Action::ImportVpn)).child(self.button("Paste profile",edit("wireguard",&Value::Null))));
+        }
         let mut sources = group("Release sources");
         for item in list(&data["sources"]["items"]) {
             let id = encode(text(item, "id"));
@@ -314,22 +336,77 @@ impl Ui<'_, '_> {
             sources = sources.child(controls);
         }
         sources = sources.child(row().child(self.button("Add Torznab source", edit("indexer", &Value::Null))));
-        let devices = group("Paired devices")
-            .child(label(
-                "This Mac has administrator access. Restart Lichtsaal to change the pairing codes.",
-            ))
-            .child(row().child(self.button(
-                "Forget all remotes",
-                confirm("Revoke every paired phone and browser?", Action::Forget),
-            )));
-        column()
-            .child(player)
-            .when(data["player"] == "builtin", |c| c.child(self.folders(&data["folders"])))
-            .child(account)
-            .child(catalog)
-            .child(network)
-            .child(sources)
-            .child(devices)
+        let mut devices = group("Pair a phone").child(label(
+            "Open one of these addresses on the same network or scan the QR code in TV mode.",
+        ));
+        for address in list(&data["addresses"]).iter().filter_map(Value::as_str) {
+            devices = devices.child(title(address));
+        }
+        devices = devices.child(label("Can’t connect? Check Local Network permission and make sure both devices are on the same Wi-Fi or LAN."))
+            .child(label(format!("Guest   {}   ·   Play, queue and request until restart or 12 hours.", text(&data["folders"],"guest"))))
+            .child(label(format!("Household   {}   ·   Also approve downloads for 90 days.", text(&data["folders"],"household"))))
+            .child(label("Owner   ·   Press P in idle TV mode to reveal the settings code. Share codes only on a trusted network."))
+            .child(row().flex_wrap().child(self.button("TV mode", Action::Theatre)).child(self.button(
+                "Forget all remotes",confirm("Revoke every paired phone and browser?", Action::Forget))));
+        let mut navigation = row().flex_wrap();
+        for label in ["Library", "YouTube", "Downloads", "Pair phone"] {
+            navigation = navigation.child(self.choice(label, self.d.setup == Some(label), Action::Setup(Some(label))));
+        }
+        let mut body = column();
+        if self.d.welcome {
+            body = body
+                .child(label(
+                    "Start with a file or a YouTube link. Everything here is optional and available later in Settings.",
+                ))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(self.primary(
+                            if self.d.setup.is_none() { "Skip setup" } else { "Done" },
+                            Action::Finish,
+                        ))
+                        .child(self.button("Open file…", Action::File))
+                        .child(self.button("TV mode", Action::Theatre)),
+                );
+        }
+        body = body.child(navigation);
+        let prefs = &self.d.preferences;
+        match self.d.setup {
+            Some("Downloads") => {
+                let mut seed = row().flex_wrap().child(label("Seed after download"));
+                for h in [1,6,24,72] {
+                    seed = seed.child(self.choice(format!("{h} h"), prefs["seedHours"].as_i64().unwrap_or(24) == h, Action::Pref("seedHours",json!(h))));
+                }
+                let mut reserve = row().flex_wrap().child(label("Keep free"));
+                for gb in [2,5,10,25,50] {
+                    reserve = reserve.child(self.choice(format!("{gb} GiB"),prefs["reserve"].as_i64().unwrap_or(5) == gb, Action::Pref("reserve",json!(gb))));
+                }
+                body.child(network).child(label("Choose which sources to search. New sources are off until enabled."))
+                    .child(sources).child(group("Download limits · apply on restart").child(seed).child(reserve))
+            }
+            Some("YouTube") => body.child(label("Sign in only if you want personalized recommendations.")).child(account),
+            Some("Pair phone") => body.child(devices),
+            Some("Library") => {
+                let mut languages = row().flex_wrap().child(label("TMDB language · applies on restart"));
+                for lang in ["System","en-US","de-DE","fr-FR","es-ES","it-IT","ja-JP"] {
+                    languages = languages.child(self.choice(lang,prefs["language"].as_str().unwrap_or("System")==lang,Action::Pref("language",json!(lang))));
+                }
+                if data["player"] == "builtin" { body = body.child(self.folders(&data["folders"])); }
+                else { body = body.child(label("Switch to This Mac to add media folders.")); }
+                let auto = prefs["autoMatch"] == true;
+                body = body.child(group("Watch progress").child(label("Backups include local titles and positions. Merging keeps the newest entry for each title."))
+                    .child(row().flex_wrap().child(self.button("Back up…",Action::Backup(false))).child(self.button("Merge backup…",Action::Backup(true)))));
+                body.child(catalog.child(languages)
+                    .child(label("Optional matching sends untagged titles and years to the catalog. Only a single exact match is used."))
+                    .child(row().child(self.choice(if auto {"Automatic matching on"} else {"Match by title and year"},auto,Action::Pref("autoMatch",json!(!auto))))))
+
+            }
+            _ if self.d.welcome => body.child(label("Choose Library to add movies and shows, or Pair phone to use a browser as your remote. You only need a VPN for downloads.")),
+            _ => body.child(player).child(group("Lichtsaal").child(row()
+                .child(label(format!("Version {}",env!("CARGO_PKG_VERSION"))))
+                .child(self.button("Copy diagnostics",Action::Diagnostics))
+                .child(self.button("View releases ↗",Action::Visit("https://github.com/Krydix/Lichtsaal/releases"))))),
+        }
     }
 
     pub(super) fn tracks(&self) -> Div {

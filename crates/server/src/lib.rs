@@ -2,6 +2,8 @@
 //! requests, the tunnel-only downloader and the web UI.
 
 mod engine;
+mod preferences;
+pub mod network;
 mod folders;
 pub use folders::FolderEdit;
 use folders::LibrarySettings;
@@ -177,8 +179,37 @@ impl LibraryPlayer for Library {
 /// Titles, artwork and episode names for the built-in library, from the catalog.
 struct CatalogMetadata(media::app::Service);
 
+// Never pick between remakes, ambiguous names or truncated search results.
+fn exact_title<'a>(title: &str, year: i64, results: impl ExactSizeIterator<Item=(&'a str,i32)>) -> Option<usize> {
+    if results.len() >= 20 { return None; }
+    let title = title.trim().to_lowercase();
+    let mut exact = results.enumerate().filter(|(_, (name,y))| i64::from(*y)==year && name.trim().to_lowercase()==title);
+    let index = exact.next()?.0;
+    exact.next().is_none().then_some(index)
+}
+
+#[test]
+fn ambiguous_names_never_match() {
+    let choose = |items: &[(&str,i32)]| exact_title("Film", 1999, items.iter().copied());
+    assert_eq!(choose(&[("Film",1980),("FILM",1999)]),Some(1));
+    assert_eq!(choose(&[("Film",1999),("Film",1999)]),None);
+    assert_eq!(choose(&[("Film",2000)]),None);
+    assert_eq!(choose(&[("Film",1999);20]),None);
+}
+
 #[async_trait]
 impl MetadataSource for CatalogMetadata {
+    async fn identify(&self, kind: &str, title: &str, year: i64) -> Option<TitleMetadata> {
+        let media_type = if kind == "tv" { MediaType::Tv } else { MediaType::Movie };
+        let results = self.0.search_catalog(title,media_type,20).await.ok()?;
+        let target = &results.get(exact_title(title, year, results.iter().map(|r| (r.title.as_str(), r.year)))?)?.media;
+        match target.source.as_str() {
+            "tmdb" => self.lookup(kind,Some(&target.id),None).await,
+            "imdb" => self.lookup(kind,None,Some(&target.id)).await,
+            _ => None,
+        }
+    }
+
     async fn lookup(&self, kind: &str, tmdb_id: Option<&str>, imdb_id: Option<&str>) -> Option<TitleMetadata> {
         let media_type = if kind == "tv" { MediaType::Tv } else { MediaType::Movie };
         // The catalog routes by id shape, so either kind of id works.
@@ -288,6 +319,8 @@ pub struct Server {
     pub addr: SocketAddr,
     pub pairing: pairing::Pairing,
     pub vpn: VpnManager,
+    discovery: Option<mdns_sd::ServiceDaemon>,
+    _instance: std::fs::File,
     media: Media,
     gateway: Gateway,
     stop: watch::Sender<bool>,
@@ -304,9 +337,14 @@ impl Server {
 
     pub async fn start(mut config: Config) -> Result<Self> {
         private_dir(&config.data_dir)?;
-        let listener = TcpListener::bind((config.bind, config.port))
-            .await
-            .with_context(|| format!("port {} is already in use", config.port))?;
+        // A fallback port must never start a second writer on the same library.
+        let instance = std::fs::OpenOptions::new().create(true).append(true).open(config.data_dir.join("instance.lock"))?;
+        instance.try_lock().context("Lichtsaal is already running with this data folder. Quit it before opening another copy.")?;
+        let listener = match TcpListener::bind((config.bind, config.port)).await {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && config.output.is_some()
+                && config.port == 8095 && std::env::var_os("PORT").is_none() => TcpListener::bind((config.bind, 0)).await?,
+            result => result.with_context(|| format!("could not listen on port {}", config.port))?,
+        };
         let addr = listener.local_addr()?;
         let internal = match addr.ip() {
             IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -322,7 +360,8 @@ impl Server {
         };
 
         folders::resolve_storage(&mut config).await?;
-        let media_config = MediaConfig::defaults(config.data_dir.clone(), config.media_root.clone());
+        let mut media_config = MediaConfig::defaults(config.data_dir.clone(), config.media_root.clone());
+        preferences::configure(&config.data_dir, &mut media_config);
         let gateway = Gateway::new(GatewayConfig {
             data_dir: config.data_dir.clone(),
             yt_sync_base_url: String::new(),
@@ -336,6 +375,7 @@ impl Server {
             }),
         })
         .await?;
+        if config.output.is_some() { gateway.desktop_defaults(&preferences::language()); }
         // Created after the gateway so the session store finds the installation secret.
         let youtube = YtSession::new(YtSessionConfig::from_env(config.data_dir.clone())).await?;
         if let Some(header) = youtube.cookie_header() {
@@ -354,7 +394,8 @@ impl Server {
         gateway.set_metadata_source(Arc::new(CatalogMetadata(media.service().clone())));
 
         let media_routes = media.router_with_library(Some(Arc::new(CatalogLibrary(gateway.clone()))));
-        let pairing = pairing::Pairing::new(config.data_dir.join("devices.json"))?;
+        let mut pairing = pairing::Pairing::new(config.data_dir.join("devices.json"))?;
+        pairing.native_settings = config.output.is_some();
         let mut routes = Router::new().merge(media_routes).merge(vpn.router()).merge(gateway.router());
         // Never mount the desktop handle on a listener. All incoming requests
         // still pass through pairing.protect below.
@@ -389,6 +430,8 @@ impl Server {
             tasks.push(tokio::spawn(pairing.screen.clone().run()));
         }
         Ok(Self {
+            _instance: instance,
+            discovery: desktop.as_ref().and_then(|_| network::announce(addr).ok()),
             media_root: config.media_root,
             desktop,
             addr,
@@ -402,6 +445,7 @@ impl Server {
     }
 
     pub async fn shutdown(self) {
+        if let Some(d) = self.discovery { let _ = d.shutdown(); }
         let _ = self.stop.send(true);
         if let Err(error) = self.gateway.flush().await {
             tracing::warn!(%error, "Could not save final playback state");

@@ -250,7 +250,7 @@ fn folder_and_file_names_are_parsed() {
     let parsed = parse_name("The Matrix (1999) {tmdb=603}");
     assert_eq!(
         parsed,
-        ParsedName { title: "The Matrix".into(), year: Some(1999), tmdb: Some("603".into()), imdb: None }
+        ParsedName { title: "The Matrix".into(), year: Some(1999), tmdb: Some("603".into()), imdb: None, ..Default::default() }
     );
     let parsed = parse_name("Some Film (2020) {imdb=tt1234567}");
     assert_eq!((parsed.title.as_str(), parsed.year, parsed.imdb.as_deref()), ("Some Film", Some(2020), Some("tt1234567")));
@@ -1564,4 +1564,61 @@ async fn a_cached_item_cannot_follow_a_replaced_file_outside_its_source() -> Res
     assert!(player.play_library_item(LibraryKind::Movies, id, true).await.is_err());
     assert!(fixture.output.calls().is_empty());
     Ok(())
+}
+
+#[tokio::test]
+async fn local_sidecars_are_bounded_and_manual_matches_are_reversible() {
+    let f = Fixture::empty();
+    f.touch("Movies/Film (1999)/feature.mp4", 100);
+    let folder = f.library.join("Movies/Film (1999)");
+    std::fs::write(folder.join("movie.nfo"),r#"<movie><title>Local Film</title><plot>From disk</plot><uniqueid type="tmdb">123</uniqueid></movie>"#).unwrap();
+    let poster = folder.join("poster.jpg");
+    std::fs::write(&poster,[0xff,0xd8,0xff,0xd9]).unwrap();
+    let player = f.player();
+    let item = &player.library_movies().await.unwrap()[0];
+    assert_eq!(item["title"],"Local Film");
+    assert_eq!(item["plot"],"From disk");
+    assert!(!item.to_string().contains(f.root.to_str().unwrap()));
+    let source = item["art"]["poster"].as_str().unwrap();
+    assert_eq!(player.fetch_image(source).await.unwrap().bytes.len(),4);
+    assert!(player.fetch_image(&format!("{source}:../")).await.is_err());
+    std::fs::remove_file(&poster).unwrap();
+    std::os::unix::fs::symlink(f.root.join("outside.jpg"),&poster).unwrap();
+    std::fs::write(f.root.join("outside.jpg"),[0xff,0xd8,0xff,0xd9]).unwrap();
+    assert!(player.fetch_image(source).await.is_err());
+    let id = item["id"].as_i64().unwrap();
+    player.fix_match(true,id,Some("imdb=tt1234567".into())).await.unwrap();
+    let library = f.player().inner.library().await.unwrap();
+    assert_eq!(library.movie(id).unwrap().name.imdb.as_deref(),Some("tt1234567"));
+    assert_eq!(library.movie(id).unwrap().name.tmdb,None);
+    player.fix_match(true,id,None).await.unwrap();
+    assert_eq!(player.inner.library().await.unwrap().movie(id).unwrap().name.tmdb.as_deref(),Some("123"));
+}
+
+#[test]
+fn matching_untagged_names_requires_consent_and_year() {
+    let mut name = parse_name("Movie (2010)");
+    assert!(Want::title("movie",&name).is_none());
+    name.auto = true;
+    assert_eq!(title_key("movie",&name).unwrap(),"movie:name:2010:movie");
+    name.year = None;
+    assert!(Want::title("movie",&name).is_none());
+}
+
+#[tokio::test]
+async fn progress_backups_merge_newer_entries_only() {
+    let f = Fixture::empty();
+    let player = f.player();
+    let backup = f.root.join("backup.json");
+    let entry = |time| WatchEntry { position: 11., duration: 240., updated_at: time, ..Default::default() };
+    player.inner.watch.lock().items.insert("a".into(),entry(2));
+    assert_eq!(player.progress_backup(backup.clone(),false).await.unwrap(),1);
+    player.inner.watch.lock().items.insert("a".into(),entry(3));
+    assert_eq!(player.progress_backup(backup.clone(),true).await.unwrap(),0);
+    player.inner.watch.lock().items.clear();
+    assert_eq!(player.progress_backup(backup.clone(),true).await.unwrap(),1);
+    assert_eq!(player.inner.watch.lock().items["a"],entry(2));
+    std::fs::write(&backup,b"{}").unwrap();
+    assert!(player.progress_backup(backup,true).await.is_err());
+    assert_eq!(player.inner.watch.lock().items["a"],entry(2));
 }

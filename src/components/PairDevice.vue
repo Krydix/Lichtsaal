@@ -6,13 +6,16 @@
             <p class="muted">
                 {{
                     admin
-                        ? "Press P on the idle Mac to see the administrator code."
-                        : "Scan the QR code on the Mac or enter the pairing code shown there."
+                        ? "Use the household code in Mac Settings to approve downloads. Press P in idle TV mode for the owner code."
+                        : "Scan the TV code for guest access, or enter the household code from Mac Settings."
                 }}
                 Running without a window? Use the code in the terminal.
             </p>
+            <p v-if="admin && identity.household" class="success-text">
+                Household access active. You can approve downloads.
+            </p>
             <label class="field"
-                ><span>{{ admin ? "Administrator" : "Pairing" }} code</span>
+                ><span>{{ admin ? "Household or owner" : "Pairing" }} code</span>
                 <input v-model.trim="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required />
             </label>
             <p v-if="error" role="alert" class="error-text">{{ error }}</p>
@@ -34,7 +37,9 @@ async function submit() {
     busy.value = true;
     try {
         await pair(code.value);
-        if (props.admin && !identity.value.admin) error.value = "Enter the ten-digit administrator code.";
+        if (props.admin && !identity.value.admin && !identity.value.household)
+            error.value = "Enter the household or owner code.";
+        code.value = "";
     } catch (e) {
         error.value = e.message;
     } finally {

@@ -23,6 +23,8 @@ const LIFETIME: u64 = 90 * 86400;
 #[derive(Clone, Serialize, Deserialize)]
 struct Device {
     admin: bool,
+    #[serde(default)]
+    household: bool,
     expiry: u64,
 }
 
@@ -31,6 +33,8 @@ pub struct Pairing {
     pub screen: crate::screen::Screen,
     pub remote: String,
     pub admin: String,
+    pub household: String,
+    pub(crate) native_settings: bool,
     devices: Arc<Mutex<BTreeMap<String, Device>>>,
     attempts: Arc<parking_lot::Mutex<Vec<Instant>>>,
     path: PathBuf,
@@ -61,12 +65,16 @@ fn denied(status: StatusCode, message: &str) -> Response {
 
 impl Pairing {
     pub fn new(path: PathBuf) -> anyhow::Result<Self> {
-        let devices = match std::fs::read(&path) {
+        let mut devices: BTreeMap<String, Device> = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e.into()),
         };
+        // Old non-owner cookies predate roles. Do not silently grant download access.
+        devices.retain(|_, d| (d.admin || d.household) && d.expiry > now());
         Ok(Self {
+            household: format!("{:09}", rand::random_range(0..1_000_000_000u32)),
+            native_settings: false,
             screen: Default::default(),
             remote: format!("{:08}", rand::random_range(0..100_000_000u32)),
             admin: format!("{:010}", rand::random_range(0..10_000_000_000u64)),
@@ -102,7 +110,8 @@ impl Pairing {
 
     async fn persist(&self, devices: &BTreeMap<String, Device>) -> anyhow::Result<()> {
         let mut file = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
-        serde_json::to_writer(&mut file, devices)?;
+        let persistent: BTreeMap<_, _> = devices.iter().filter(|(_, d)| d.admin || d.household).collect();
+        serde_json::to_writer(&mut file, &persistent)?;
         file.persist(&self.path)?;
         Ok(())
     }
@@ -117,7 +126,7 @@ fn admin_only(method: &Method, path: &str) -> bool {
         || (path.starts_with("/api/vpn/") && path != "/api/vpn/status")
         || (path == "/api/player" && method == Method::PUT)
 }
-async fn authorize(State(pairing): State<Pairing>, req: Request, next: Next) -> Response {
+async fn authorize(State(pairing): State<Pairing>, mut req: Request, next: Next) -> Response {
     let path = req.extensions().get::<axum::extract::OriginalUri>().map_or_else(|| req.uri().path(), |original| original.0.path());
     if !path.starts_with("/api/") || path.starts_with("/api/stream/") {
         return next.run(req).await;
@@ -139,13 +148,25 @@ async fn authorize(State(pairing): State<Pairing>, req: Request, next: Next) -> 
     if !device.admin && admin_only(req.method(), path) {
         return denied(StatusCode::FORBIDDEN, "Unlock administrator settings on this device.");
     }
+    if pairing.native_settings && req.method() != Method::GET
+        && (path.starts_with("/api/account/") || path.starts_with("/api/media/v1/settings/")
+            || path.starts_with("/api/vpn/") || path.starts_with("/api/settings/kodi")) {
+        return denied(StatusCode::FORBIDDEN, "Configure accounts and downloads in Lichtsaal on the Mac.");
+    }
+    if !device.admin && !device.household && path.starts_with("/api/media/v1/requests/")
+        && (req.method() != Method::GET || path.contains("/releases")) {
+        return denied(StatusCode::FORBIDDEN, "A household member must approve this request.");
+    }
+    if (pairing.native_settings || !device.admin) && path == "/api/vpn/status" {
+        req.extensions_mut().insert(crate::vpn::Remote);
+    }
     next.run(req).await
 }
 
 async fn identity(State(pairing): State<Pairing>, headers: HeaderMap) -> Response {
     let devices = pairing.devices.lock().await;
     let device = devices.get(&credential(&headers)).filter(|d| d.expiry > now());
-    ([(header::CACHE_CONTROL, "no-store")], Json(json!({"paired":device.is_some(),"admin":device.is_some_and(|d|d.admin)}))).into_response()
+    ([(header::CACHE_CONTROL, "no-store")], Json(json!({"paired":device.is_some(),"admin":device.is_some_and(|d|d.admin),"household":device.is_some_and(|d|d.household || d.admin),"nativeSettings":pairing.native_settings}))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -153,6 +174,7 @@ struct Code {
     code: String,
 }
 async fn pair(State(pairing): State<Pairing>, headers: HeaderMap, Json(input): Json<Code>) -> Response {
+    let household = input.code == pairing.household;
     let admin = input.code == pairing.admin;
     {
         let mut attempts = pairing.attempts.lock();
@@ -160,7 +182,7 @@ async fn pair(State(pairing): State<Pairing>, headers: HeaderMap, Json(input): J
         if attempts.len() >= 8 {
             return denied(StatusCode::TOO_MANY_REQUESTS, "Wait one minute and try again.");
         }
-        if !admin && input.code != pairing.remote {
+        if !admin && !household && input.code != pairing.remote {
             attempts.push(Instant::now());
             return denied(StatusCode::FORBIDDEN, "Check the code on the Mac.");
         }
@@ -169,12 +191,14 @@ async fn pair(State(pairing): State<Pairing>, headers: HeaderMap, Json(input): J
     let mut next = devices.clone();
     next.retain(|_, device| device.expiry > now());
     let previous = next.remove(&credential(&headers));
+    let household = household || admin || previous.as_ref().is_some_and(|d| d.household || d.admin);
+    let lifetime = if household { LIFETIME } else { 12 * 3600 };
     let admin = admin || previous.is_some_and(|device| device.admin);
     if next.len() >= 128 {
         return denied(StatusCode::CONFLICT, "Remove unused devices from Settings.");
     }
     let token: String = rand::random::<[u8; 32]>().iter().map(|n| format!("{n:02x}")).collect();
-    next.insert(hash(&token), Device { admin, expiry: now() + LIFETIME });
+    next.insert(hash(&token), Device { admin, household, expiry: now() + lifetime });
     if pairing.persist(&next).await.is_err() {
         return denied(StatusCode::INTERNAL_SERVER_ERROR, "Could not save this device.");
     }
@@ -183,8 +207,8 @@ async fn pair(State(pairing): State<Pairing>, headers: HeaderMap, Json(input): J
     if !admin {
         pairing.screen.joined();
     }
-    let cookie = format!("lichtsaal_device={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={LIFETIME}");
-    ([(header::SET_COOKIE, cookie)], Json(json!({"paired":true,"admin":admin}))).into_response()
+    let cookie = format!("lichtsaal_device={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={lifetime}");
+    ([(header::SET_COOKIE, cookie)], Json(json!({"paired":true,"admin":admin,"household":household,"nativeSettings":pairing.native_settings}))).into_response()
 }
 async fn forget(
     State(pairing): State<Pairing>,
@@ -219,11 +243,14 @@ mod tests {
     #[tokio::test]
     async fn pairing_persists_separate_roles_and_revokes() {
         let dir = tempfile::tempdir().unwrap();
-        let pairing = Pairing::new(dir.path().join("devices.json")).unwrap();
+        let mut pairing = Pairing::new(dir.path().join("devices.json")).unwrap();
+        pairing.native_settings = true;
         let routes = || {
             Router::new()
                 .route("/api/settings/quality", axum::routing::put(|| async { "ok" }))
                 .nest("/api/media/v1", Router::new().route("/settings/tmdb", get(|| async { "ok" })))
+                .route("/api/media/v1/requests/123/releases", get(|| async { "ok" }))
+                .route("/api/vpn/config", axum::routing::put(|| async { "ok" }))
                 .route("/api/status", get(|| async { "ok" }))
                 .route("/api/account/session", get(|| async { "ok" }))
         };
@@ -248,7 +275,8 @@ mod tests {
             .body(Body::from(json!({"code":pairing.remote}).to_string()))
             .unwrap();
         assert_eq!(app.clone().oneshot(cross_site).await.unwrap().status(), 403);
-        let cookie = login(&pairing.remote).await.unwrap().headers()[header::SET_COOKIE].to_str().unwrap().to_string();
+        let guest = login(&pairing.remote).await.unwrap().headers()[header::SET_COOKIE].to_str().unwrap().to_string();
+        let cookie = login(&pairing.household).await.unwrap().headers()[header::SET_COOKIE].to_str().unwrap().to_string();
         let admin = login(&pairing.admin).await.unwrap().headers()[header::SET_COOKIE].to_str().unwrap().to_string();
         assert_eq!(access(app.clone(), "/api/media/v1/settings/tmdb", &cookie).await.unwrap().status(), 403);
         assert_eq!(access(app.clone(), "/api/media/v1/settings/tmdb", "").await.unwrap().status(), 401);
@@ -260,7 +288,13 @@ mod tests {
             let req = Request::put(path).header("cookie", &cookie).body(Body::empty()).unwrap();
             assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 403);
         }
+        let release = "/api/media/v1/requests/123/releases";
+        assert_eq!(access(app.clone(), release, &guest).await.unwrap().status(), 403);
+        assert_eq!(access(app.clone(), release, &cookie).await.unwrap().status(), 200);
+        let change = Request::put("/api/vpn/config").header("cookie", &admin).body(Body::empty()).unwrap();
+        assert_eq!(app.clone().oneshot(change).await.unwrap().status(), 403);
         let restored = Pairing::new(pairing.path.clone()).unwrap().protect(routes());
+        assert_eq!(access(restored.clone(), "/api/status", &guest).await.unwrap().status(), 401);
         assert!(cookie.starts_with("lichtsaal_device="));
         let old_cookie = cookie.replacen("lichtsaal_device=", "kodiyt_device=", 1);
         assert_eq!(access(restored.clone(), "/api/status", &old_cookie).await.unwrap().status(), 200);

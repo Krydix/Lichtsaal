@@ -368,7 +368,7 @@ impl Ui<'_, '_> {
                         row()
                             .flex_wrap()
                             .child(self.primary("Open file…", Action::File))
-                            .child(self.button("Library settings", Action::Open(Page::Main(Settings))))
+                            .child(self.button("Library settings", Action::LibrarySettings))
                             .child(self.button("Scan library", post("/api/kodi/scan", Value::Null))),
                     ),
             );
@@ -473,6 +473,12 @@ impl Ui<'_, '_> {
             summary.child(label(text(item, if section.library() { "plot" } else { "overview" })).line_height(px(20.)));
         if item["type"] == "movies" {
             summary = summary.child(self.library_buttons(item));
+        }
+        if item["canMatch"] == true
+            && let Some(id) = item["id"].as_i64()
+        {
+            summary = summary
+                .child(row().child(self.button("Fix match…", Action::Open(Page::Match(item["type"] == "movies", id)))));
         }
         if section == Films {
             summary = summary.child(self.request(item, item, json!({"kind":"movie"})));
@@ -660,6 +666,29 @@ impl Ui<'_, '_> {
         match &loc.page {
             Page::Main(Library | Movies | Shows) => self.library(),
             Page::Main(Queue) => self.queue(),
+            Page::Match(_, _) => {
+                let mut body = column()
+                    .child(label(
+                        "Search the online catalog by title. The original files stay untouched.",
+                    ))
+                    .child(row().child(self.button("Use original tags", Action::Match(None))));
+                for item in list(&data["items"]) {
+                    let media = &item["media"];
+                    let tag = format!("{}={}", text(media, "source"), text(media, "id"));
+                    body = body.child(
+                        row()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(format!("{}   ·   {}", text(item, "title"), item["year"])),
+                            )
+                            .child(self.button("Use this title", Action::Match(Some(tag)))),
+                    );
+                }
+                body.when(!loc.query.is_empty() && list(&data["items"]).is_empty(), |r| {
+                    r.child(label("No matches found."))
+                })
+            }
             Page::Devices => {
                 let mut body = column().child(title("Kodi devices"));
                 for device in list(&data["devices"]) {
@@ -760,14 +789,23 @@ impl Ui<'_, '_> {
         let mut header = row()
             .flex_wrap()
             .when(!d.history.is_empty(), |r| r.child(self.button("‹  Back", Action::Back)))
-            .child(title(section.title()).text_size(px(26.)))
+            .child(
+                title(if matches!(loc.page, Page::Match(..)) {
+                    "Fix match"
+                } else if d.welcome && matches!(loc.page, Page::Main(Settings)) {
+                    "Welcome to Lichtsaal"
+                } else {
+                    section.title()
+                })
+                .text_size(px(26.)),
+            )
             .child(spacer());
         if d.playing {
             header = header.child(self.primary("Now playing   ›", Action::Watch));
         }
         header = header.child(self.button("Refresh", Action::Refresh));
         let mut main = div().flex().flex_col().flex_1().min_w_0().p_5().gap_4().child(header);
-        if matches!(loc.page,Page::Main(s) if s.searchable()) {
+        if matches!(loc.page,Page::Main(s) if s.searchable()) || matches!(loc.page, Page::Match(..)) {
             let placeholder = match section {
                 Youtube => "Search YouTube or paste a link",
                 Films | Series => "Search the catalog",

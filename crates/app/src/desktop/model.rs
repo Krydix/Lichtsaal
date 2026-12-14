@@ -49,6 +49,7 @@ pub enum Page {
     Video(Value),
     Releases(String),
     Devices,
+    Match(bool, i64),
     Season(Value, u64),
 }
 impl Page {
@@ -56,7 +57,7 @@ impl Page {
         match self {
             Self::Main(s) | Self::Detail(s, _) => *s,
             Self::Channel(_) | Self::Video(_) => Youtube,
-            Self::Devices => Settings,
+            Self::Devices | Self::Match(..) => Settings,
             Self::Releases(_) => Activity,
             Self::Season(..) => Series,
         }
@@ -147,7 +148,20 @@ pub async fn load(api: &DesktopApi, page: &Page, query: &str, continuation: &str
             let action = if query.is_empty() { "discover" } else { "search" };
             format!("/api/media/v1/catalog/{action}?type={kind}&q={}", encode(query))
         }
-        Page::Detail(_, path) => path.clone(),
+        Page::Match(movie, _) => {
+            if query.is_empty() {
+                return Ok(json!({"items":[]}));
+            }
+            let kind = if *movie { "movie" } else { "tv" };
+            format!("/api/media/v1/catalog/search?type={kind}&q={}", encode(query))
+        }
+        Page::Detail(section, path) => {
+            let mut item = api.get(path).await?;
+            if section.library() {
+                item["canMatch"] = json!(api.get("/api/player").await?["player"] == "builtin");
+            }
+            return Ok(item);
+        }
         Page::Season(show, season) => format!(
             "/api/media/v1/catalog/tv/{}/seasons/{season}",
             encode(text(&show["media"], "id"))

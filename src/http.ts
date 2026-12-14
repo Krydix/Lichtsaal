@@ -60,7 +60,7 @@ type PlayerChange =
     | { kind: "subtitledelay"; seconds: number }
     | { kind: "sub"; id: number | null }
     | { kind: "audio"; id: number }
-    | { maxHeight: 720 | 1080 | 1440 | 2160 };
+    | { maxHeight: 0 | 720 | 1080 | 1440 | 2160 };
 
 export function playerOptions(change?: PlayerChange, identity?: string, remember = false) {
     const path =

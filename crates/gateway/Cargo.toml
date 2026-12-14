@@ -5,6 +5,7 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+roxmltree = "0.21"
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 axum = { version = "0.8", features = ["ws"] }

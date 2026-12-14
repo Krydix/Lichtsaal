@@ -1,6 +1,6 @@
 import { ref } from "vue";
 import { request } from "../http.ts";
-type Identity = { paired: boolean; admin: boolean };
+type Identity = { paired: boolean; admin: boolean; household?: boolean; nativeSettings?: boolean };
 export const identity = ref<Identity>({ paired: false, admin: false });
 export async function checkPairing() {
     const code = location.hash.match(/^#pair=(\d{8})$/)?.[1];

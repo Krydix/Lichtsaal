@@ -130,6 +130,22 @@ impl Gateway {
         Ok(Self { core })
     }
 
+    pub fn desktop_defaults(&self, locale: &str) {
+        let mut rt = self.core.runtime.lock();
+        if !rt.app.extra.contains_key("maxHeight") {
+            let _ = self.core.ytdlp.set_max_height(0);
+        }
+        let code = locale.split(['-', '_']).next().unwrap_or("");
+        if !rt.app.extra.contains_key("languages") && languages::codes().any(|c|c==code) {
+            let prefs = languages::Languages { subtitle_language:code.to_owned(), ..Default::default() };
+            rt.app.extra.insert("languages".into(), serde_json::json!(prefs));
+        }
+    }
+
+    pub fn display_height(&self, height: u32) {
+        self.core.ytdlp.set_display_height(height);
+    }
+
     /// All `/api/*` routes, including the `/api/events` WebSocket and a
     /// JSON 404 for unknown `/api/...` paths. Routes the host mounts with
     /// a more specific prefix (e.g. `/api/media/...`) take precedence.

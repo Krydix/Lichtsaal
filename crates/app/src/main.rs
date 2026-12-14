@@ -25,20 +25,6 @@ fn start_backend(player: Player) -> anyhow::Result<(tokio::runtime::Runtime, Ser
     Ok((runtime, server))
 }
 
-/// This computer's address on the local network, so a phone can reach it.
-fn lan_address() -> String {
-    // Connecting a UDP socket sends nothing; it only makes the system pick the outgoing interface.
-    std::net::UdpSocket::bind("0.0.0.0:0")
-        .and_then(|socket| {
-            socket.connect("192.0.2.1:9")?;
-            socket.local_addr()
-        })
-        .ok()
-        .filter(|address| !address.ip().is_loopback() && !address.ip().is_unspecified())
-        .map(|address| address.ip().to_string())
-        .unwrap_or_else(|| "localhost".into())
-}
-
 /// The app also runs directly from Cargo, without a macOS application bundle.
 #[cfg(target_os = "macos")]
 fn set_dock_icon() {
@@ -76,14 +62,7 @@ fn main() {
     if let Some(player) = &player {
         match start_backend(player.clone()) {
             Ok((runtime, server)) => {
-                let host = if server.addr.ip().is_unspecified() {
-                    lan_address()
-                } else if server.addr.is_ipv6() {
-                    format!("[{}]", server.addr.ip())
-                } else {
-                    server.addr.ip().to_string()
-                };
-                address = Some(format!("http://{host}:{}", server.addr.port()));
+                address = lichtsaal_server::network::addresses(server.addr).into_iter().next();
                 codes = Some((server.pairing.remote.clone(), server.pairing.admin.clone()));
                 backend = Some((runtime, server));
             }

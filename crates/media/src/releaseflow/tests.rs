@@ -255,7 +255,7 @@ async fn indexer_requests_only_use_the_gate_network() {
 }
 
 #[tokio::test]
-async fn built_in_providers_are_seeded_enabled_and_can_be_disabled() {
+async fn built_in_providers_require_opt_in_and_remember_it() {
     let directory = tempfile::tempdir().unwrap();
     let store = open_store(directory.path()).await;
     let flow = Arc::new(ReleaseFlow::new(TestGate::open()));
@@ -264,14 +264,14 @@ async fn built_in_providers_are_seeded_enabled_and_can_be_disabled() {
     service.seed_builtin_indexers().await.unwrap();
     let seeded = service.list_builtin_indexers().await.unwrap();
     assert_eq!(seeded.len(), 5);
-    assert!(seeded.iter().all(|configuration| configuration.enabled && configuration.is_builtin() && !configuration.has_api_key && configuration.base_url.is_empty()));
+    assert!(seeded.iter().all(|configuration| !configuration.enabled && configuration.is_builtin() && !configuration.has_api_key && configuration.base_url.is_empty()));
     assert!(seeded.iter().any(|configuration| configuration.id == "builtin-apibay" && configuration.name == "The Pirate Bay"));
 
-    let disabled = service.set_builtin_indexer_enabled("yts", false).await.unwrap();
-    assert!(!disabled.enabled);
-    assert!(!service.set_builtin_indexer_enabled("builtin-eztv", false).await.unwrap().enabled);
+    let enabled = service.set_builtin_indexer_enabled("yts", true).await.unwrap();
+    assert!(enabled.enabled);
+    assert!(service.set_builtin_indexer_enabled("builtin-eztv", true).await.unwrap().enabled);
     service.seed_builtin_indexers().await.unwrap();
-    let after: Vec<_> = service.list_builtin_indexers().await.unwrap().into_iter().filter(|configuration| !configuration.enabled).map(|configuration| configuration.id).collect();
+    let after: Vec<_> = service.list_builtin_indexers().await.unwrap().into_iter().filter(|configuration| configuration.enabled).map(|configuration| configuration.id).collect();
     assert_eq!(after, ["builtin-eztv", "builtin-yts"]);
     assert!(service.set_builtin_indexer_enabled("nonexistent", true).await.unwrap_err().is_not_found());
 

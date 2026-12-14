@@ -7,7 +7,7 @@ async fn main() -> anyhow::Result<()> {
     let (data, ui) = (config.data_dir.clone(), config.ui_dir.clone());
     let server = Server::start(config).await?;
     println!("Lichtsaal is running at http://localhost:{}", server.addr.port());
-    println!("  Remote pairing code {} • Administrator code {}", server.pairing.remote, server.pairing.admin);
+    println!("  Guest {} • Household {} • Owner {}", server.pairing.remote, server.pairing.household, server.pairing.admin);
     println!("  settings: {}\n  media:    {}", data.display(), server.media_root.display());
     if ui.is_none() {
         println!("  web UI not found (run `pnpm build`); serving the API only");

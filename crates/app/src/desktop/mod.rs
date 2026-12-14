@@ -2,6 +2,7 @@
 mod form;
 mod model;
 mod scroll;
+mod setup;
 mod view;
 use form::Form;
 use scroll::Scroll;
@@ -21,13 +22,23 @@ use tokio::{runtime::Handle, task::AbortHandle};
 
 pub struct Services {
     runtime: Handle,
+    addr: std::net::SocketAddr,
+    gateway: gateway::Gateway,
     api: DesktopApi,
     player: Arc<dyn gateway::Player>,
 }
 impl Services {
+    pub fn starts_in_desktop(&self) -> bool {
+        let preferences = self.api.preferences();
+        preferences["desktop"]
+            .as_bool()
+            .unwrap_or(preferences["welcomed"] != true)
+    }
     pub fn new(runtime: &tokio::runtime::Runtime, server: &Server) -> Option<Self> {
         Some(Self {
             runtime: runtime.handle().clone(),
+            addr: server.addr,
+            gateway: server.playback_gateway(),
             api: server.desktop.clone()?,
             player: server.artwork_player(),
         })
@@ -86,6 +97,16 @@ enum Action {
     Next(String),
     Offset(usize),
     File,
+    Setup(Option<&'static str>),
+    Finish,
+    Pref(&'static str, Value),
+    Guide(usize),
+    Visit(&'static str),
+    ImportVpn,
+    Backup(bool),
+    LibrarySettings,
+    Diagnostics,
+    Match(Option<String>),
     ChooseFolder(Option<FolderKind>),
     EditFolder(FolderEdit),
     Theatre,
@@ -124,6 +145,10 @@ struct VideoMenu {
 
 pub struct Desktop {
     services: Services,
+    welcome: bool,
+    setup: Option<&'static str>,
+    guide: Option<usize>,
+    preferences: Value,
     focus: gpui::FocusHandle,
     location: Location,
     history: Vec<Location>,
@@ -156,11 +181,20 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    pub fn display_height(&self, height: u32) {
+        self.services.gateway.display_height(height);
+    }
     pub fn new(services: Services, focus: gpui::FocusHandle) -> Self {
+        let preferences = services.api.preferences();
+        let welcome = preferences["welcomed"] != true;
         Self {
+            preferences,
+            welcome,
+            setup: None,
+            guide: None,
             services,
             focus,
-            location: Location::new(Page::Main(Section::Library)),
+            location: Location::new(Page::Main(if welcome { Section::Settings } else { Section::Library })),
             history: vec![],
             data: Value::Null,
             form: None,
@@ -222,9 +256,10 @@ impl Desktop {
     // quiet read per render cycle. Hidden views do not schedule another poll.
     fn poll(&mut self, cx: &mut Context<Self>) {
         if self.polling
+            || (self.location.page.section() == Section::Settings && self.setup != Some("Downloads"))
             || !matches!(
                 self.location.page.section(),
-                Section::Queue | Section::Activity | Section::Youtube
+                Section::Queue | Section::Activity | Section::Youtube | Section::Settings
             )
         {
             return;
@@ -238,6 +273,27 @@ impl Desktop {
                 if v.location.page.section() == Section::Youtube {
                     v.read_badges(cx);
                     cx.notify();
+                    return;
+                }
+                if matches!(v.location.page, Page::Main(Section::Settings)) && v.setup == Some("Downloads") {
+                    let api = v.services.api.clone();
+                    let task = v
+                        .services
+                        .runtime
+                        .spawn(async move { api.get("/api/vpn/status").await });
+                    cx.spawn(async move |view, cx| {
+                        let result = task.await;
+                        let _ = view.update(cx, |v, cx| {
+                            if matches!(v.location.page, Page::Main(Section::Settings))
+                                && !v.data.is_null()
+                                && let Ok(Ok(status)) = result
+                            {
+                                v.data["vpn"] = status;
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
                     return;
                 }
                 if !matches!(v.location.page, Page::Main(Section::Queue | Section::Activity)) {
@@ -273,10 +329,14 @@ impl Desktop {
         let loc = &self.location;
         let (page, query, next) = (loc.page.clone(), loc.query.clone(), loc.continuation.clone());
         let api = self.services.api.clone();
-        let task = self
-            .services
-            .runtime
-            .spawn(async move { load(&api, &page, &query, &next).await });
+        let addr = self.services.addr;
+        let task = self.services.runtime.spawn(async move {
+            let mut data = load(&api, &page, &query, &next).await?;
+            if matches!(page, Page::Main(Section::Settings)) {
+                data["addresses"] = json!(lichtsaal_server::network::addresses(addr));
+            }
+            Ok::<_, anyhow::Error>(data)
+        });
         self.request = Some(task.abort_handle());
         cx.spawn(async move |view, cx| {
             let result = task.await;
@@ -551,6 +611,79 @@ impl Desktop {
                 })
                 .detach();
             }
+            Action::Setup(key) => {
+                self.setup = if self.setup == key { None } else { key };
+                self.location.scroll = Scroll::default();
+            }
+            Action::Guide(index) => self.guide = Some(index),
+            Action::Visit(url) => cx.open_url(url),
+            Action::ImportVpn => self.import_vpn(cx),
+            Action::Backup(restore) => self.backup(restore, cx),
+            Action::LibrarySettings => {
+                self.setup = Some("Library");
+                self.act(Action::Open(Page::Main(Section::Settings)), cx);
+            }
+            Action::Diagnostics => {
+                let snapshot = json!({
+                    "lichtsaal": env!("CARGO_PKG_VERSION"), "architecture":std::env::consts::ARCH,
+                    "player":self.data["player"],"vpn":self.data["vpn"]["phase"],
+                    "folders":list(&self.data["folders"]["sources"]).len(),
+                    "offlineFolders":list(&self.data["folders"]["sources"]).iter().filter(|s|s["online"]==false).count(),
+                    "managedOnline":self.data["folders"]["managedOnline"],
+                    "sourcesEnabled":list(&self.data["sources"]["items"]).iter().filter(|s|s["enabled"]==true).count()
+                });
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(snapshot.to_string()));
+                self.message = "Copied version, architecture, player, VPN state and folder and source counts.".into();
+            }
+            Action::Match(tag) => {
+                let Page::Match(movie, id) = self.location.page else {
+                    return;
+                };
+                if self.busy {
+                    return;
+                }
+                self.busy = true;
+                let api = self.services.api.clone();
+                let generation = self.generation;
+                let task = self
+                    .services
+                    .runtime
+                    .spawn(async move { api.fix_match(movie, id, tag).await });
+                cx.spawn(async move |view, cx| {
+                    let result = task.await;
+                    let _ = view.update(cx, |v, cx| {
+                        v.busy = false;
+                        if generation == v.generation {
+                            match result {
+                                Ok(Ok(())) => v.act(Action::Back, cx),
+                                Ok(Err(e)) => v.message = e.to_string(),
+                                Err(e) => v.message = e.to_string(),
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Action::Pref(key, value) => match self.services.api.preference(key, value.clone()) {
+                Ok(()) => {
+                    self.preferences[key] = value;
+                    if key == "autoMatch" {
+                        self.act(post("/api/kodi/scan", Value::Null), cx);
+                    }
+                }
+                Err(e) => self.message = e.to_string(),
+            },
+            Action::Finish => {
+                if let Err(e) = self.services.api.preference("welcomed", json!(true)) {
+                    self.message = e.to_string();
+                } else {
+                    self.welcome = false;
+                    self.setup = None;
+                    self.remember_mode(true);
+                    self.act(Action::Open(Page::Main(Section::Library)), cx);
+                }
+            }
             Action::File => {
                 let paths = cx.prompt_for_paths(PathPromptOptions {
                     files: true,
@@ -589,6 +722,7 @@ impl Desktop {
             }
             Action::Watch => cx.emit(Event::Watch),
             Action::Theatre => {
+                self.remember_mode(false);
                 self.close_form();
                 cx.emit(Event::Theatre);
             }

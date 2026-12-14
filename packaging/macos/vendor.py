@@ -1,5 +1,6 @@
 """Run with the Homebrew yt-dlp venv's Python. Only modify staged copies."""
 from pathlib import Path
+import os
 import re
 import tempfile
 import shutil
@@ -41,6 +42,11 @@ def bundle_python():
     for prefix in [Path(sys.executable).parent.parent, *(brew / "opt" / dep for dep in ("cffi", "pycparser", "certifi"))]:
         record(prefix)
         shutil.copytree(prefix / "lib" / version / "site-packages", site, ignore=ignore, dirs_exist_ok=True)
+    shutil.copyfile(Path(__file__).with_name("lichtsaal_jsc.py"), site / "lichtsaal_jsc.py")
+    subprocess.run([
+        "clang", "-O2", "-fobjc-arc", "-framework", "Foundation", "-framework", "JavaScriptCore",
+        Path(__file__).with_name("solver.m"), "-o", helpers / "lichtsaal-js",
+    ], check=True)
     # Use the packaged CA list, never the build machine's local trust additions.
     certs = brew / "opt/ca-certificates/share/ca-certificates/cacert.pem"
     record(certs)
@@ -112,7 +118,9 @@ def vendor_libraries():
         if changes:
             rewrite(install_name_tool, *changes, binary)
         if binary != main:
-            rewrite("codesign", "--force", "--sign", "-", "--timestamp=none", binary)
+            identity = os.getenv("LICHTSAAL_SIGN_IDENTITY") or "-"
+            flags = ["--timestamp=none"] if identity == "-" else ["--options", "runtime", "--timestamp"]
+            rewrite("codesign", "--force", "--sign", identity, *flags, binary)
     if not any(lib.name.startswith("libmpv.") for lib in sources):
         raise RuntimeError("Missing linked libmpv")
     # Independently inspect the actual load paths, including Python extensions.
@@ -150,9 +158,12 @@ def check_tools():
                                   timeout=30, stdout=subprocess.PIPE, **kwargs)
 
         details = run("yt-dlp", "--verbose", "--list-impersonate-targets", stderr=subprocess.PIPE).stderr
-        for required in (b"deno-", b"yt_dlp_ejs-", b"certifi-", b"ffmpeg ", b"ffprobe "):
+        for required in (b"javascriptcore-system", b"yt_dlp_ejs-", b"certifi-", b"ffmpeg ", b"ffprobe "):
             if required not in details:
                 raise RuntimeError(f"Missing {required!r} in yt-dlp diagnostics: {details.decode()}")
+        subprocess.run([
+            sys.executable, "-I", "-S", "-B", Path(__file__).with_name("check_solver.py"), helpers / "yt-dlp",
+        ], env=env, check=True, timeout=30)
         clip = Path(tmp) / "sample.mp4"
         run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=1:size=160x90:rate=12",
             "-c:v", "libx264", clip)
@@ -162,12 +173,12 @@ def check_tools():
                     "-of", "csv=p=0", "result.mkv")
         if probe.stdout.strip() != b"h264,160,90":
             raise RuntimeError(f"Invalid offline media test output: {probe.stdout!r}")
-        print("Verified offline yt-dlp, Deno, FFmpeg and ffprobe with system-only PATH")
+        print("Verified offline yt-dlp, JavaScriptCore, FFmpeg and ffprobe with system-only PATH")
 
 
 helpers.mkdir()
 frameworks.mkdir()
-for name in ("ffmpeg", "ffprobe", "deno"):
+for name in ("ffmpeg", "ffprobe"):
     tool = brew / "bin" / name
     record(tool)
     shutil.copyfile(tool, helpers / name)

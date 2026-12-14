@@ -1,6 +1,8 @@
-//! YouTube catalog access through the external `yt-dlp` binary, plus the
+//! Native YouTube lookups with a yt-dlp fallback, plus the
 //! normalization that turns yt-dlp / connector items into the video shape
 //! the UI and the queue use.
+
+mod native;
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -231,10 +233,13 @@ struct CachedStream {
 }
 
 pub struct YtDlp {
+    native: Option<native::Native>,
+    native_retry: Mutex<Option<Instant>>,
     bin: String,
     ffmpeg_bin: String,
     timeout: Duration,
     max_height: AtomicU32,
+    display_height: AtomicU32,
     epoch: AtomicU64,
     lookups: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     stream_cache: Mutex<HashMap<String, CachedStream>>,
@@ -248,11 +253,16 @@ const PREFER_ACCOUNT_FOR: Duration = Duration::from_secs(30 * 60);
 
 impl YtDlp {
     pub fn new(bin: String, ffmpeg_bin: String, timeout: Duration) -> Self {
+        // Keep explicit extractors (including local integrations) authoritative.
+        let standard = bin == "yt-dlp" || std::path::Path::new(&bin).ends_with("Contents/Helpers/yt-dlp");
         Self {
+            native: standard.then(native::Native::new).flatten(),
+            native_retry: Mutex::new(None),
             bin,
             ffmpeg_bin,
             timeout,
             max_height: AtomicU32::new(1080),
+            display_height: AtomicU32::new(1080),
             epoch: AtomicU64::new(0),
             lookups: Mutex::default(),
             stream_cache: Mutex::new(HashMap::new()),
@@ -272,13 +282,32 @@ impl YtDlp {
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.stream_cache.lock().clear();
         *self.prefer_account_until.lock() = None;
+        *self.native_retry.lock() = None;
     }
 
     pub fn max_height(&self) -> u32 {
         self.max_height.load(Ordering::Relaxed)
     }
+    pub(crate) fn set_display_height(&self, pixels: u32) {
+        let cap = match pixels {
+            0 => 1080,
+            1..=720 => 720,
+            721..=1080 => 1080,
+            1081..=1440 => 1440,
+            _ => 2160,
+        };
+        self.display_height.store(cap, Ordering::Relaxed);
+    }
+
+    fn effective_height(&self) -> u32 {
+        match self.max_height() {
+            0 => self.display_height.load(Ordering::Relaxed),
+            cap => cap,
+        }
+    }
+
     pub fn set_max_height(&self, height: u32) -> Result<()> {
-        if !matches!(height, 720 | 1080 | 1440 | 2160) {
+        if !matches!(height, 0 | 720 | 1080 | 1440 | 2160) {
             bail!("Unsupported video quality");
         }
         self.max_height.store(height, Ordering::Relaxed);
@@ -343,6 +372,14 @@ impl YtDlp {
         if clean.is_empty() {
             return Ok(Vec::new());
         }
+        if let Some(native) = &self.native {
+            let url = format!("https://www.youtube.com/results?search_query={}", crate::jsutil::encode_uri_component(&clean));
+            if let Some(mut page) = native.catalog(&url, limit as usize, Some(&clean)).await
+                && let Value::Array(items) = page["items"].take()
+            {
+                return Ok(items);
+            }
+        }
         let target = format!("ytsearch{limit}:{clean}");
         let payload = self.run_json(&["--dump-single-json", "--flat-playlist", "--no-warnings", &target]).await?;
         Ok(normalize_entries(&payload))
@@ -353,6 +390,11 @@ impl YtDlp {
             bail!("Invalid video id.");
         }
         let url = format!("https://www.youtube.com/watch?v={id}");
+        if let Some(native) = &self.native
+            && let Some(item) = native.video(&url, id).await
+        {
+            return Ok(item);
+        }
         let mut args = vec![
             "--no-playlist",
             "--no-warnings",
@@ -381,6 +423,12 @@ impl YtDlp {
         }
         // Unlike ytsearch, the normal results page also includes channel cards.
         let url = format!("https://www.youtube.com/results?search_query={}", crate::jsutil::encode_uri_component(&clean));
+        if offset == 0
+            && let Some(native) = &self.native
+            && let Some(page) = native.catalog(&url, 24, Some(&clean)).await
+        {
+            return Ok(page);
+        }
         let payload = self.page(&url, offset, 24).await?;
         let mut page = json!({"items":normalize_entries(&payload)});
         if offset == 0
@@ -399,6 +447,12 @@ impl YtDlp {
 
     pub async fn channel(&self, channel_id: &str, offset: usize) -> Result<Value> {
         let url = channel_url(channel_id)?;
+        if offset == 0
+            && let Some(native) = &self.native
+            && let Some(page) = native.catalog(&url, 30, None).await
+        {
+            return Ok(page);
+        }
         let payload = self.page(&url, offset, 30).await?;
         let mut page = channel_from_payload(channel_id, &payload);
         add_continuation(&mut page, &payload, offset, 30);
@@ -425,7 +479,7 @@ impl YtDlp {
     }
 
     async fn lookup(&self, video_id: &str, separate_audio: bool) -> Result<ResolvedStream> {
-        let height = self.max_height();
+        let height = self.effective_height();
         let epoch = self.epoch.load(Ordering::SeqCst);
         let key = format!("{epoch}:{video_id}:{separate_audio}:{height}");
         // Coalesce preparation and play. A cancelled leader releases the permit.
@@ -446,6 +500,37 @@ impl YtDlp {
             return Ok(cached.stream.clone());
         }
         let watch = format!("https://www.youtube.com/watch?v={video_id}");
+        let prefer_account = self.prefer_account_until.lock().is_some_and(|until| until > Instant::now());
+        let cooling_down = self.native_retry.lock().is_some_and(|until| until > Instant::now());
+        let direct = if separate_audio && !prefer_account && !cooling_down
+            && let Some(native) = &self.native
+        {
+            let budget = (self.timeout / 5).min(Duration::from_secs(2));
+            let hit = tokio::time::timeout(budget, native.stream(&watch, video_id, height)).await.ok().flatten();
+            // Avoid adding a page request to every play on networks where
+            // direct links are unavailable or the public page requires sign-in.
+            if hit.is_none() {
+                *self.native_retry.lock() = Some(Instant::now() + Duration::from_secs(60));
+            }
+            hit
+        } else {
+            None
+        };
+        let stream = match direct {
+            Some(stream) => stream,
+            None => self.extract(&watch, separate_audio, height).await?,
+        };
+        let now = Instant::now();
+        let mut cache = self.stream_cache.lock();
+        if self.epoch.load(Ordering::SeqCst) != epoch {
+            bail!("Account changed during lookup.");
+        }
+        cache.retain(|_, entry| entry.expires_at > now);
+        cache.insert(key, CachedStream { stream: stream.clone(), expires_at: now + STREAM_CACHE_TTL });
+        Ok(stream)
+    }
+
+    async fn extract(&self, watch: &str, separate_audio: bool, height: u32) -> Result<ResolvedStream> {
         let stdout = if separate_audio {
             let selection = format!("bv*[height<={height}]+ba/b[height<={height}]");
             let format = selection.as_str();
@@ -460,13 +545,13 @@ impl YtDlp {
                 "-f",
                 format,
                 "-g",
-                &watch,
+                watch,
                 "--print",
                 "%(chapters)j",
                 "--print",
                 "title=%(title)j",
             ];
-            let full = ["--no-warnings", "--no-playlist", "-f", format, "-g", &watch, "--print", "%(chapters)j", "--print", "title=%(title)j"];
+            let full = ["--no-warnings", "--no-playlist", "-f", format, "-g", watch, "--print", "%(chapters)j", "--print", "title=%(title)j"];
             // Anonymous lookups are the fastest. When YouTube refuses one (its "not a bot"
             // check), the connected account is used, which is not challenged that way, and it
             // stays first choice for a while. Account lookups need the full, slower path.
@@ -512,24 +597,16 @@ impl YtDlp {
                 },
             }
         } else {
-            self.run(&["--no-warnings", "--no-playlist", "-f", "best[ext=mp4]/best", "-g", &watch, "--print", "%(chapters)j", "--print", "title=%(title)j"])
+            self.run(&["--no-warnings", "--no-playlist", "-f", "best[ext=mp4]/best", "-g", watch, "--print", "%(chapters)j", "--print", "title=%(title)j"])
                 .await?
         };
         let mut urls = stdout.lines().map(str::trim).filter(|line| line.starts_with("http://") || line.starts_with("https://"));
         let Some(url) = urls.next().map(str::to_string) else { bail!("No playable stream was found.") };
         let audio = if separate_audio { urls.next().map(str::to_string) } else { None };
-        let now = Instant::now();
-        let mut cache = self.stream_cache.lock();
-        if self.epoch.load(Ordering::SeqCst) != epoch {
-            bail!("Account changed during lookup.");
-        }
-        cache.retain(|_, entry| entry.expires_at > now);
         // Keep the title alongside the media URLs so untitled links and preloaded
         // queue entries need no additional metadata lookup.
         let title = stdout.lines().find_map(|line| serde_json::from_str::<String>(line.strip_prefix("title=")?).ok());
-        let stream = ResolvedStream { url, audio, chapters: chapters_from_output(&stdout), title };
-        cache.insert(key, CachedStream { stream: stream.clone(), expires_at: now + STREAM_CACHE_TTL });
-        Ok(stream)
+        Ok(ResolvedStream { url, audio, chapters: chapters_from_output(&stdout), title })
     }
 
     /// Start `yt-dlp | ffmpeg` and return the fragmented-MP4 output as a
@@ -818,6 +895,11 @@ https://cdn.example/video"#;
         let runs = std::fs::read_to_string(&counter).unwrap().lines().count();
         assert_eq!(runs, 2, "concurrent preparation and playback share one resolver");
         assert!(yt.set_max_height(3000).is_err());
+        yt.set_max_height(0).unwrap();
+        yt.set_display_height(4320);
+        assert_eq!(yt.effective_height(),2160);
+        yt.set_display_height(900);
+        assert_eq!(yt.effective_height(),1080);
         yt.set_max_height(720).unwrap();
         for _ in 0..2 {
             let stream = yt.resolve_streams("abcdefghijk", true).await.unwrap();

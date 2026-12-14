@@ -489,7 +489,7 @@ async fn built_in_indexer_routes_and_closed_gate() {
     for id in ["builtin-apibay", "builtin-yts", "builtin-eztv", "builtin-torrents-csv", "builtin-knaben"] {
         assert!(ids.contains(&id), "{id} missing from {ids:?}");
     }
-    assert!(listed.as_array().unwrap().iter().all(|item| item["enabled"] == true && item["type"] == "builtin" && item["hasApiKey"] == false));
+    assert!(listed.as_array().unwrap().iter().all(|item| item["enabled"] == false && item["type"] == "builtin" && item["hasApiKey"] == false));
     // They are part of the general indexer list as well.
     assert_eq!(api.get("/api/media/v1/settings/indexers").await.json()["items"].as_array().unwrap().len(), 5);
 

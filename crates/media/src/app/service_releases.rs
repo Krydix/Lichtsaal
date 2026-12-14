@@ -19,9 +19,7 @@ impl Service {
         self.inner.searcher.as_ref().ok_or(AppError::NotConfigured)
     }
 
-    /// Stores every built-in provider that is not known yet, enabled, so the
-    /// application can search with zero configuration. A provider the user
-    /// disabled stays disabled.
+    /// New sources require opt-in. Preserve existing choices on upgrade.
     pub async fn seed_builtin_indexers(&self) -> AppResult<()> {
         let Some(searcher) = self.inner.searcher.as_ref() else {
             return Ok(());
@@ -37,7 +35,7 @@ impl Service {
                     base_url: String::new(),
                     api_key: String::new(),
                     has_api_key: false,
-                    enabled: true,
+                    enabled: false,
                     created_at: now,
                     updated_at: now,
                 })

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Stage and verify the complete Mac app before replacing the previous test build.
 set -euo pipefail
+: "${LICHTSAAL_SIGN_IDENTITY:=}" "${LICHTSAAL_NOTARY_PROFILE:=}"
 cd "$(dirname "$0")/../.."
 release="${CARGO_TARGET_DIR:-target}/release"
 stage=$(mktemp -d "$release/.mac-build.XXXXXX")
@@ -55,13 +56,27 @@ JS
 brew_prefix=$(brew --prefix)
 python="$brew_prefix/opt/yt-dlp/libexec/bin/python"
 if [[ ! -x "$python" ]]; then
-    echo "Install the Homebrew build dependencies with brew install mpv yt-dlp ffmpeg deno" >&2
+    echo "Install the Homebrew build dependencies with brew install mpv yt-dlp ffmpeg" >&2
     exit 1
 fi
 "$python" -I -S packaging/macos/vendor.py "$app" "$brew_prefix"
-codesign --force --sign - --timestamp=none "$app"
+if [[ -n "$LICHTSAAL_SIGN_IDENTITY" && "$LICHTSAAL_SIGN_IDENTITY" != "-" ]]; then
+    codesign --force --sign "$LICHTSAAL_SIGN_IDENTITY" --options runtime --timestamp "$app"
+elif [[ -n "$LICHTSAAL_NOTARY_PROFILE" ]]; then
+    echo "Notarization requires LICHTSAAL_SIGN_IDENTITY" >&2
+    exit 1
+else
+    codesign --force --sign - --timestamp=none "$app"
+fi
 codesign --verify --deep --strict --verbose "$app"
 
+if [[ -n "$LICHTSAAL_NOTARY_PROFILE" ]]; then
+    ditto -c -k --keepParent --norsrc --noextattr "$app" "$stage/submission.zip"
+    xcrun notarytool submit "$stage/submission.zip" --keychain-profile "$LICHTSAAL_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$app"
+    xcrun stapler validate "$app"
+    spctl --assess --type execute --verbose "$app"
+fi
 archive=Lichtsaal-macOS.zip
 ditto -c -k --keepParent --norsrc --noextattr "$app" "$stage/$archive"
 unzip -tq "$stage/$archive"

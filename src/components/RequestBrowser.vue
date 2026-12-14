@@ -46,12 +46,20 @@
             </div>
         </div>
 
-        <div v-if="vpn && !vpn.gateOpen" class="notice vpn-banner" role="status">
+        <p v-if="!canManage" class="notice">
+            You can request titles. A household member chooses and approves downloads.
+        </p>
+        <div v-if="canManage && vpn && !vpn.gateOpen" class="notice vpn-banner" role="status">
             <div>
                 <strong>Downloads are blocked.</strong>
                 <span>{{ vpn.reason || "The VPN is not protecting downloads right now." }}</span>
             </div>
-            <button class="button secondary small" type="button" @click="emit('open-settings')">
+            <button
+                v-if="access.admin && !access.nativeSettings"
+                class="button secondary small"
+                type="button"
+                @click="emit('open-settings')"
+            >
                 {{ vpn.configured ? "VPN settings" : "Set up VPN" }}
             </button>
         </div>
@@ -81,7 +89,7 @@
                 <span class="request-state" :data-state="item.status">{{ requestStateLabel(item) }}</span>
                 <div class="request-activity-actions">
                     <button
-                        v-if="canSearchReleases(item)"
+                        v-if="canManage && canSearchReleases(item)"
                         class="button secondary small"
                         :disabled="releaseSearching === item.id || !vpnOpen"
                         :title="vpnOpen ? '' : 'Searching needs the VPN'"
@@ -103,7 +111,7 @@
                         Open library
                     </button>
                     <button
-                        v-if="canCancel(item)"
+                        v-if="canManage && canCancel(item)"
                         class="button secondary small request-cancel"
                         :disabled="cancelling === item.id"
                         @click="cancel(item)"
@@ -146,7 +154,7 @@
                 <section v-if="releaseErrors[item.id]" class="request-release-panel notice error-text">
                     {{ releaseErrors[item.id] }}
                 </section>
-                <section v-else-if="showReleases(item)" class="request-release-panel">
+                <section v-else-if="canManage && showReleases(item)" class="request-release-panel">
                     <div class="request-release-summary">
                         <div>
                             <strong>{{ releaseHeading(item) }}</strong>
@@ -644,6 +652,8 @@ const clearedRequestIds = ref(readClearedRequestIds());
 const releaseLists = ref({});
 const error = ref("");
 const message = ref("");
+import { identity as access } from "../stores/pairing.ts";
+const canManage = computed(() => access.value.admin || access.value.household);
 const vpn = ref(null);
 // Until the first status arrives nothing is known, so nothing is disabled.
 const vpnOpen = computed(() => !vpn.value || vpn.value.gateOpen);
@@ -1009,6 +1019,7 @@ async function loadActivity(silent = false) {
         kodiScans.value = snapshot.scans ?? [];
         const searchable = requests.value.filter(
             item =>
+                canManage.value &&
                 !releaseSearches.value[item.id] &&
                 item.scope.kind !== "show" &&
                 (Boolean(item.selectedReleaseId) ||

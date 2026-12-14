@@ -27,7 +27,21 @@ jobs:
         runs-on: macos-latest
         steps:
             - uses: actions/checkout@v6
-            - run: brew install mpv ffmpeg
+            - uses: pnpm/action-setup@v5
+              with:
+                  version: 10.13.1
+            - uses: actions/setup-node@v6
+              with:
+                  node-version: 22
+                  cache: pnpm
+            - run: pnpm install --frozen-lockfile
+            - run: brew install mpv ffmpeg yt-dlp
             - run: rustup toolchain install stable --profile minimal --component clippy
             - run: cargo +stable clippy --locked --workspace --all-targets
             - run: cargo +stable test --locked --workspace --no-fail-fast
+            - run: make mac
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: Lichtsaal-macOS-test
+                  path: target/release/Lichtsaal-macOS.zip
+                  retention-days: 7

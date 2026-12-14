@@ -6,6 +6,7 @@
 //! is active. [`SwitchPlayer`] picks between this player and Kodi.
 
 pub mod folders;
+mod sidecars;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -128,6 +129,7 @@ pub struct OutputState {
 pub trait MetadataSource: Send + Sync {
     /// `kind` is "movie" or "tv". Either id may be None. Returns None when unknown.
     async fn lookup(&self, kind: &str, tmdb_id: Option<&str>, imdb_id: Option<&str>) -> Option<TitleMetadata>;
+    async fn identify(&self, _kind: &str, _title: &str, _year: i64) -> Option<TitleMetadata> { None }
     /// Episode titles/plots for one season of a show; empty when unknown.
     async fn season(&self, tmdb_id: Option<&str>, imdb_id: Option<&str>, season: i64) -> Vec<EpisodeMetadata>;
 }
@@ -187,6 +189,10 @@ impl std::fmt::Debug for LocalConfig {
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct ParsedName {
+    #[serde(default)]
+    local: sidecars::Sidecars,
+    #[serde(skip)]
+    auto: bool,
     title: String,
     year: Option<i64>,
     tmdb: Option<String>,
@@ -578,7 +584,7 @@ fn scan_movies(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Movie> {
                     id: 0,
                     key: relative_key(&path, library_dir),
                     added: added(&file),
-                    name: with_file_tags(parse_name(&name), &file),
+                    name: sidecars::read(with_file_tags(parse_name(&name), &file), &path, root, Some(&file)),
                     file,
                 });
             }
@@ -587,7 +593,7 @@ fn scan_movies(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Movie> {
                     offline: false,
                     id: 0,
                     key: relative_key(&path, library_dir),
-                    name: parse_name(file_stem(&path)),
+                    name: sidecars::read(parse_name(file_stem(&path)), &path, root, Some(&path)),
                     added: added(&path),
                     file: path,
                 });
@@ -638,7 +644,7 @@ fn scan_shows(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Show> {
                 title_hint,
             })
             .collect();
-        shows.push(Show { offline: false, id: 0, key, name: parse_name(&name), episodes });
+        shows.push(Show { offline: false, id: 0, key, name: sidecars::read(parse_name(&name), &path, root, None), episodes });
     }
     shows
 }
@@ -800,22 +806,32 @@ fn metadata_key(kind: &str, tmdb: Option<&str>, imdb: Option<&str>) -> Option<St
     }
 }
 
+fn title_key(kind: &str, name: &ParsedName) -> Option<String> {
+    metadata_key(kind, name.tmdb.as_deref(), name.imdb.as_deref()).or_else(|| {
+        if !name.auto || name.title.is_empty() { return None; }
+        Some(format!("{kind}:name:{}:{}",name.year?, name.title.to_lowercase()))
+    })
+}
+
 /// A metadata lookup the library would like to have.
 enum Want {
-    Title { key: String, kind: &'static str, tmdb: Option<String>, imdb: Option<String> },
+    Title { key: String, kind: &'static str, name: ParsedName },
     Season { key: String, tmdb: Option<String>, imdb: Option<String>, season: i64, episodes: Vec<i64> },
 }
 
 impl Want {
     fn title(kind: &'static str, name: &ParsedName) -> Option<Self> {
-        let key = metadata_key(kind, name.tmdb.as_deref(), name.imdb.as_deref())?;
-        Some(Self::Title { key, kind, tmdb: name.tmdb.clone(), imdb: name.imdb.clone() })
+        let key = title_key(kind,name)?;
+        Some(Self::Title { key, kind, name: name.clone() })
     }
 
-    fn seasons(show: &Show) -> Vec<Self> {
-        let Some(show_key) = metadata_key("tv", show.name.tmdb.as_deref(), show.name.imdb.as_deref()) else {
+    fn seasons(show: &Show, info: Option<&TitleMetadata>) -> Vec<Self> {
+        let Some(show_key) = title_key("tv", &show.name) else {
             return Vec::new();
         };
+        let tmdb = show.name.tmdb.clone().or_else(|| info?.tmdb_id.clone());
+        let imdb = show.name.imdb.clone().or_else(|| info?.imdb_id.clone());
+        if tmdb.is_none() && imdb.is_none() { return vec![]; }
         let mut seasons: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
         for episode in &show.episodes {
             seasons.entry(episode.season).or_default().push(episode.episode);
@@ -824,8 +840,8 @@ impl Want {
             .into_iter()
             .map(|(season, episodes)| Self::Season {
                 key: format!("{show_key}:s{season}"),
-                tmdb: show.name.tmdb.clone(),
-                imdb: show.name.imdb.clone(),
+                tmdb: tmdb.clone(),
+                imdb: imdb.clone(),
                 season,
                 episodes,
             })
@@ -884,10 +900,11 @@ impl View<'_> {
             self.metadata.titles.get(&format!("{kind}:{source}:{id}"))?.data.as_ref()
         };
         by("tmdb", &name.tmdb).or_else(|| by("imdb", &name.imdb))
+            .or_else(||self.metadata.titles.get(&title_key(kind,name)?)?.data.as_ref())
     }
 
     fn episode_metadata(&self, show: &Show, episode: &Episode) -> Option<&EpisodeMetadata> {
-        let show_key = metadata_key("tv", show.name.tmdb.as_deref(), show.name.imdb.as_deref())?;
+        let show_key = title_key("tv", &show.name)?;
         let season = self.metadata.seasons.get(&format!("{show_key}:s{}", episode.season))?;
         season.episodes.iter().find(|entry| entry.episode == episode.episode)
     }
@@ -911,6 +928,9 @@ impl View<'_> {
         let (runtime, playcount, resume) = self.watch_fields(&movie.key);
         let poster = metadata.map_or("", |metadata| metadata.poster_url.as_str());
         let fanart = metadata.map_or("", |metadata| metadata.backdrop_url.as_str());
+        let local = &movie.name.local;
+        let poster = local.url("movie", movie.id, "poster", poster);
+        let fanart = local.url("movie", movie.id, "fanart", fanart);
         normalize_kodi_item(
             json!({
                 "movieid": movie.id,
@@ -920,11 +940,11 @@ impl View<'_> {
                 "title": title,
                 "year": movie.name.year.or_else(|| metadata.and_then(|metadata| metadata.year)).unwrap_or(0),
                 "genre": [],
-                "plot": metadata.map_or("", |metadata| metadata.overview.as_str()),
+                "plot": if local.plot.is_empty() { metadata.map_or("", |metadata| metadata.overview.as_str()) } else { &local.plot },
                 "runtime": runtime,
                 "playcount": playcount,
                 "resume": resume,
-                "art": art(&[("poster", poster), ("fanart", fanart)]),
+                "art": art(&[("poster", &poster), ("fanart", &fanart)]),
                 "offline": movie.offline,
                 "uniqueid": unique_id(&movie.name, metadata),
             }),
@@ -958,6 +978,9 @@ impl View<'_> {
         let seasons: HashSet<i64> = show.episodes.iter().map(|episode| episode.season).collect();
         let poster = metadata.map_or("", |metadata| metadata.poster_url.as_str());
         let fanart = metadata.map_or("", |metadata| metadata.backdrop_url.as_str());
+        let local = &show.name.local;
+        let poster = local.url("tv", show.id, "poster", poster);
+        let fanart = local.url("tv", show.id, "fanart", fanart);
         normalize_kodi_item(
             json!({
                 "tvshowid": show.id,
@@ -969,9 +992,9 @@ impl View<'_> {
                 "title": title,
                 "year": show.name.year.or_else(|| metadata.and_then(|metadata| metadata.year)).unwrap_or(0),
                 "genre": [],
-                "plot": metadata.map_or("", |metadata| metadata.overview.as_str()),
+                "plot": if local.plot.is_empty() { metadata.map_or("", |metadata| metadata.overview.as_str()) } else { &local.plot },
                 "playcount": u8::from(watched == show.episodes.len()),
-                "art": art(&[("poster", poster), ("fanart", fanart)]),
+                "art": art(&[("poster", &poster), ("fanart", &fanart)]),
                 "season": seasons.len(),
                 "episode": show.episodes.len(),
                 "watchedepisodes": watched,
@@ -1242,8 +1265,14 @@ impl Inner {
         runtime.spawn(async move {
             for want in wants {
                 match want {
-                    Want::Title { key, kind, tmdb, imdb } => {
-                        let lookup = source.lookup(kind, tmdb.as_deref(), imdb.as_deref());
+                    Want::Title { key, kind, name } => {
+                        let lookup = async {
+                            if name.tmdb.is_none() && name.imdb.is_none() {
+                                source.identify(kind, &name.title, name.year?).await
+                            } else {
+                                source.lookup(kind, name.tmdb.as_deref(), name.imdb.as_deref()).await
+                            }
+                        };
                         let data = tokio::time::timeout(METADATA_TIMEOUT, lookup).await.ok().flatten();
                         let mut cache = inner.metadata.lock();
                         cache.pending.remove(&key);
@@ -1627,7 +1656,7 @@ impl Player for LocalPlayer {
         let episodes =
             inner.view(|view| show.episodes.iter().filter_map(|episode| view.episode(show, episode).ok()).collect());
         let mut wants: Vec<Want> = Want::title("tv", &show.name).into_iter().collect();
-        wants.extend(Want::seasons(show));
+        wants.extend(inner.view(|v| Want::seasons(show,v.title_metadata("tv",&show.name))));
         inner.request_metadata(wants);
         Ok(episodes)
     }
@@ -1683,6 +1712,12 @@ impl Player for LocalPlayer {
     }
 
     async fn fetch_image(&self, source: &str) -> Result<PlayerImage> {
+        if let Some(key) = source.strip_prefix("lichtsaal-art:") {
+            let library = self.inner.library().await?;
+            let managed = self.inner.library_dir.clone();
+            let key = key.to_owned();
+            return tokio::task::spawn_blocking(move || sidecars::image(&library,&key,&managed)).await?;
+        }
         let url = Url::parse(source).ok().filter(|url| url.scheme() == "https" && url.has_host());
         let url = url.ok_or_else(|| anyhow!("Artwork not found."))?;
         download_image(&self.inner.http, url).await

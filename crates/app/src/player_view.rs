@@ -91,6 +91,7 @@ fn set_pointer_hidden(_hidden: bool) {
 pub struct PlayerView {
     desktop: Option<gpui::Entity<Desktop>>,
     desktop_mode: bool,
+    awake: Option<Awake>,
     browsing: bool,
     player: Option<Player>,
     error: Option<String>,
@@ -157,6 +158,20 @@ pub(crate) fn clock(seconds: f64) -> String {
     if hours > 0 { format!("{hours}:{minutes:02}:{secs:02}") } else { format!("{minutes}:{secs:02}") }
 }
 
+struct Awake(std::process::Child);
+impl Awake {
+    fn start() -> Option<Self> {
+        std::process::Command::new("/usr/bin/caffeinate")
+            .args(["-di", "-w", &std::process::id().to_string()]).spawn().ok().map(Self)
+    }
+}
+impl Drop for Awake {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 impl PlayerView {
     pub fn new(
         player: Option<Player>,
@@ -168,8 +183,13 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
+        let desktop_mode = services.as_ref().is_some_and(Services::starts_in_desktop);
         let desktop = services.map(|services| {
-            let desktop = cx.new(|_| Desktop::new(services, focus.clone()));
+            let desktop = cx.new(|cx| {
+                let mut d = Desktop::new(services, focus.clone());
+                if desktop_mode { d.browse(cx); }
+                d
+            });
             cx.subscribe(&desktop, |view, _, event: &Event, cx| {
                 match event {
                     Event::Theatre => {
@@ -232,6 +252,10 @@ impl PlayerView {
                                             });
                                         }
                                     }
+                                    let playing = |state: &PlayerState| state.active && !state.paused;
+                                    if playing(&update.state) != playing(&v.latest.state) {
+                                        v.awake = playing(&update.state).then(Awake::start).flatten();
+                                    }
                                     v.latest = update;
                                     cx.notify();
                                 })
@@ -247,7 +271,8 @@ impl PlayerView {
         }
         Self {
             desktop,
-            desktop_mode: false,
+            desktop_mode,
+            awake: None,
             browsing: false,
             player,
             error,
@@ -337,6 +362,7 @@ impl PlayerView {
             set_pointer_hidden(false);
             self.projector.skip_intro();
             self.drag_from = None;
+            if !self.desktop_mode { desktop.read(cx).remember_mode(true); }
             self.desktop_mode = true;
             self.browsing = self.latest.state.active;
             desktop.update(cx, |d, cx| {
@@ -535,6 +561,10 @@ fn video(picture: &Picture, mono: f32, _return_gray: Option<&Arc<RenderImage>>) 
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(desktop) = &self.desktop && let Some(display) = window.display(cx) {
+            let pixels = f32::from(display.bounds().size.height) * window.scale_factor();
+            desktop.read(cx).display_height(pixels.round() as u32);
+        }
         let state = self.latest.state.clone();
         let loading = self.scene.loading_title.as_deref();
         let waiting = waiting_card(&state, loading);

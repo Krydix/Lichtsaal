@@ -92,10 +92,26 @@ impl DesktopApi {
         let library = &self.library;
         let mut status = library.local.folder_status(true).await?;
         let folders = Folders::load(&library.data)?;
+        status["household"] = json!(self.pairing.household);
+        status["guest"] = json!(self.pairing.remote);
         status["managed"] = json!(library.managed);
         status["pending"] = json!(folders.pending);
         status["overridden"] = json!(configured_path("MEDIA_ROOT").is_some());
         Ok(status)
+    }
+
+    pub async fn progress_backup(&self, path: PathBuf, restore: bool) -> Result<usize> {
+        let _guard = self.library.edit.lock().await;
+        self.library.local.progress_backup(path, restore).await
+    }
+
+    pub async fn fix_match(&self, movie: bool, id: i64, tag: Option<String>) -> Result<()> {
+        let _guard = self.library.edit.lock().await;
+        ensure!(
+            self.get("/api/player").await?["player"] == "builtin",
+            "Choose This Mac before matching titles."
+        );
+        self.library.local.fix_match(movie, id, tag).await
     }
 
     pub async fn edit_folder(&self, edit: FolderEdit) -> Result<()> {

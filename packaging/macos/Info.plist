@@ -22,6 +22,7 @@
     <string>Lichtsaal connects to your phone remote and discovers Kodi players on your local network.</string>
     <key>NSBonjourServices</key>
     <array>
+        <string>_lichtsaal._tcp</string>
         <string>_xbmc-jsonrpc-h._tcp</string>
     </array>
     <key>NSMoviesFolderUsageDescription</key>

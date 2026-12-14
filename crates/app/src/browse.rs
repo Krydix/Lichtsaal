@@ -50,7 +50,7 @@ pub(crate) async fn fetch(source: &str, http: &reqwest::Client, player: &dyn gat
             .map(|(_, v)| v.into_owned())
     });
     let source = local.as_deref().unwrap_or(source);
-    let bytes = if local.is_some() && source.starts_with("image://") {
+    let bytes = if local.is_some() && (source.starts_with("image://") || source.starts_with("lichtsaal-art:")) {
         player.fetch_image(source).await.ok()?.bytes.to_vec()
     } else {
         let mut response = http.get(public_art(source)?).send().await.ok()?.error_for_status().ok()?;

@@ -92,7 +92,7 @@ async fn request_flows_from_keyless_catalog_to_library_through_the_vpn_gate() {
     assert_eq!(std::fs::metadata(root.join("data")).unwrap().permissions().mode() & 0o777, 0o700);
 
     // Zero configuration: the keyless catalog is active and the built-in
-    // indexers are present and enabled.
+    // indexers are present and require opt-in.
     assert_eq!(call(&router, "GET", "/api/media/v1/catalog/source", None).await.1["source"], "imdb");
     let (_, builtin) = call(&router, "GET", "/api/media/v1/settings/indexers/builtin", None).await;
     assert_eq!(builtin["items"].as_array().unwrap().len(), 5);

@@ -25,8 +25,7 @@ int main(int argc, char **argv) {
     check(PyConfig_SetBytesString(&config, &config.program_name, executable));
     check(PyConfig_SetBytesArgv(&config, argc, argv));
     check(PyConfig_SetString(&config, &config.run_command,
-        L"import sys, yt_dlp\n"
-        L"yt_dlp.main(['--ignore-config', '--no-plugin-dirs', *sys.argv[1:]])\n"));
+        L"import lichtsaal_jsc; lichtsaal_jsc.main()\n"));
     check(Py_InitializeFromConfig(&config));
     PyConfig_Clear(&config);
     return Py_RunMain();

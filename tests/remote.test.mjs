@@ -53,6 +53,8 @@ const renderer = createRenderer({
     parentNode: node => node.parent,
     nextSibling: node => node.parent.children[node.parent.children.indexOf(node) + 1],
 });
+// Isolate module-level Vue stores, including the paired role, between simulated browsers.
+let browserId = 0;
 async function component() {
     const result = await build({
         configFile: false,
@@ -74,7 +76,8 @@ async function component() {
         },
     });
     const code = [result].flat()[0].output.find(file => file.isEntry).code;
-    return (await import("data:text/javascript;base64," + Buffer.from(code).toString("base64"))).default;
+    return (await import("data:text/javascript;base64," + Buffer.from(code).toString("base64") + "#" + ++browserId))
+        .default;
 }
 function all(node) {
     return [node, ...node.children.flatMap(all)];
@@ -807,4 +810,25 @@ test("shared progress draws on cards and queue totals honor link offsets before 
         const card = button("Play Another");
         assert.ok(card.children.some(n => n.props.class === "mini-progress" && n.props.style.width === "50%"));
         assert.ok(button("Another already queued").props.disabled);
+    }));
+
+test("Mac remotes can upgrade from guest to household and owner without showing credential forms", t =>
+    withRemote(t, async ({ root, button, pages, calls }) => {
+        button("Settings (App not open)").props.onClick();
+        await flush();
+        const upgrade = async admin => {
+            pages["/api/pair"] = { paired: true, admin, household: true, nativeSettings: true };
+            await all(root)
+                .find(n => n.tag === "form")
+                .props.onSubmit({ preventDefault: noop });
+            await flush();
+        };
+        await upgrade(false);
+        assert.ok(all(root).some(n => n.text?.includes("Household access active")));
+        assert.ok(!button("Forget other devices"));
+        await upgrade(true);
+        assert.ok(button("Forget other devices"));
+        assert.ok(button("Scan library"));
+        assert.ok(!all(root).some(n => n.tag === "input" && n.props.type === "password"));
+        assert.ok(!calls.some(c => c.path.includes("/account/") || c.path.includes("/media/v1/settings/")));
     }));

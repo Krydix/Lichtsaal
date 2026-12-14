@@ -171,6 +171,21 @@ impl Inner {
             library.movies.append(&mut part.movies);
             library.shows.append(&mut part.shows);
         }
+        let matches: BTreeMap<String, String> = load_json(&self.data_dir.join("library-matches.json"));
+        let prefs: Value = load_json(&self.data_dir.join("preferences.json"));
+        for (key, name) in library
+            .movies
+            .iter_mut()
+            .map(|m| (&m.key, &mut m.name))
+            .chain(library.shows.iter_mut().map(|s| (&s.key, &mut s.name)))
+        {
+            name.auto = prefs["autoMatch"] == true;
+            if let Some((tmdb, id)) = matches.get(key).and_then(|tag| parse_tag(tag)) {
+                name.tmdb = tmdb.then(|| id.clone());
+                name.imdb = (!tmdb).then_some(id);
+                name.year = None;
+            }
+        }
         Ok(assign_library_ids(library))
     }
 
@@ -217,5 +232,97 @@ impl Library {
             return Err(error());
         }
         Ok(path)
+    }
+}
+
+impl LocalPlayer {
+    /// Called only from the native settings handle. Keep ID overrides separate
+    /// from snapshots so clearing a correction restores the original tags.
+    pub async fn fix_match(&self, movie: bool, id: i64, tag: Option<String>) -> Result<()> {
+        let library = self.inner.library().await?;
+        let key = if movie {
+            library.movie(id).map(|m| m.key.clone())
+        } else {
+            library.show(id).map(|s| s.key.clone())
+        }
+        .ok_or_else(|| anyhow!("Unknown library title."))?;
+        let path = self.inner.data_dir.join("library-matches.json");
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut matches: BTreeMap<String, String> = load_json(&path);
+            if let Some(value) = tag {
+                ensure!(parse_tag(&value).is_some(), "Invalid catalog identifier.");
+                matches.insert(key, value);
+            } else {
+                matches.remove(&key);
+            }
+            write_private(&path, &serde_json::to_vec(&matches)?)?;
+            Ok(())
+        })
+        .await??;
+        self.scan_library().await
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProgressBackup {
+    lichtsaal_progress: u8,
+    items: BTreeMap<String, WatchEntry>,
+}
+
+impl LocalPlayer {
+    pub async fn progress_backup(&self, path: PathBuf, restore: bool) -> Result<usize> {
+        use std::io::Read;
+        const LIMIT: u64 = 32 * 1024 * 1024;
+        if !restore {
+            self.flush().await;
+            let backup = ProgressBackup {
+                lichtsaal_progress: 1,
+                items: self.inner.watch.lock().items.clone(),
+            };
+            return tokio::task::spawn_blocking(move || {
+                let data = serde_json::to_vec_pretty(&backup)?;
+                ensure!(data.len() as u64 <= LIMIT, "Progress backup exceeds 32 MiB.");
+                write_private(&path, &data)?;
+                Ok(backup.items.len())
+            })
+            .await?;
+        }
+        let backup = tokio::task::spawn_blocking(move || -> Result<ProgressBackup> {
+            ensure!(path.is_file(), "Choose a progress file.");
+            let mut data = vec![];
+            fs::File::open(path)?.take(LIMIT + 1).read_to_end(&mut data)?;
+            ensure!(data.len() as u64 <= LIMIT, "Progress backup exceeds 32 MiB.");
+            let backup: ProgressBackup = serde_json::from_slice(&data).context("Invalid progress backup.")?;
+            ensure!(backup.lichtsaal_progress == 1, "Unsupported backup version.");
+            ensure!(
+                backup.items.values().all(|v| v.duration >= 0.0 && v.position >= 0.0),
+                "Invalid progress entry."
+            );
+            Ok(backup)
+        })
+        .await??;
+        let _order = self.inner.watch_save.lock().await;
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut watch = inner.watch.lock();
+            let mut next = WatchFile {
+                items: watch.items.clone(),
+            };
+            let mut count = 0;
+            for (key, entry) in backup.items {
+                if next.items.get(&key).is_none_or(|old| old.updated_at < entry.updated_at) {
+                    next.items.insert(key, entry);
+                    count += 1;
+                }
+            }
+            write_private(
+                &inner.data_dir.join("library-watch.json"),
+                &serde_json::to_vec_pretty(&next)?,
+            )?;
+            *watch = next;
+            Ok(count)
+        })
+        .await?
     }
 }

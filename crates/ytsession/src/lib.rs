@@ -19,6 +19,13 @@ mod cookies;
 mod innertube;
 mod js;
 mod normalize;
+/// Shared parsers for anonymous public pages and authenticated sessions.
+pub mod pages {
+    pub use crate::normalize::{
+        collect_renderers, extract_initial_data, extract_initial_player_response, extract_renderer_runs_text,
+        find_rich_grid_contents, normalize_home_item, parse_duration_seconds,
+    };
+}
 mod routes;
 mod service;
 mod session_store;

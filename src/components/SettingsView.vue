@@ -1,7 +1,10 @@
 <template>
     <div>
         <h1>Settings</h1>
-        <nav class="settings-links" aria-label="Settings categories">
+        <p v-if="identity.nativeSettings" class="settings-card">
+            Configure Kodi, YouTube, metadata and downloads in Settings on the Mac. Credentials stay off the remote.
+        </p>
+        <nav v-else class="settings-links" aria-label="Settings categories">
             <button v-for="(label, id) in categories" :key="id" @click="scrollSettings(id)">{{ label }}</button>
         </nav>
         <div id="devices" class="settings-card">
@@ -45,7 +48,7 @@
             <PlaybackLanguages />
             <PlayerOptions v-if="!kodiRemote" quality />
             <p v-if="playerError" class="error-text">{{ playerError }}</p>
-            <template v-if="playerInfo.player === 'kodi'">
+            <template v-if="playerInfo.player === 'kodi' && !identity.nativeSettings">
                 <div class="discovery-row">
                     <div>
                         <strong>Find Kodi automatically</strong
@@ -103,7 +106,7 @@
                 </details>
             </template>
         </div>
-        <div id="account" class="settings-card">
+        <div v-if="!identity.nativeSettings" id="account" class="settings-card">
             <div class="settings-title">
                 <div>
                     <h2>YouTube account</h2>
@@ -188,81 +191,88 @@
         <div id="library">
             <LibrarySources v-if="!kodiRemote" @scanned="emit('scanned')" />
         </div>
-        <div class="settings-card">
-            <div class="settings-title">
-                <div>
-                    <h2>Library · TMDB</h2>
-                    <p>
-                        Movie and TV search already works without setup. Adding a free TMDB token gives richer
-                        descriptions and artwork.
-                    </p>
+        <template v-if="!identity.nativeSettings"
+            ><div class="settings-card">
+                <div class="settings-title">
+                    <div>
+                        <h2>Library · TMDB</h2>
+                        <p>
+                            Movie and TV search already works without setup. Adding a free TMDB token gives richer
+                            descriptions and artwork.
+                        </p>
+                    </div>
+                    <span class="badge" :class="tmdbSettings.configured ? 'good' : ''">{{
+                        tmdbSettings.configured ? (tmdbSettings.managed ? "Managed" : "Connected") : "Optional"
+                    }}</span>
                 </div>
-                <span class="badge" :class="tmdbSettings.configured ? 'good' : ''">{{
-                    tmdbSettings.configured ? (tmdbSettings.managed ? "Managed" : "Connected") : "Optional"
-                }}</span>
-            </div>
-            <details class="setup-guide">
-                <summary>How to get a free API Read Access Token</summary>
-                <ol>
-                    <li>
-                        Open
-                        <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noreferrer noopener"
-                            >TMDB API settings ↗</a
-                        >
-                        and sign in or create an account.
-                    </li>
-                    <li>
-                        Request a developer API key. For the application URL any address works, for example
-                        <code>http://localhost</code>; describe it as a personal media library.
-                    </li>
-                    <li>Copy the long <strong>API Read Access Token</strong>, not the shorter v3 API key.</li>
-                </ol>
-            </details>
-            <template v-if="tmdbSettings.managed">
-                <p class="muted">
-                    TMDB is configured by <code>TMDB_API_TOKEN</code>. Change that variable and restart Lichtsaal to
-                    replace it.
+                <details class="setup-guide">
+                    <summary>How to get a free API Read Access Token</summary>
+                    <ol>
+                        <li>
+                            Open
+                            <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noreferrer noopener"
+                                >TMDB API settings ↗</a
+                            >
+                            and sign in or create an account.
+                        </li>
+                        <li>
+                            Request a developer API key. For the application URL any address works, for example
+                            <code>http://localhost</code>; describe it as a personal media library.
+                        </li>
+                        <li>Copy the long <strong>API Read Access Token</strong>, not the shorter v3 API key.</li>
+                    </ol>
+                </details>
+                <template v-if="tmdbSettings.managed">
+                    <p class="muted">
+                        TMDB is configured by <code>TMDB_API_TOKEN</code>. Change that variable and restart Lichtsaal to
+                        replace it.
+                    </p>
+                </template>
+                <template v-else>
+                    <label class="field"
+                        ><span>API Read Access Token</span
+                        ><input
+                            v-model.trim="tmdbToken"
+                            type="password"
+                            autocomplete="new-password"
+                            :placeholder="tmdbSettings.configured ? 'Saved — paste a new token to replace' : 'eyJ…'"
+                    /></label>
+                </template>
+                <div class="button-row">
+                    <button
+                        v-if="tmdbSettings.configured"
+                        class="button secondary"
+                        :disabled="tmdbBusy"
+                        @click="testTmdb"
+                    >
+                        Test connection
+                    </button>
+                    <button
+                        v-if="tmdbSettings.configured && !tmdbSettings.managed"
+                        class="button secondary danger-button"
+                        :disabled="tmdbBusy"
+                        @click="removeTmdb"
+                    >
+                        Remove
+                    </button>
+                    <button
+                        v-if="!tmdbSettings.managed"
+                        class="button primary"
+                        :disabled="tmdbBusy || !tmdbToken"
+                        @click="saveTmdb"
+                    >
+                        {{ tmdbBusy ? "Checking…" : "Save and verify" }}
+                    </button>
+                </div>
+                <p v-if="tmdbMessage" :class="tmdbError ? 'error-text' : 'success-text'">{{ tmdbMessage }}</p>
+                <p class="settings-footnote">
+                    The token stays on this computer, is never shown again, and is used only for TMDB requests. TMDB is
+                    free for non-commercial use with attribution.
                 </p>
-            </template>
-            <template v-else>
-                <label class="field"
-                    ><span>API Read Access Token</span
-                    ><input
-                        v-model.trim="tmdbToken"
-                        type="password"
-                        autocomplete="new-password"
-                        :placeholder="tmdbSettings.configured ? 'Saved — paste a new token to replace' : 'eyJ…'"
-                /></label>
-            </template>
-            <div class="button-row">
-                <button v-if="tmdbSettings.configured" class="button secondary" :disabled="tmdbBusy" @click="testTmdb">
-                    Test connection
-                </button>
-                <button
-                    v-if="tmdbSettings.configured && !tmdbSettings.managed"
-                    class="button secondary danger-button"
-                    :disabled="tmdbBusy"
-                    @click="removeTmdb"
-                >
-                    Remove
-                </button>
-                <button
-                    v-if="!tmdbSettings.managed"
-                    class="button primary"
-                    :disabled="tmdbBusy || !tmdbToken"
-                    @click="saveTmdb"
-                >
-                    {{ tmdbBusy ? "Checking…" : "Save and verify" }}
-                </button>
             </div>
-            <p v-if="tmdbMessage" :class="tmdbError ? 'error-text' : 'success-text'">{{ tmdbMessage }}</p>
-            <p class="settings-footnote">
-                The token stays on this computer, is never shown again, and is used only for TMDB requests. TMDB is free
-                for non-commercial use with attribution.
-            </p>
-        </div>
-        <section id="vpn"><VPNSettings /></section>
-        <section id="sources"><IndexerSettings /></section>
+            <section id="vpn"><VPNSettings /></section>
+            <section id="sources"><IndexerSettings /></section
+        ></template>
         <div id="advanced" class="settings-card">
             <h2>Advanced</h2>
             <p>
@@ -270,7 +280,8 @@
                 {{ offline ? "Disconnected" : "Connected" }}
             </p>
             <p class="muted">
-                Each paired device stays connected for 90 days. Restart the server to change the pairing codes.
+                Household and owner access lasts 90 days. Guest access ends on restart or after 12 hours. Restart the
+                server to change the pairing codes.
             </p>
             <div class="button-row">
                 <button class="button secondary" @click="forgetDevice(false)">Forget this device</button>
@@ -282,7 +293,7 @@
 <script setup>
 import { onMounted, ref, watch } from "vue";
 import { api } from "../api.js";
-import { forget } from "../stores/pairing.ts";
+import { forget, identity } from "../stores/pairing.ts";
 import UiIcon from "./UiIcon.js";
 import LibrarySources from "./LibrarySources.vue";
 import PlaybackLanguages from "./PlaybackLanguages.vue";
@@ -545,6 +556,7 @@ watch(
     { immediate: true },
 );
 onMounted(() => {
+    if (identity.value.nativeSettings) return;
     void refreshBrowserAuth();
     void refreshTmdbSettings();
     if (props.focusVpn) scrollSettings("vpn");

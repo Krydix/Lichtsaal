@@ -29,18 +29,20 @@ use tokio::sync::{Notify, watch};
 use tunnel::{Tunnel, WgConfig};
 use vpnnet::{HttpClient, SharedNet};
 
+mod storage;
+
 const IP_ECHO_SERVICES: &[&str] = &["https://api.ipify.org", "https://icanhazip.com", "https://ifconfig.me/ip"];
 const NORD_API: &str = "https://api.nordvpn.com";
 const RECHECK_EVERY: Duration = Duration::from_secs(300);
 const RECOVERY_GRACE: Duration = Duration::from_secs(25);
 
-/// What is kept on disk (mode 0600). A NordVPN access token is exchanged for
+/// Stored in the macOS Keychain or a private file on other systems. A NordVPN access token is exchanged for
 /// the WireGuard key once and then discarded.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "lowercase")]
 enum Stored {
     Nordvpn { private_key: String, country: Option<String> },
-    Wireguard { config: String },
+    Wireguard { config: String, #[serde(default)] backups: Vec<String> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Debug)]
@@ -112,10 +114,9 @@ impl VpnManager {
 
     fn start_with(data_dir: PathBuf, nord_api: String) -> Result<Self> {
         let path = data_dir.join("vpn.json");
-        let stored = match std::fs::read(&path) {
-            Ok(bytes) => Some(serde_json::from_slice(&bytes).context("vpn.json is damaged; remove it and set the VPN up again")?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error).context("read vpn.json"),
+        let (stored, failed) = match storage::load(&path) {
+            Ok(value) => (value, false),
+            Err(_) => (None, true),
         };
         let inner = Arc::new(Inner {
             path,
@@ -128,8 +129,9 @@ impl VpnManager {
             stored: Mutex::new(stored),
             live: Mutex::new(None),
             view: Mutex::new(View {
-                phase: Phase::NotConfigured,
-                reason: "No VPN is set up yet, so downloads are blocked.".into(),
+                phase: if failed { Phase::Error } else { Phase::NotConfigured },
+                reason: if failed { "Could not read the saved VPN. Check credential access and restart or reconfigure downloads." }
+                    else { "No VPN is set up yet, so downloads are blocked." }.into(),
                 server: String::new(),
                 tunnel_ip: None,
                 direct_ip: None,
@@ -206,21 +208,9 @@ impl VpnManager {
     }
 
     fn save(&self, stored: Option<Stored>) -> Result<()> {
-        match &stored {
-            Some(value) => {
-                use std::os::unix::fs::OpenOptionsExt;
-                let temp = self.inner.path.with_extension("json.tmp");
-                let mut options = std::fs::OpenOptions::new();
-                options.write(true).create(true).truncate(true).mode(0o600);
-                std::io::Write::write_all(&mut options.open(&temp)?, &serde_json::to_vec_pretty(value)?)?;
-                std::fs::rename(&temp, &self.inner.path)?;
-            }
-            None => match std::fs::remove_file(&self.inner.path) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-                _ => {}
-            },
-        }
-        *self.inner.stored.lock() = stored;
+        let mut current = self.inner.stored.lock();
+        storage::save(&self.inner.path, stored.as_ref())?;
+        *current = stored;
         self.inner.epoch.fetch_add(1, Ordering::SeqCst);
         self.close_tunnel();
         self.set(Phase::Connecting, "Applying the new VPN settings.");
@@ -257,8 +247,15 @@ impl VpnManager {
     }
 
     pub fn configure_wireguard(&self, config: &str) -> Result<()> {
-        WgConfig::parse(config)?;
-        self.save(Some(Stored::Wireguard { config: config.to_string() }))
+        self.configure_profiles(config.to_string(), vec![])
+    }
+
+    fn configure_profiles(&self, config: String, backups: Vec<String>) -> Result<()> {
+        anyhow::ensure!(backups.len() < 8, "Select up to eight WireGuard files.");
+        for (i, profile) in std::iter::once(&config).chain(&backups).enumerate() {
+            if let Err(e) = WgConfig::parse(profile) { bail!("Profile {}: {e}", i + 1); }
+        }
+        self.save(Some(Stored::Wireguard { config, backups }))
     }
 
     pub fn clear(&self) -> Result<()> {
@@ -266,6 +263,7 @@ impl VpnManager {
     }
 
     pub fn reconnect(&self) {
+        let _guard = self.inner.stored.lock();
         self.inner.epoch.fetch_add(1, Ordering::SeqCst);
         self.close_tunnel();
         self.set(Phase::Connecting, "Reconnecting the VPN.");
@@ -317,10 +315,10 @@ impl VpnManager {
 
     async fn candidates(&self, stored: &Stored) -> Result<Vec<(String, WgConfig)>> {
         match stored {
-            Stored::Wireguard { config } => {
-                let config = WgConfig::parse(config)?;
-                Ok(vec![(config.endpoint.clone(), config)])
-            }
+            Stored::Wireguard { config, backups } => std::iter::once(config).chain(backups).map(|profile| {
+                let config = WgConfig::parse(profile)?;
+                Ok((config.endpoint.clone(), config))
+            }).collect(),
             Stored::Nordvpn { private_key, country } => {
                 let servers = self.nord_servers(country.as_deref()).await.context("Could not get a NordVPN server list")?;
                 servers
@@ -384,10 +382,9 @@ impl VpnManager {
                 view.direct_ip = direct_ip.clone();
             }
         }
-        let known_direct = direct_ip.or_else(|| self.inner.view.lock().direct_ip.clone());
-        match known_direct {
+        match direct_ip {
             Some(direct) if direct == tunnel_ip => {
-                bail!("The VPN exit address ({tunnel_ip}) is the same as your normal address, so it would not hide downloads.")
+                bail!("The VPN exit address is the same as your normal address, so it would not hide downloads.")
             }
             Some(_) => Ok(()),
             None => bail!("Could not determine your normal public address to compare against the VPN exit."),
@@ -400,7 +397,9 @@ impl VpnManager {
             let epoch = self.inner.epoch.load(Ordering::SeqCst);
             let Some(stored) = self.inner.stored.lock().clone() else {
                 self.close_tunnel();
-                self.set(Phase::NotConfigured, "No VPN is set up yet, so downloads are blocked.");
+                if self.inner.view.lock().phase != Phase::Error {
+                    self.set(Phase::NotConfigured, "No VPN is set up yet, so downloads are blocked.");
+                }
                 self.inner.kick.notified().await;
                 continue;
             };
@@ -427,8 +426,17 @@ impl VpnManager {
         let mut last = anyhow!("no VPN server is available");
         let mut connected = None;
         for (label, config) in self.candidates(stored).await? {
+            if superseded() { return Ok(()); }
+            self.inner.view.lock().server = label.clone();
+            self.set(Phase::Connecting, "Connecting to the VPN.");
             match Tunnel::connect(&config).await {
                 Ok(tunnel) => {
+                    if superseded() { return Ok(()); }
+                    self.set(Phase::Verifying, "Checking that the VPN hides your address.");
+                    if let Err(error) = self.verify(&tunnel.net()).await {
+                        last = error.context(format!("server {label}"));
+                        continue;
+                    }
                     connected = Some((label, tunnel));
                     break;
                 }
@@ -441,15 +449,13 @@ impl VpnManager {
         }
         let net = tunnel.net();
         let mut status = tunnel.watch();
-        self.inner.view.lock().server = label.clone();
-        *self.inner.live.lock() = Some(Live { tunnel, net: net.clone() });
-        self.set(Phase::Verifying, "Checking that the VPN hides your address.");
-        self.verify(&net).await?;
-        if superseded() {
-            return Ok(());
+        {
+            let _guard = self.inner.stored.lock();
+            if superseded() { return Ok(()); }
+            *self.inner.live.lock() = Some(Live { tunnel, net: net.clone() });
+            self.inner.view.lock().verified_at = Some(Instant::now());
+            self.set(Phase::Protected, "");
         }
-        self.inner.view.lock().verified_at = Some(Instant::now());
-        self.set(Phase::Protected, "");
         tracing::info!(server = %label, "VPN protected; download gate open");
 
         let mut recheck = tokio::time::interval_at(tokio::time::Instant::now() + RECHECK_EVERY, RECHECK_EVERY);
@@ -470,6 +476,7 @@ impl VpnManager {
                         bail!("The VPN server stopped answering.");
                     }
                     self.verify(&net).await?;
+                    if superseded() { return Ok(()); }
                     self.inner.view.lock().verified_at = Some(Instant::now());
                     self.set(Phase::Protected, "");
                 }
@@ -508,15 +515,22 @@ struct WgServer {
     public_key: String,
 }
 
-async fn status_route(State(vpn): State<VpnManager>) -> Json<VpnStatus> {
-    Json(vpn.status())
+#[derive(Clone)]
+pub(crate) struct Remote;
+async fn status_route(State(vpn): State<VpnManager>, remote: Option<axum::Extension<Remote>>) -> Json<Value> {
+    let v = vpn.status();
+    if remote.is_some() {
+        return Json(json!({"configured": v.configured, "phase":v.phase, "gateOpen":v.gate_open,
+            "reason": if v.gate_open { "" } else { "Downloads paused. Check VPN settings on the Mac." }}));
+    }
+    Json(json!(v))
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "provider", rename_all = "lowercase")]
 enum ConfigureBody {
     Nordvpn { token: String, country: Option<String> },
-    Wireguard { config: String },
+    Wireguard { config: String, #[serde(default)] backups: Vec<String> },
 }
 
 type ApiError = (StatusCode, Json<Value>);
@@ -528,7 +542,7 @@ fn bad_request(error: anyhow::Error) -> ApiError {
 async fn configure_route(State(vpn): State<VpnManager>, Json(body): Json<ConfigureBody>) -> Result<Json<VpnStatus>, ApiError> {
     match body {
         ConfigureBody::Nordvpn { token, country } => vpn.configure_nordvpn(&token, country).await,
-        ConfigureBody::Wireguard { config } => vpn.configure_wireguard(&config),
+        ConfigureBody::Wireguard { config, backups } => vpn.configure_profiles(config, backups),
     }
     .map_err(bad_request)?;
     Ok(Json(vpn.status()))
@@ -562,6 +576,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn backups_are_ordered_and_invalid_import_keeps_previous_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let vpn = VpnManager::start(dir.path().into()).unwrap();
+        let key = base64::engine::general_purpose::STANDARD.encode([7u8;32]);
+        let profile = |host: &str| format!("[Interface]\nPrivateKey={key}\nAddress=10.0.0.2\nDNS=10.0.0.1\n[Peer]\nPublicKey={key}\nAllowedIPs=0.0.0.0/0\nEndpoint={host}:51820");
+        vpn.configure_profiles(profile("first.example"),vec![profile("second.example")]).unwrap();
+        assert!(vpn.configure_profiles(profile("third.example"),vec!["invalid".into()]).is_err());
+        let stored = storage::load(&dir.path().join("vpn.json")).unwrap().unwrap();
+        let profiles = vpn.candidates(&stored).await.unwrap();
+        assert_eq!(profiles[0].0,"first.example:51820");
+        assert_eq!(profiles[1].0,"second.example:51820");
+        assert!(vpn.net().is_none());
+        let Json(status) = status_route(State(vpn),Some(axum::Extension(Remote))).await;
+        for key in ["directIp","tunnelIp","server","provider"] { assert!(status.get(key).is_none()); }
+    }
+
+    #[tokio::test]
     async fn unreachable_server_keeps_gate_closed_and_secret_file_is_private() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -570,7 +601,7 @@ mod tests {
         // A local port nobody answers on: the handshake can never complete.
         let dead = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let config = format!(
-            "[Interface]\nPrivateKey = {key}\nAddress = 10.7.0.2/32\nDNS = 10.7.0.1\n[Peer]\nPublicKey = {key}\nEndpoint = {}\n",
+            "[Interface]\nPrivateKey = {key}\nAddress = 10.7.0.2/32\nDNS = 10.7.0.1\n[Peer]\nPublicKey = {key}\nAllowedIPs = 0.0.0.0/0\nEndpoint = {}\n",
             dead.local_addr().unwrap()
         );
         vpn.configure_wireguard(&config).unwrap();

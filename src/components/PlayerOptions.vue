@@ -57,6 +57,7 @@ const resolutions = [720, 1080, 1440, 2160].map(value => ({
     value,
     label: `Up to ${value}p${value === 2160 ? " · 4K" : ""}`,
 }));
+resolutions.push({ value: 0, label: "Auto · match display" });
 const rates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(value => ({ value, label: value + "×" }));
 const props = defineProps({
     kodi: Boolean,
