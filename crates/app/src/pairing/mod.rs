@@ -3,7 +3,7 @@
 mod camera;
 mod layers;
 pub use camera::{Camera, View};
-pub use layers::prepare;
+pub use layers::{grain, prepare};
 
 pub enum Card {
     Pair {

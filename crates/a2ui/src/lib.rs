@@ -77,7 +77,7 @@ pub struct Surface {
 /// What a batch of messages leaves on the screen.
 #[derive(Debug)]
 pub enum Outcome {
-    Shown { surface: Surface, root: Node },
+    Shown { surface: Box<Surface>, root: Node },
     /// The batch deleted the surface and created none after it.
     Deleted,
 }
@@ -263,7 +263,7 @@ pub fn apply(current: Option<&Surface>, messages: &[Value]) -> Result<Outcome, V
     match surface {
         Some(surface) => {
             let root = surface.render()?;
-            Ok(Outcome::Shown { surface, root })
+            Ok(Outcome::Shown { surface: Box::new(surface), root })
         }
         None => Ok(Outcome::Deleted),
     }

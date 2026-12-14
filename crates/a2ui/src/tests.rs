@@ -7,7 +7,7 @@ fn create(components: Value, data: Value) -> Value {
 
 fn shown(messages: &[Value]) -> (Surface, Node) {
     match apply(None, messages) {
-        Ok(Outcome::Shown { surface, root }) => (surface, root),
+        Ok(Outcome::Shown { surface, root }) => (*surface, root),
         other => panic!("{other:#?}"),
     }
 }

@@ -174,7 +174,7 @@ impl Room {
         match a2ui::apply(current, messages)? {
             a2ui::Outcome::Shown { surface, root } => {
                 let shown = (surface.id().to_string(), root.count());
-                self.present(Assistant::Board(surface, Arc::new(Board { root, as_of: SystemTime::now() })), until);
+                self.present(Assistant::Board(*surface, Arc::new(Board { root, as_of: SystemTime::now() })), until);
                 Ok(Some(shown))
             }
             a2ui::Outcome::Deleted => {
@@ -416,10 +416,10 @@ mod tests {
         room.present(page_titles(), until);
         assert!(room.project(&[create.clone(), json!({"version": "1.0", "updateDataModel": {}})], start, until).is_err());
         assert!(matches!(room.display().page, Some(Page::Titles(_))));
-        assert_eq!(room.project(&[create.clone()], start, until).unwrap(), Some(("evening".into(), 1)));
+        assert_eq!(room.project(std::slice::from_ref(&create), start, until).unwrap(), Some(("evening".into(), 1)));
         assert_eq!(text(&room), "U8 in 2 min");
         let later = start + Duration::from_secs(50);
-        room.project(&[refresh.clone()], later, later + Duration::from_secs(60)).unwrap();
+        room.project(std::slice::from_ref(&refresh), later, later + Duration::from_secs(60)).unwrap();
         assert_eq!(text(&room), "U8 in 1 min");
         // The refresh restarted the hold.
         room.expire(start + Duration::from_secs(100));

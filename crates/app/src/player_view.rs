@@ -815,7 +815,7 @@ impl Render for PlayerView {
                 self.painted_art = scene.images.values().cloned().collect();
                 stage.child(project(match page {
                     Page::Titles(titles) => scene.render(titles, width, height, mono),
-                    Page::Board(_) => div(),
+                    Page::Board(board) => crate::board::render(board, &scene.images, width, height, mono),
                 }))
             }
             _ if let Some((title, status)) = waiting => {
