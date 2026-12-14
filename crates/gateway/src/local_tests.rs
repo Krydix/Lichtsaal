@@ -1260,7 +1260,43 @@ async fn delayed_playback(
     .await
     .unwrap();
     assert_eq!(g.core.snapshot()["playback"]["buffering"], true);
+    assert_eq!(g.loading_title().borrow().as_deref(), Some("Delayed video"));
+    assert!(fixture.output.calls().is_empty());
     (g, yt)
+}
+
+#[tokio::test]
+async fn projector_follows_latest_selection_before_streams_resolve() {
+    let fixture = Fixture::standard();
+    let (g, first) = delayed_playback(&fixture).await;
+    let mut title = g.loading_title();
+    let core = g.core.clone();
+    let second = tokio::spawn(async move {
+        core.play_video(json!({"id":"mnopqrstuvw","title":"  Second film  "})).await
+    });
+    tokio::time::timeout(Duration::from_secs(2), title.changed()).await.unwrap().unwrap();
+    assert_eq!(title.borrow().as_deref(), Some("Second film"));
+    assert!(fixture.output.calls().is_empty());
+    assert_eq!(first.await.unwrap().unwrap().status(), 200);
+    second.await.unwrap().unwrap();
+    // The screen can briefly have neither a picture nor mpv metadata after loadfile.
+    g.core.poll().await;
+    assert_eq!(title.borrow().as_deref(), Some("Second film"));
+    fixture.output.set(true, 0.1, 0.);
+    g.core.poll().await;
+    assert!(title.borrow().is_none());
+}
+
+#[tokio::test]
+async fn failed_lookup_clears_the_projector_title() {
+    let fixture = Fixture::empty();
+    let server = Server::with_binary(&fixture.data, Some(fixture.config(true, None)), "/usr/bin/true".into()).await;
+    let title = server.gateway.loading_title();
+    let play = json!({"id":"abcdefghijk","title":"Missing film"});
+    let (code, _) = server.send(reqwest::Method::POST, "/api/playback/play", play).await;
+    assert_eq!(code, 400);
+    assert!(title.has_changed().unwrap());
+    assert!(title.borrow().is_none());
 }
 
 #[tokio::test]
@@ -1275,6 +1311,7 @@ async fn library_supersedes_pending_youtube() {
     assert_eq!(movie.status(), 200);
     let older = yt.await.unwrap().unwrap();
     assert_eq!(older.status(), 200);
+    assert!(g.loading_title().borrow().is_none());
     assert_eq!(fixture.output.calls().len(), 1, "The latest play intent must win");
 }
 
@@ -1285,6 +1322,7 @@ async fn stop_cancels_pending_youtube() {
     g.core.stop().await.unwrap();
     assert_eq!(yt.await.unwrap().unwrap().status(), 200);
     assert_eq!(fixture.output.calls(), ["stop"]);
+    assert!(g.loading_title().borrow().is_none());
     assert_eq!(g.core.snapshot()["nowPlaying"], Value::Null);
     assert_eq!(g.core.snapshot()["playback"]["buffering"], false);
 }
@@ -1297,6 +1335,7 @@ async fn switching_output_cancels_pending_youtube() {
     assert_eq!(yt.await.unwrap().unwrap().status(), 200);
     assert!(!fixture.output.calls().iter().any(|call| call.starts_with("play ")));
     assert_eq!(g.core.snapshot()["playerInfo"]["player"], "kodi");
+    assert!(g.loading_title().borrow().is_none());
 }
 
 #[tokio::test]

@@ -16,6 +16,7 @@ type Artwork = Arc<RenderImage>;
 #[derive(Clone, Default)]
 pub struct Scene {
     pub display: Display,
+    pub loading_title: Option<String>,
     pub next: Option<gateway::NextEpisode>,
     answer: Option<tokio::sync::mpsc::Sender<(u64, bool)>>,
     pub images: HashMap<String, Artwork>,
@@ -97,6 +98,7 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
     let player = server.artwork_player();
     let gateway = server.playback_gateway();
     let mut next = gateway.upcoming();
+    let mut loading_title = gateway.loading_title();
     let (answer, mut commands) = tokio::sync::mpsc::channel(2);
     runtime.spawn(async move {
         while let Some((token, play)) = commands.recv().await {
@@ -114,6 +116,7 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
             .ok();
         let mut scene = Scene {
             display: display.borrow_and_update().clone(),
+            loading_title: loading_title.borrow_and_update().clone(),
             next: next.borrow_and_update().clone(),
             answer: Some(answer),
             ..Default::default()
@@ -161,6 +164,10 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
                 break;
             }
             tokio::select! {
+                result = loading_title.changed() => {
+                    if result.is_err() { break; }
+                    scene.loading_title = loading_title.borrow_and_update().clone();
+                },
                 result=next.changed()=>{
                     if result.is_err(){break;}
                     scene.next=next.borrow_and_update().clone();

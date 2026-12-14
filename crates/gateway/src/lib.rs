@@ -147,6 +147,12 @@ impl Gateway {
         self.core.persist().await
     }
 
+    /// Built-in screen only. An empty title means the stream is loading
+    /// but the remote supplied only a video ID.
+    pub fn loading_title(&self) -> tokio::sync::watch::Receiver<Option<String>> {
+        self.core.runtime.lock().loading_title.subscribe()
+    }
+
     /// Live countdown for the native player window.
     pub fn upcoming(&self) -> tokio::sync::watch::Receiver<Option<NextEpisode>> {
         self.core.upcoming()

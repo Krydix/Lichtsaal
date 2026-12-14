@@ -310,6 +310,14 @@ fn display_title(raw: &str) -> &str {
     }
 }
 
+fn waiting_card<'a>(state: &'a PlayerState, loading: Option<&'a str>) -> Option<(&'a str, &'static str)> {
+    if let Some(title) = loading {
+        return Some((display_title(title), "Loading…"));
+    }
+    let status = if state.paused { "Paused" } else if state.duration > 0. && state.width == 0 { "Playing" } else { "Loading…" };
+    state.active.then(|| (display_title(&state.title), status))
+}
+
 fn show_controls(state: &PlayerState, moving: bool, has_video: bool, requested: bool) -> bool {
     state.active && !moving && ((state.paused && has_video) || (requested && (has_video || state.duration > 0.)))
 }
@@ -335,13 +343,15 @@ fn video(picture: &Picture, mono: f32, _return_gray: Option<&Arc<RenderImage>>) 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.latest.state.clone();
-        if state.active {
+        let loading = self.scene.loading_title.as_deref();
+        let waiting = waiting_card(&state, loading);
+        if waiting.is_some() {
             self.show_admin = false;
         }
         let progress = if state.duration > 0.0 { (state.position / state.duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
 
         let display = &self.scene.display;
-        let sharing = !state.active && !self.show_admin && self.scene.next.is_none()
+        let sharing = waiting.is_none() && !self.show_admin && self.scene.next.is_none()
             && display.phones > 0 && display.browse.is_some();
         let live = self.latest.picture.is_some() || sharing;
         let size = window.viewport_size();
@@ -350,7 +360,7 @@ impl Render for PlayerView {
         // Presence alone stays at home. A stream needs a picture, regardless of duration.
         let view = if live {
             pairing::View::Live
-        } else if state.active || self.scene.next.is_some() || self.show_admin {
+        } else if waiting.is_some() || self.scene.next.is_some() || self.show_admin {
             pairing::View::Hold
         } else {
             pairing::View::Home
@@ -402,7 +412,7 @@ impl Render for PlayerView {
             window.request_animation_frame();
         }
         let (width, height, mono) = shot.map_or((w, h, 0.), |s| (s.width, s.height, s.mono));
-        if state.active || self.scene.next.is_some() || self.show_admin || display.phones > 0 || display.invite {
+        if waiting.is_some() || self.scene.next.is_some() || self.show_admin || display.phones > 0 || display.invite {
             self.projector.skip_intro();
         }
         // Loading, metadata updates and the camera move are not requests for
@@ -455,9 +465,7 @@ impl Render for PlayerView {
                 self.painted_art = scene.images.values().cloned().collect();
                 stage.child(project(scene.render(page, width, height, mono)))
             }
-            _ if state.active => {
-                let title = display_title(&state.title);
-                let status = if state.paused { "Paused" } else if state.duration > 0. && state.width == 0 { "Playing" } else { "Loading…" };
+            _ if let Some((title, status)) = waiting => {
                 if matches!(self.camera, Camera::Home) {
                     stage.child(self.projector.render(window, Card::Waiting { title: title.to_owned(), status }, reduced))
                 } else {
@@ -535,7 +543,11 @@ impl Render for PlayerView {
         if self.notice.as_ref().is_some_and(|(_, at)| at.elapsed() >= NOTICE_LINGER) {
             self.notice = None;
         }
-        let notice = self.notice.as_ref().map(|(text, _)| {
+        // A replacement may be resolving while the previous film still plays.
+        let incoming = loading.map(display_title)
+            .filter(|title| has_video && !title.is_empty() && *title != display_title(&state.title))
+            .map(|title| format!("Loading…  {title}"));
+        let notice = incoming.or_else(|| self.notice.as_ref().map(|(text, _)| text.clone())).map(|text| {
             div()
                 .absolute()
                 .top_4()
@@ -543,7 +555,7 @@ impl Render for PlayerView {
                 .w_full()
                 .flex()
                 .justify_center()
-                .child(div().px_4().py_2().rounded_lg().bg(rgba(0x15171ce6)).text_color(rgb(0xe6e8ec)).child(text.clone()))
+                .child(div().px_4().py_2().rounded_lg().bg(rgba(0x15171ce6)).text_color(rgb(0xe6e8ec)).child(text))
         });
 
         div()
@@ -587,6 +599,20 @@ mod tests {
         state.paused = true;
         assert!(!show_controls(&state, true, true, true));
         assert!(show_controls(&state, false, true, false));
+    }
+
+    #[test]
+    fn remote_title_is_visible_before_mpv_starts_and_while_it_opens_the_proxy() {
+        let mut state = PlayerState::default();
+        let title = Some("Lichtsaal, Teil 1");
+        assert_eq!(waiting_card(&state, None), None);
+        assert_eq!(waiting_card(&state, title), Some(("Lichtsaal, Teil 1", "Loading…")));
+        state.active = true;
+        state.title = "http://localhost/api/stream/token".into();
+        assert_eq!(waiting_card(&state, title), Some(("Lichtsaal, Teil 1", "Loading…")));
+        assert_eq!(waiting_card(&state, Some("/api/stream/token")), Some(("", "Loading…")));
+        state.title = "Lichtsaal, Teil 1".into();
+        assert_eq!(waiting_card(&state, None), Some(("Lichtsaal, Teil 1", "Loading…")));
     }
 
     #[test]

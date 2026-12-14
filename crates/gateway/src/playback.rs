@@ -37,6 +37,7 @@ pub use episodes::NextEpisode;
 
 pub(crate) struct Runtime {
     next: tokio::sync::watch::Sender<Option<NextEpisode>>,
+    pub(crate) loading_title: tokio::sync::watch::Sender<Option<String>>,
     pub app: AppState,
     tracking: Tracking,
     skipped_segments: HashSet<usize>,
@@ -59,11 +60,22 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
-    fn supersede(&mut self) {
+    fn set_loading_title(&self, title: Option<&str>) {
+        self.loading_title.send_if_modified(|current| {
+            if current.as_deref() == title {
+                return false;
+            }
+            *current = title.map(str::to_owned);
+            true
+        });
+    }
+
+    fn supersede(&mut self, loading_title: Option<&str>) {
         if let Some(timer) = self.skip_timer.take() {
             timer.abort()
         }
         self.next.send_if_modified(|item| item.take().is_some());
+        self.set_loading_title(loading_title);
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
         self.play_generation += 1;
@@ -74,6 +86,11 @@ impl Runtime {
         self.app.sponsor_segments.clear();
         self.skipped_segments.clear();
     }
+}
+
+fn video_title(raw: &str) -> Option<&str> {
+    let name = raw.trim();
+    (!name.is_empty() && name != "Untitled video" && !name.contains("://") && !name.contains('\0')).then_some(name)
 }
 
 pub(crate) struct Core {
@@ -169,6 +186,7 @@ impl Core {
             runtime: Mutex::new(Runtime {
                 app,
                 next: tokio::sync::watch::channel(None).0,
+                loading_title: tokio::sync::watch::channel(None).0,
                 tracking: Tracking::default(),
                 skipped_segments: HashSet::new(),
                 skip_timer: None,
@@ -301,7 +319,7 @@ impl Core {
         if changed {
             // The queue must not start on the new player just because the old one went quiet.
             let mut rt = self.runtime.lock();
-            rt.supersede();
+            rt.supersede(None);
             rt.had_active_player = false;
             rt.app.now_playing = None;
             rt.app.playback = Default::default();
@@ -379,7 +397,7 @@ impl Core {
     async fn play_library_locked(&self, kind: LibraryKind, id: i64, resume: bool) -> Result<()> {
         {
             let mut rt = self.runtime.lock();
-            rt.supersede();
+            rt.supersede(None);
             rt.had_active_player = false;
             rt.stopped = false;
             rt.app.now_playing = None;
@@ -406,7 +424,11 @@ impl Core {
             if expected.is_some_and(|id| id != runtime.play_generation) {
                 return Ok(runtime.app.snapshot());
             }
-            runtime.supersede();
+            // Publish the remote's title before yt-dlp starts. Replacing a
+            // pending selection must not flash the pairing screen in between.
+            let loading_title = (self.player_choice() == PlayerChoice::Builtin)
+                .then(|| normalized["title"].as_str().and_then(video_title).unwrap_or_default());
+            runtime.supersede(loading_title);
             runtime.switching = true;
             runtime.stopped = false;
             crate::queue::take_for_playback(&mut runtime.app.queue, &video);
@@ -479,8 +501,7 @@ impl Core {
             }
             let selected = self.runtime.lock().app.now_playing.as_ref()
                 .and_then(|item| item["title"].as_str()).map(str::to_owned);
-            let name = selected.as_deref().into_iter().chain(title.as_deref()).map(str::trim)
-                .find(|name| !name.is_empty() && *name != "Untitled video" && !name.contains("://") && !name.contains('\0'));
+            let name = selected.as_deref().and_then(video_title).or_else(|| title.as_deref().and_then(video_title));
             if self.player.separate_audio() {
                 // The built-in player reads through this server, which fetches upstream in
                 // pieces and so gets far ahead of playback.
@@ -504,6 +525,9 @@ impl Core {
                     }
                 }
                 runtime.youtube_started = true;
+                if self.player_choice() == PlayerChoice::Builtin && name.is_some() {
+                    runtime.set_loading_title(name);
+                }
                 // Only now is the player on this video, so only now do its segments apply.
                 runtime.skipped_segments.clear();
                 runtime.app.playback.buffering = false;
@@ -530,6 +554,7 @@ impl Core {
                         return Ok(runtime.app.snapshot());
                     }
                     runtime.switching = false;
+                    runtime.set_loading_title(None);
                     let playback = &mut runtime.app.playback;
                     playback.buffering = false;
                     playback.paused = true;
@@ -548,7 +573,7 @@ impl Core {
         {
             let mut runtime = self.runtime.lock();
             // Also cancels a lookup that is still on its way to the player.
-            runtime.supersede();
+            runtime.supersede(None);
             runtime.switching = false;
             runtime.had_active_player = false;
             runtime.stopped = true;
@@ -579,7 +604,7 @@ impl Core {
         };
         if !youtube {
             let _command = self.commands.lock().await;
-            self.runtime.lock().supersede();
+            self.runtime.lock().supersede(None);
             let result = self.player.skip(direction).await;
             self.poll_now.notify_one();
             return result;
@@ -633,6 +658,7 @@ impl Core {
         let Some(active) = status.active else {
             let next = {
                 let mut runtime = self.runtime.lock();
+                runtime.set_loading_title(None);
                 let playback = &mut runtime.app.playback;
                 playback.paused = true;
                 playback.buffering = false;
@@ -700,6 +726,11 @@ impl Core {
             let mut runtime = self.runtime.lock();
             if runtime.switching {
                 return Ok(());
+            }
+            // loadfile returns before mpv has metadata or a picture. Keep the
+            // card across that gap, including streams without a known duration.
+            if active.duration > 0. || active.position > 0. {
+                runtime.set_loading_title(None);
             }
             // Only a video the gateway started is followed by the queue; a film that ends is not.
             runtime.had_active_player = active.library_item.is_none() && !runtime.stopped;
