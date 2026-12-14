@@ -44,6 +44,14 @@ fn set_dock_icon() {
 }
 
 fn main() {
+    // `Lichtsaal mcp` connects an assistant to the app that is already open.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("mcp")) {
+        if let Err(error) = lichtsaal_server::mcp::stdio() {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--benchmark-renderer")) {
         if let Err(error) = frames::benchmark() {
             eprintln!("{error:#}");
