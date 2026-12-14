@@ -179,6 +179,12 @@ impl Gateway {
         self.core.answer_next(token, play).await
     }
 
+    /// Play a file path or an http URL that is neither a library item nor
+    /// a YouTube video, for example a film that is still downloading.
+    pub async fn play_source(&self, source: &str, title: &str) -> anyhow::Result<()> {
+        self.core.play_source(source, title).await
+    }
+
     pub fn local_player(&self) -> Option<Arc<LocalPlayer>> {
         self.core.switch.as_ref().map(|s| s.local().clone())
     }

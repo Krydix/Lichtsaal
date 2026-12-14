@@ -119,7 +119,7 @@ async fn api_with(build: impl FnOnce(&Store) -> (Service, Option<Arc<tmdb::Provi
     let store = open_store(directory.path()).await;
     let (service, tmdb) = build(&store);
     let shutdown = tokio_util::sync::CancellationToken::new();
-    let router = router(HttpState { library: None, service: service.clone(), tmdb, catalog: None, shutdown: shutdown.clone() });
+    let router = router(HttpState { library: None, watch: None, service: service.clone(), tmdb, catalog: None, shutdown: shutdown.clone() });
     Api { _directory: directory, store, service, router, shutdown }
 }
 
@@ -473,6 +473,7 @@ async fn built_in_indexer_routes_and_closed_gate() {
     service.seed_builtin_indexers().await.unwrap();
     let router = router(HttpState {
         library: None,
+        watch: None,
         service: service.clone(),
         tmdb: Some(tmdb),
         catalog: Some(catalog),

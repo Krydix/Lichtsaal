@@ -115,6 +115,22 @@ impl RuntimeTorrent for Handle {
         Ok(())
     }
 
+    fn stream_from(&self, file_index: usize, offset: u64) {
+        self.0.stream_from(file_index, offset);
+    }
+
+    fn stop_streaming(&self) {
+        self.0.stop_streaming();
+    }
+
+    fn available_from(&self, file_index: usize, offset: u64) -> u64 {
+        self.0.available_from(file_index, offset)
+    }
+
+    async fn read_file(&self, file_index: usize, offset: u64, max_len: usize) -> anyhow::Result<Vec<u8>> {
+        self.0.read_file(file_index, offset, max_len).await
+    }
+
     async fn drop_torrent(&self) {
         self.0.stop();
         self.1.lock().remove(&self.0.info_hash());

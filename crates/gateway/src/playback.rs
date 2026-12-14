@@ -394,6 +394,25 @@ impl Core {
         self.play_library_locked(kind, id, resume).await
     }
 
+    /// Play a film that is not a library item or a YouTube video, such as
+    /// one that is still downloading. `source` is a file path or an http URL.
+    pub async fn play_source(&self, source: &str, title: &str) -> Result<()> {
+        let _command = self.commands.lock().await;
+        {
+            let mut rt = self.runtime.lock();
+            rt.supersede(None);
+            rt.had_active_player = false;
+            rt.stopped = false;
+            rt.app.now_playing = None;
+            rt.app.playback.error = Some(None);
+        }
+        let result = self.player.play_stream(source, None, 0.0, Some(title)).await;
+        self.poll_now.notify_one();
+        self.broadcast_state();
+        self.persist().await?;
+        result
+    }
+
     async fn play_library_locked(&self, kind: LibraryKind, id: i64, resume: bool) -> Result<()> {
         {
             let mut rt = self.runtime.lock();

@@ -41,6 +41,13 @@ const METADATA_PIECE: usize = 16 * 1024;
 /// Blocks a peer may have waiting to be sent; matches the `reqq` we advertise.
 const MAX_QUEUED_UPLOADS: usize = 250;
 const DISK_RETRY: Duration = Duration::from_secs(30);
+/// How far ahead of the reading position a streamed file is fetched first.
+const STREAM_WINDOW: u64 = 48 << 20;
+/// The end of a streamed file holds the index of most containers; players read it before the picture.
+const STREAM_TAIL: u64 = 4 << 20;
+/// Pieces right at the reading position that may be asked of a second peer when the first is slow.
+const STREAM_URGENT: usize = 4;
+const STREAM_URGENT_AFTER: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Debug, Default)]
 pub struct Stats {
@@ -72,10 +79,16 @@ pub(crate) struct Shared {
     pub stats: Stats,
     pub left: u64,
     pub name_hint: Option<String>,
+    pub storage: Option<Arc<Storage>>,
+    /// Counts every change of `have`, so readers can wait for pieces.
+    pub progress: watch::Sender<u64>,
 }
 
 pub(crate) enum Cmd {
     WantFile(usize),
+    /// Fetch this file in playing order from the byte offset inside it.
+    Focus { file: usize, offset: u64 },
+    Unfocus,
     Incoming(TcpConn),
     Peers(Vec<SocketAddr>),
 }
@@ -113,6 +126,15 @@ struct Peer {
     ext_metadata: Option<u8>,
     ext_pex: Option<u8>,
     metadata_size: Option<usize>,
+}
+
+/// The part of a file that a player is reading, in pieces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Focus {
+    file: usize,
+    first: u32,
+    last: u32,
+    head: u32,
 }
 
 struct Active {
@@ -154,6 +176,7 @@ struct Actor {
     meta: Option<MetaFetch>,
     have: Bits,
     wanted: Bits,
+    focus: Option<Focus>,
     availability: Vec<u16>,
     active: HashMap<u32, Active>,
     busy: HashSet<u32>,
@@ -179,6 +202,7 @@ pub(crate) fn spawn(ctx: TorrentCtx, info: Option<Info>, cmds: mpsc::UnboundedRe
         meta: None,
         have: Bits::default(),
         wanted: Bits::default(),
+        focus: None,
         availability: Vec::new(),
         active: HashMap::new(),
         busy: HashSet::new(),
@@ -313,6 +337,7 @@ impl Actor {
             shared.have = self.have.clone();
             shared.wanted_files = vec![false; info.files.len()];
             shared.info = Some(info.clone());
+            shared.storage = self.storage.clone();
             shared.left = 0;
         }
         self.info = Some(info);
@@ -323,6 +348,25 @@ impl Actor {
         match cmd {
             Cmd::Incoming(stream) => self.start_peer("0.0.0.0:0".parse().unwrap(), Some(stream)),
             Cmd::Peers(peers) => self.on_event(Ev::Peers(peers)),
+            Cmd::Unfocus => self.focus = None,
+            Cmd::Focus { file, offset } => {
+                let Some(info) = self.info.clone() else { return };
+                let Some(entry) = info.files.get(file).filter(|f| !f.padding && f.length > 0) else { return };
+                let Some((first, last)) = info.file_pieces(entry) else { return };
+                let head = (((entry.offset + offset.min(entry.length - 1)) / info.piece_length) as u32).clamp(first, last);
+                let focus = Focus { file, first, last, head };
+                if self.focus == Some(focus) {
+                    return;
+                }
+                self.focus = Some(focus);
+                if !self.ctx.shared.lock().wanted_files.get(file).copied().unwrap_or(false) {
+                    return self.on_cmd(Cmd::WantFile(file));
+                }
+                let ids: Vec<u64> = self.peers.keys().copied().collect();
+                for id in ids {
+                    self.fill_requests(id);
+                }
+            }
             Cmd::WantFile(index) => {
                 let (Some(info), Some(storage)) = (self.info.clone(), self.storage.clone()) else { return };
                 let Some(file) = info.files.get(index).filter(|f| !f.padding) else { return };
@@ -830,23 +874,56 @@ impl Actor {
             _ => self.disk_retry_at = None,
         }
         let max_active = ((256u64 << 20) / info.piece_length).clamp(4, 512) as usize;
+        // A streamed file is fetched in playing order: the pieces at the reading position and
+        // the end of the file first, then the rest of the file from the reading position on.
+        let streaming: Vec<u32> = match self.focus {
+            Some(focus) => stream_order(&info, focus).filter(|p| !self.have.get(*p as usize) && peer.bits.get(*p as usize)).collect(),
+            None => Vec::new(),
+        };
         while peer.inflight < PIPELINE {
-            // Prefer finishing pieces that are already in progress.
             let mut choice = None;
-            for (index, piece) in self.active.iter() {
-                if !peer.bits.get(*index as usize) {
+            let mut fresh = None;
+            for (rank, index) in streaming.iter().enumerate() {
+                if self.busy.contains(index) || self.have.get(*index as usize) {
                     continue;
                 }
-                if let Some(block) = (0..piece.got.len()).find(|b| !piece.got[*b] && piece.requested[*b].is_none()) {
+                let Some(piece) = self.active.get(index) else {
+                    if self.active.len() < max_active + STREAM_URGENT {
+                        fresh = Some(*index as usize);
+                    }
+                    break;
+                };
+                let free = (0..piece.got.len()).find(|b| !piece.got[*b] && piece.requested[*b].is_none());
+                // What the player needs next must not wait for one slow peer.
+                let slow = || {
+                    (0..piece.got.len())
+                        .find(|b| !piece.got[*b] && piece.requested[*b].is_some_and(|(owner, at)| owner != id && now - at > STREAM_URGENT_AFTER))
+                };
+                if let Some(block) = free.or_else(|| (rank < STREAM_URGENT).then(slow).flatten()) {
                     choice = Some((*index, block));
                     break;
                 }
             }
-            if choice.is_none() && self.active.len() < max_active {
+            // Prefer finishing pieces that are already in progress.
+            if choice.is_none() && fresh.is_none() {
+                for (index, piece) in self.active.iter() {
+                    if !peer.bits.get(*index as usize) {
+                        continue;
+                    }
+                    if let Some(block) = (0..piece.got.len()).find(|b| !piece.got[*b] && piece.requested[*b].is_none()) {
+                        choice = Some((*index, block));
+                        break;
+                    }
+                }
+            }
+            if choice.is_none() && (fresh.is_some() || self.active.len() < max_active) {
                 let pieces = info.num_pieces() as usize;
                 let offset = rand::random_range(0..pieces);
-                let mut best: Option<(usize, u16)> = None;
+                let mut best: Option<(usize, u16)> = fresh.map(|index| (index, 0));
                 for step in 0..pieces {
+                    if best.is_some_and(|(_, rarity)| rarity <= 1) {
+                        break;
+                    }
                     let index = (offset + step) % pieces;
                     if self.wanted.get(index)
                         && !self.have.get(index)
@@ -857,9 +934,6 @@ impl Actor {
                         let rarity = self.availability[index];
                         if best.is_none_or(|(_, current)| rarity < current) {
                             best = Some((index, rarity));
-                            if rarity <= 1 {
-                                break;
-                            }
                         }
                     }
                 }
@@ -972,8 +1046,42 @@ impl Actor {
         shared.left = left;
         if shared.have.count() != self.have.count() || shared.have.len() != self.have.len() {
             shared.have = self.have.clone();
+            shared.progress.send_modify(|version| *version += 1);
         }
     }
+}
+
+/// Pieces of a streamed file in the order a player needs them.
+fn stream_order(info: &Info, focus: Focus) -> impl Iterator<Item = u32> + use<> {
+    let per_piece = info.piece_length.max(1);
+    let window = (STREAM_WINDOW / per_piece).clamp(8, 512) as u32;
+    let tail = (STREAM_TAIL.div_ceil(per_piece)).clamp(1, 16) as u32;
+    let ahead_end = focus.head.saturating_add(window - 1).min(focus.last);
+    let tail_start = focus.last.saturating_sub(tail - 1).max(focus.first);
+    // The very next pieces come before the index at the end, so a seek does not stall on it.
+    let urgent_end = focus.head.saturating_add(STREAM_URGENT as u32 - 1).min(ahead_end);
+    (focus.head..=urgent_end)
+        .chain((tail_start..=focus.last).filter(move |p| *p > urgent_end))
+        .chain((urgent_end + 1..=ahead_end).filter(move |p| *p < tail_start))
+        .chain((ahead_end + 1..=focus.last).filter(move |p| *p < tail_start))
+        .chain(focus.first..focus.head)
+}
+
+/// Verified bytes of a file that can be read without a gap, starting at `offset` inside it.
+pub(crate) fn available_from(shared: &Shared, file: usize, offset: u64) -> u64 {
+    let Some(info) = &shared.info else { return 0 };
+    let Some(entry) = info.files.get(file).filter(|f| !f.padding) else { return 0 };
+    if offset >= entry.length {
+        return 0;
+    }
+    let (start, end) = (entry.offset + offset, entry.offset + entry.length);
+    let mut piece = (start / info.piece_length) as u32;
+    let mut reached = start;
+    while reached < end && shared.have.get(piece as usize) {
+        reached = (piece as u64 * info.piece_length + info.piece_len(piece) as u64).min(end);
+        piece += 1;
+    }
+    reached - start
 }
 
 pub(crate) fn file_statuses(shared: &Shared) -> Vec<FileStatus> {

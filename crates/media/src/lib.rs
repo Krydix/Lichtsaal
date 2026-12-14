@@ -39,11 +39,11 @@ use tokio_util::sync::CancellationToken;
 
 pub use downloads::runtime::{RuntimeFactory, RuntimeFile, RuntimeStats, RuntimeTorrent, TorrentRuntime};
 pub use error::{AppError, AppResult};
-pub use ports::{AvailabilityQuery, LibraryPlayer, VpnGate};
+pub use ports::{AvailabilityQuery, LibraryPlayer, ScreenPlayer, VpnGate};
 
 use crate::{
-    app::{JOB_TYPE_ACQUIRE_RELEASE, Service},
-    downloads::{AcquisitionHandler, DownloadsConfig, Supervisor},
+    app::{JOB_TYPE_ACQUIRE_RELEASE, JOB_TYPE_AUTO_SELECT, Service},
+    downloads::{AcquisitionHandler, AutoSelectHandler, DownloadsConfig, Supervisor, Watcher},
     jobs::JobHandler,
 };
 
@@ -113,6 +113,7 @@ pub struct CatalogEndpoints {
 struct MediaInner {
     service: Service,
     supervisor: Supervisor,
+    watcher: Watcher,
     tmdb: Arc<catalog::tmdb::Provider>,
     catalog: Arc<catalog::ActiveCatalog>,
     cancel: CancellationToken,
@@ -186,7 +187,10 @@ impl Media {
         let importer = importing::Processor::new(service.clone(), &absolute(&config.library_dir)?, &config.movies_folder, &config.series_folder)?;
         let scanner = libraryscan::Processor::new(service.clone(), player);
         let acquisition: Arc<dyn JobHandler> = Arc::new(AcquisitionHandler::new(service.clone(), gate.clone(), supervisor.clone()));
-        let runner = jobs::Runner::new(service.store().clone(), bus, HashMap::from([(JOB_TYPE_ACQUIRE_RELEASE.to_string(), acquisition)]));
+        let auto_select: Arc<dyn JobHandler> = Arc::new(AutoSelectHandler::new(service.clone(), gate.clone()));
+        let handlers = HashMap::from([(JOB_TYPE_ACQUIRE_RELEASE.to_string(), acquisition), (JOB_TYPE_AUTO_SELECT.to_string(), auto_select)]);
+        let runner = jobs::Runner::new(service.store().clone(), bus, handlers);
+        let watcher = Watcher::new(service.clone(), supervisor.clone(), gate.clone());
 
         let cancel = CancellationToken::new();
         let tasks = vec![
@@ -195,7 +199,7 @@ impl Media {
             tokio::spawn(importer.run(cancel.clone())),
             tokio::spawn(scanner.run(cancel.clone())),
         ];
-        Ok(Self { inner: Arc::new(MediaInner { service, supervisor, tmdb, catalog: active_catalog, cancel, tasks: tokio::sync::Mutex::new(tasks) }) })
+        Ok(Self { inner: Arc::new(MediaInner { service, supervisor, watcher, tmdb, catalog: active_catalog, cancel, tasks: tokio::sync::Mutex::new(tasks) }) })
     }
 
     /// `/healthz` and `/api/media/v1/...`.
@@ -206,10 +210,17 @@ impl Media {
         http::router(http::HttpState {
             library,
             service: self.inner.service.clone(),
+            watch: Some(self.inner.watcher.clone()),
             tmdb: Some(self.inner.tmdb.clone()),
             catalog: Some(self.inner.catalog.clone()),
             shutdown: self.inner.cancel.clone(),
         })
+    }
+
+    /// "Play this film" sessions, for in-process callers such as the screen
+    /// and the voice assistant. The same controls are on the HTTP router.
+    pub fn watcher(&self) -> &Watcher {
+        &self.inner.watcher
     }
 
     /// The application service, for in-process callers.
@@ -221,6 +232,7 @@ impl Media {
     /// database. Download states are kept so they resume on the next start.
     pub async fn shutdown(&self) {
         self.inner.cancel.cancel();
+        self.inner.watcher.stop();
         self.inner.supervisor.close().await;
         let tasks = std::mem::take(&mut *self.inner.tasks.lock().await);
         for task in tasks {

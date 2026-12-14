@@ -10,6 +10,7 @@ See the [design studies](design/README.md) for the projector sequence and the pr
 - A built-in player (libmpv) in its own window, with SponsorBlock skipping and a shared queue
 - A film and TV library with artwork, seasons and resume positions
 - Requests: look up a film or series, choose a release, and it is downloaded, checked and added to the library
+- Play now: a requested film can start while it is still downloading. Lichtsaal fetches it in playing order, shows the buffer filling and starts the player when it can play without pausing. When too few people share the film for that, it says so and tells you from when it plays in one go
 - A built-in WireGuard VPN (NordVPN token or compatible WireGuard profiles). Searching sources and downloading stay blocked until the app has proven that traffic leaves through the VPN and not through your own address
 - Kodi is optional: an existing Kodi on the network can be used as the player instead of the built-in one
 - A phone remote: scan the QR code in the app window, then add the page to your home screen to use it like an app
