@@ -592,6 +592,7 @@ import ChoicePicker from "./ChoicePicker.vue";
 import SearchField from "./SearchField.vue";
 import UiIcon from "./UiIcon.js";
 import { browse, card, details } from "../screen.js";
+import { readPreference, writePreference } from "../preferences.js";
 import { api } from "../api.js";
 
 const props = defineProps({
@@ -812,17 +813,13 @@ function onQueryEdit(value) {
 }
 
 function readQualityProfile() {
-    try {
-        const stored = globalThis.localStorage?.getItem("kodiyt:quality-profile");
-        return ["1080p", "4k", "any"].includes(stored) ? stored : "1080p";
-    } catch {
-        return "1080p";
-    }
+    const stored = readPreference("quality-profile");
+    return ["1080p", "4k", "any"].includes(stored) ? stored : "1080p";
 }
 
 function readClearedRequestIds() {
     try {
-        const value = JSON.parse(globalThis.localStorage?.getItem("kodiyt:cleared-media-requests") ?? "[]");
+        const value = JSON.parse(readPreference("cleared-media-requests") ?? "[]");
         return new Set(Array.isArray(value) ? value.filter(id => typeof id === "string") : []);
     } catch {
         return new Set();
@@ -830,11 +827,7 @@ function readClearedRequestIds() {
 }
 
 function persistClearedRequestIds() {
-    try {
-        globalThis.localStorage?.setItem("kodiyt:cleared-media-requests", JSON.stringify([...clearedRequestIds.value]));
-    } catch {
-        // The Activity view still clears for this session if storage is unavailable.
-    }
+    writePreference("cleared-media-requests", JSON.stringify([...clearedRequestIds.value]));
 }
 
 function clearPastRequests() {
@@ -1436,13 +1429,7 @@ watch(
     { immediate: true },
 );
 
-watch(qualityProfile, value => {
-    try {
-        globalThis.localStorage?.setItem("kodiyt:quality-profile", value);
-    } catch {
-        // The choice still holds for this visit.
-    }
-});
+watch(qualityProfile, value => writePreference("quality-profile", value));
 
 onBeforeUnmount(() => {
     if (props.section !== "activity") catalogPage(props.section).draft = query.value;

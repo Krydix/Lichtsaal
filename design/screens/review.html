@@ -98,7 +98,7 @@ const assets=key=>url(':root{--art:'+photo+(['pair','tvIdle'].includes(key)?';--
 const sheet=url(data.css),skin=url(data.warm+data.design), shared=url(data.shared)
 const poster=(i,wide=false)=>'<img src="'+(wide?'wide':'art')+i+'" alt="">'
 function television(key,newLook){
-const brand=newLook?data.arch+' Lichtsaal':'KodiYT'
+const brand=newLook?data.arch+' Lichtsaal':'Lichtsaal'
 const top='<div class="bar"><b>'+brand+'</b><span>● &nbsp; WATCH TOGETHER</span><small>2 remotes connected</small></div>'
 const tv=key==='tvIdle'?'<div class="intro"><h1>What should we watch?</h1><p>Tap the screen icon on your phone and choose “Show on TV”.</p><small>To invite someone, open the same menu and show the QR code.</small></div>':key==='tvNext'?'<div class="coming">'+poster(0,true)+'<div><span>NEXT EPISODE &nbsp; · &nbsp; 8 s</span><h1>The Last Train</h1><p>Night Shift &nbsp; · &nbsp; S1 E3</p><button>Play now</button><button>Cancel</button></div></div>':'<div class="hero">'+poster(0)+'<div><span>Library &nbsp; · &nbsp; Movies</span><h1>After Midnight</h1><small>2025 &nbsp; · &nbsp; 1h 54m &nbsp; · &nbsp; Mystery &nbsp; · &nbsp; Drama</small><p>A Berlin projectionist finds a message spliced into the last reel of a film. By sunrise, the cinema will be gone.</p></div></div><small>More to explore</small><div class="strip">'+['The Last Fjord','Beyond the Gate','Glasshouse','The Landing','Signal Loss'].map((t,i)=>'<div>'+poster(i+1)+'<em>'+t+'</em></div>').join('')+'</div>'
 return '<div class="tv '+(newLook?'new ':'')+key+'">'+(key==='tvNext'?'':top)+tv+'</div>'
@@ -107,7 +107,7 @@ function build(key,warm){
 const tv=key.startsWith('tv')
 let html=tv?television(key,warm):data.screens[key]
 if(warm){
-html=html.replaceAll('KodiYT-Remote','Lichtsaal').replaceAll('KodiYT','Lichtsaal').replace(/<span class="brand-mark[^>]*>.*?<\/span>/,data.arch)
+html=html.replace(/<span class="brand-mark[^>]*>.*?<\/span>/,data.arch)
 if(key==='pair')html=html.replace(/<p [^>]+class="eyebrow".*?<\/p>/,'<div class="ticket">'+data.arch+'Lichtsaal</div>')
 if(key==='idle')html=html.replace(/<span class="remote-idle-icon".*?<\/span>/,'<span class="idle-mark">'+data.arch+'</span>')
 }

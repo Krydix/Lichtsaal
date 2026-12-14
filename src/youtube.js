@@ -1,3 +1,5 @@
+import { readPreference, writePreference } from "./preferences.js";
+
 // Treat links as identifiers only. No user-provided URL is fetched by the gateway.
 function timestamp(value) {
     if (!value) return;
@@ -36,21 +38,17 @@ export function youtubeLink(text) {
 
 export const looksLikeLink = text => /:\/\/|(?:^|\s)(?:[\w-]+\.)+[a-z]{2,}\//i.test(text);
 
-const historyKey = "kodiyt-remote:recent-youtube";
+const historyKey = "recent-youtube";
 export function recentQueries() {
     try {
-        const items = JSON.parse(localStorage.getItem(historyKey));
+        const items = JSON.parse(readPreference(historyKey));
         if (Array.isArray(items)) return items.filter(s => typeof s === "string" && !looksLikeLink(s)).slice(0, 5);
     } catch {
-        /* Private browsing can disable storage. */
+        /* Ignore malformed search history. */
     }
     return [];
 }
 export function rememberQuery(text) {
     const items = recentQueries().filter(s => s.toLowerCase() !== text.toLowerCase());
-    try {
-        localStorage.setItem(historyKey, JSON.stringify([text, ...items].slice(0, 5)));
-    } catch {
-        /* Search still works with storage disabled. */
-    }
+    writePreference(historyKey, JSON.stringify([text, ...items].slice(0, 5)));
 }

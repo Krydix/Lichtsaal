@@ -32,24 +32,6 @@ pub(crate) fn trim_base(url: &str) -> String {
     url.strip_suffix('/').unwrap_or(url).to_string()
 }
 
-fn home_dir() -> PathBuf {
-    env_text("HOME").or_else(|| env_text("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
-}
-
-fn default_browser_profile_dir() -> PathBuf {
-    if cfg!(target_os = "macos") {
-        home_dir().join("Library/Application Support/KodiYT-Remote/youtube-browser-profile")
-    } else if cfg!(windows) {
-        env_text("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(home_dir)
-            .join("KodiYT-Remote")
-            .join("youtube-browser-profile")
-    } else {
-        home_dir().join(".local/share/KodiYT-Remote/youtube-browser-profile")
-    }
-}
-
 impl Settings {
     pub fn from_env(config: &GatewayConfig) -> Self {
         Self {
@@ -63,12 +45,14 @@ impl Settings {
             // The media backend now lives in the same binary, so its health
             // endpoint defaults to this server's own address.
             media_base_url: trim_base(
-                &env_text("KODIYT_MEDIA_BASE_URL").unwrap_or_else(|| config.public_base_url.clone()),
+                &env_text("LICHTSAAL_MEDIA_BASE_URL")
+                    .or_else(|| env_text("KODIYT_MEDIA_BASE_URL"))
+                    .unwrap_or_else(|| config.public_base_url.clone()),
             ),
             browser_debug_port: env_number("YOUTUBE_BROWSER_DEBUG_PORT", 9222),
             browser_profile_dir: env_text("YOUTUBE_BROWSER_PROFILE_DIR")
                 .map(PathBuf::from)
-                .unwrap_or_else(default_browser_profile_dir),
+                .unwrap_or_else(ytsession::default_browser_profile_dir),
             browser_executable: env_text("YOUTUBE_BROWSER_EXECUTABLE").filter(|value| !value.is_empty()),
             poll_interval: Duration::from_secs(1),
         }

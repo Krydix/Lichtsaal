@@ -118,20 +118,18 @@ impl Settings {
     }
 }
 
-fn home_dir() -> PathBuf {
-    std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
-}
-
-fn default_browser_profile_dir() -> PathBuf {
-    if cfg!(target_os = "macos") {
-        home_dir().join("Library/Application Support/KodiYT-Remote/youtube-browser-profile")
+/// The account connector and gateway must open the same sign-in profile.
+/// Keep the existing location on upgrades, including custom data directories.
+pub fn default_browser_profile_dir() -> PathBuf {
+    let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
     } else if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(home_dir)
-            .join("KodiYT-Remote")
-            .join("youtube-browser-profile")
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or(home)
     } else {
-        home_dir().join(".local/share/KodiYT-Remote/youtube-browser-profile")
-    }
+        home.join(".local/share")
+    };
+    let current = base.join("Lichtsaal/youtube-browser-profile");
+    let previous = base.join("KodiYT-Remote/youtube-browser-profile");
+    if !current.exists() && previous.is_dir() { previous } else { current }
 }

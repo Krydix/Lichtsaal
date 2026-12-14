@@ -1,16 +1,16 @@
 [package]
-name = "kodiyt"
+name = "lichtsaal-server"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 description = "Lichtsaal: one binary for the remote, the media requests and the VPN-only downloader."
 
 [lib]
-name = "kodiyt_server"
+name = "lichtsaal_server"
 path = "src/lib.rs"
 
 [[bin]]
-name = "kodiyt"
+name = "lichtsaal-server"
 path = "src/main.rs"
 
 [dependencies]

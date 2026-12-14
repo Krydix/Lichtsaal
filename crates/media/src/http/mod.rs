@@ -96,7 +96,7 @@ pub fn router(state: HttpState) -> Router {
 }
 
 async fn health() -> Response {
-    json_response(StatusCode::OK, &json!({"status": "ok", "service": "kodiyt-media", "time": chrono::Utc::now()}))
+    json_response(StatusCode::OK, &json!({"status": "ok", "service": "lichtsaal-media", "time": chrono::Utc::now()}))
 }
 
 async fn no_store_header(request: Request, next: Next) -> Response {

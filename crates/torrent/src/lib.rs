@@ -52,7 +52,7 @@ pub struct Session {
 impl Session {
     /// `root` receives one directory per torrent, named by its info-hash.
     pub fn new(net: SharedNet, root: PathBuf, options: Options) -> Self {
-        let mut peer_id = *b"-KY0020-000000000000";
+        let mut peer_id = *b"-LS0020-000000000000";
         for byte in &mut peer_id[8..] {
             *byte = b"0123456789abcdefghijklmnopqrstuvwxyz"[rand::random_range(0..36)];
         }

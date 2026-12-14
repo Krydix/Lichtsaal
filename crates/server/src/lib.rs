@@ -39,24 +39,53 @@ pub struct Config {
     pub output: Option<Arc<dyn VideoOutput>>,
 }
 
+// Keep persisted paths valid on upgrade. Media imports, in particular, can
+// contain absolute paths, so never move or merge these directories implicitly.
+fn default_dir(base: &Path, previous_name: &str) -> PathBuf {
+    let current = base.join("Lichtsaal");
+    let previous = base.join(previous_name);
+    if !current.exists() && previous.is_dir() { previous } else { current }
+}
+
+fn configured_path(key: &str) -> Option<PathBuf> {
+    ["LICHTSAAL", "KODIYT"].into_iter()
+        .filter_map(|prefix| std::env::var_os(format!("{prefix}_{key}")))
+        .find(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 impl Config {
     /// Works with no configuration at all; every value has an environment override.
     pub fn from_env() -> Result<Self> {
         let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
-        let path = |name: &str, default: PathBuf| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from).unwrap_or(default);
-        let ui_dir = std::env::var_os("KODIYT_UI_DIR").map(PathBuf::from).or_else(|| {
+        let ui_dir = configured_path("UI_DIR").or_else(|| {
             let beside_app = std::env::current_exe().ok()?.parent()?.join("../Resources/ui");
             [beside_app, PathBuf::from("dist")].into_iter().find(|dir| dir.join("index.html").is_file())
         });
         Ok(Self {
-            data_dir: path("KODIYT_DATA_DIR", home.join("Library/Application Support/KodiYT-Remote")),
-            media_root: path("KODIYT_MEDIA_ROOT", home.join("Movies/KodiYT")),
+            data_dir: configured_path("DATA_DIR").unwrap_or_else(|| default_dir(&home.join("Library/Application Support"), "KodiYT-Remote")),
+            media_root: configured_path("MEDIA_ROOT").unwrap_or_else(|| default_dir(&home.join("Movies"), "KodiYT")),
             bind: std::env::var("HOST").ok().and_then(|host| host.parse().ok()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
             port: std::env::var("PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(8095),
             ui_dir,
             output: None,
         })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn fresh_installs_and_upgrades_select_the_expected_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    let current = base.join("Lichtsaal");
+    let previous = base.join("previous");
+    assert_eq!(default_dir(base, "previous"), current);
+    std::fs::create_dir(&previous).unwrap();
+    assert_eq!(default_dir(base, "previous"), previous);
+    std::fs::create_dir(&current).unwrap();
+    assert_eq!(default_dir(base, "previous"), current);
+    assert!(previous.is_dir());
 }
 
 fn private_dir(path: &Path) -> Result<()> {

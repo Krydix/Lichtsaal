@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
-use kodiyt_server::{Config, Server};
+use lichtsaal_server::{Config, Server};
 use player::Player;
 
 /// Runs the backend on its own threads for the lifetime of the app.

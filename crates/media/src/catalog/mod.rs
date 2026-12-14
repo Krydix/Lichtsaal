@@ -22,7 +22,7 @@ use crate::{
     error::{AppError, AppResult},
 };
 
-pub(crate) const USER_AGENT: &str = "KodiYT-Remote/1";
+pub(crate) const USER_AGENT: &str = concat!("Lichtsaal/", env!("CARGO_PKG_VERSION"));
 
 pub(crate) fn http_client() -> reqwest::Client {
     reqwest::Client::builder()

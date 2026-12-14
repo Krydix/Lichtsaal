@@ -230,7 +230,7 @@ impl TemporaryDirectory {
     fn create() -> Result<Self> {
         let suffix: [u8; 6] = rand::random();
         let suffix: String = suffix.iter().map(|byte| format!("{byte:02x}")).collect();
-        let path = std::env::temp_dir().join(format!("kodi-youtube-ytdlp-{suffix}"));
+        let path = std::env::temp_dir().join(format!("lichtsaal-ytdlp-{suffix}"));
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

@@ -1,4 +1,4 @@
-//! The KodiYT-Remote gateway: the `/api/*` surface the web UI talks to.
+//! The Lichtsaal gateway: the `/api/*` surface the web UI talks to.
 //!
 //! It controls a [`Player`] (the built-in [`LocalPlayer`] or Kodi over JSON-RPC), browses YouTube through
 //! `yt-dlp` and the YouTube session connector, keeps the shared playback
@@ -82,7 +82,7 @@ impl GatewayConfig {
     /// overrides the connector location (default `http://127.0.0.1:8091`).
     /// The remaining optional environment variables (`YT_DLP_BIN`,
     /// `FFMPEG_BIN`, `YT_DLP_TIMEOUT_MS`, `KODI_REQUEST_TIMEOUT_MS`,
-    /// `SPONSORBLOCK_API_URL`, `KODIYT_MEDIA_BASE_URL`,
+    /// `SPONSORBLOCK_API_URL`, `LICHTSAAL_MEDIA_BASE_URL`,
     /// `YOUTUBE_BROWSER_DEBUG_PORT`, `YOUTUBE_BROWSER_PROFILE_DIR`,
     /// `YOUTUBE_BROWSER_EXECUTABLE`) are read by [`Gateway::new`].
     pub fn from_env(data_dir: PathBuf, port: u16) -> Self {
@@ -111,7 +111,7 @@ impl Gateway {
 
     pub(crate) async fn with_settings(config: GatewayConfig, settings: Settings) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
-            .user_agent(concat!("KodiYT-Remote/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Lichtsaal/", env!("CARGO_PKG_VERSION")))
             .build()?;
         let app = state::load(&config.data_dir).await;
         let kodi = Arc::new(KodiPlayer::new(http.clone(), app.kodi.clone(), settings.kodi_timeout));

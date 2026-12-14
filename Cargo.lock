@@ -184,7 +184,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
- "kodiyt",
+ "lichtsaal-server",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -3088,34 +3088,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
-name = "kodiyt"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "gateway",
- "media",
- "parking_lot",
- "rand 0.9.5",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "torrent",
- "tower",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "tunnel",
- "vpnnet",
- "ytsession",
-]
-
-[[package]]
 name = "kurbo"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3189,6 +3161,34 @@ dependencies = [
  "cc",
  "pkg-config",
  "vcpkg",
+]
+
+[[package]]
+name = "lichtsaal-server"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "gateway",
+ "media",
+ "parking_lot",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "torrent",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "tunnel",
+ "vpnnet",
+ "ytsession",
 ]
 
 [[package]]

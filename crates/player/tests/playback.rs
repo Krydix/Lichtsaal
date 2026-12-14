@@ -6,7 +6,7 @@ use player::{Player, PlayerEvent};
 
 #[test]
 fn plays_a_local_file_and_renders_frames() {
-    let dir = std::env::temp_dir().join(format!("kodiyt-player-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lichtsaal-player-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let clip = dir.join("clip.mkv");
     let made = Command::new("ffmpeg")

@@ -29,7 +29,7 @@ use crate::{
     error::{AppError, AppResult},
 };
 
-const STAGING_DIRECTORY: &str = ".kodiyt-import-staging";
+const STAGING_DIRECTORY: &str = ".lichtsaal-import-staging";
 
 #[derive(Clone)]
 pub struct Processor {

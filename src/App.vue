@@ -978,6 +978,7 @@ import { useConnection } from "./stores/connection.ts";
 import { useLibrary } from "./stores/library.ts";
 import { parseRoute, useHistory } from "./router.ts";
 import { formatTime, formatRuntime } from "./format.js";
+import { readPreference, writePreference } from "./preferences.js";
 import { api } from "./api.js";
 import { createNowPlayingSession } from "./nowPlayingSession.js";
 import RequestBrowser from "./components/RequestBrowser.vue";
@@ -1000,8 +1001,8 @@ const watchFilters = [
 function startResults() {
     window.scrollTo({ top: 0, behavior: "instant" });
 }
-const mode = ref(localStorage.getItem("kodiyt-remote:mode") || "youtube");
-const richView = ref(localStorage.getItem("kodiyt-remote:youtube-view") === "rich");
+const mode = ref(readPreference("mode") || "youtube");
+const richView = ref(readPreference("youtube-view") === "rich");
 const requestSection = ref("movies");
 const catalogMemory = new Map();
 const {
@@ -1222,7 +1223,7 @@ const groupedSeasons = computed(() => {
 
 function toggleRichView() {
     richView.value = !richView.value;
-    localStorage.setItem("kodiyt-remote:youtube-view", richView.value ? "rich" : "compact");
+    writePreference("youtube-view", richView.value ? "rich" : "compact");
 }
 const chapters = computed(() =>
     (state.value.nowPlaying?.chapters ?? []).map(({ title, start }) => ({
@@ -1666,7 +1667,7 @@ watch(
 );
 function rememberMode(next) {
     mode.value = next;
-    localStorage.setItem("kodiyt-remote:mode", next);
+    writePreference("mode", next);
 }
 function goToModeHome() {
     if (mode.value === "kodi") void openLibrary(libraryType.value);

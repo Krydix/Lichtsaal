@@ -1,6 +1,6 @@
 //! Native, widescreen companion to the phone's media browser.
 use gpui::{StyledImage, Div, FontWeight, ObjectFit, RenderImage, Window, div, img, prelude::*, px, rgb};
-use kodiyt_server::{
+use lichtsaal_server::{
     Server,
     screen::{Browse, Card, Display},
 };

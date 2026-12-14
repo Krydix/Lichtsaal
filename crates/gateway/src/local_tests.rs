@@ -326,9 +326,9 @@ async fn scans_the_documented_layout_and_tolerates_odd_ones() {
     // The id tag only on the file.
     fixture.touch("Movies/File Tagged (2015)/File Tagged (2015) {tmdb=88} [1080p].mkv", 10);
     // Ignored: staging folders, empty folders, non-video files.
-    fixture.touch("Movies/.kodiyt-import-staging/Hidden (2020)/hidden.mkv", 10);
+    fixture.touch("Movies/.lichtsaal-import-staging/Hidden (2020)/hidden.mkv", 10);
     fixture.touch("Movies/Notes (2020)/readme.txt", 10);
-    fixture.touch("TV Shows/.kodiyt-import-staging/Show/Season 1/Show - S01E01.mkv", 10);
+    fixture.touch("TV Shows/.lichtsaal-import-staging/Show/Season 1/Show - S01E01.mkv", 10);
     fixture.touch("TV Shows/loose.s01e01.mkv", 10);
     // Tolerant episode layouts.
     fixture.touch("TV Shows/Odd Show (2019)/Specials/Odd Show - S00E01 - Pilot Special.mkv", 10);

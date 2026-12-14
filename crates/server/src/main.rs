@@ -1,4 +1,4 @@
-use kodiyt_server::{Config, Server};
+use lichtsaal_server::{Config, Server};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

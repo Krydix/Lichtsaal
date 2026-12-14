@@ -257,7 +257,7 @@ async fn errors_are_json_and_bodies_are_strict() {
     assert!(api.service.list_requests(10).await.unwrap().is_empty());
 
     let health = api.get("/healthz").await;
-    assert_eq!((health.status, health.json()["status"].as_str(), health.json()["service"].as_str()), (StatusCode::OK, Some("ok"), Some("kodiyt-media")));
+    assert_eq!((health.status, health.json()["status"].as_str(), health.json()["service"].as_str()), (StatusCode::OK, Some("ok"), Some("lichtsaal-media")));
     assert!(health.json()["time"].is_string());
 }
 

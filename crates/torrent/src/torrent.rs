@@ -481,7 +481,7 @@ impl Actor {
                     if let Some(info) = &self.info {
                         hello.str("metadata_size").int(info.raw.len() as i64);
                     }
-                    hello.str("reqq").int(250).str("v").str("KodiYT 0.2").end();
+                    hello.str("reqq").int(250).str("v").str(concat!("Lichtsaal ", env!("CARGO_PKG_VERSION"))).end();
                     let _ = peer.tx.send(Msg::Extended { id: 0, payload: hello.0.into() });
                 }
                 if self.have.count() > 0 {

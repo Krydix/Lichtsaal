@@ -62,6 +62,11 @@ impl Renderer {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn use_image_output() -> bool {
+    std::env::var("LICHTSAAL_VIDEO_OUTPUT").or_else(|_| std::env::var("KODIYT_VIDEO_OUTPUT")).as_deref() == Ok("image")
+}
+
 pub fn start(player: Player, projecting: Arc<AtomicBool>) -> anyhow::Result<watch::Receiver<Update>> {
     let (wake, signals) = mpsc::sync_channel(1);
     let events = wake.clone();
@@ -76,7 +81,7 @@ pub fn start(player: Player, projecting: Arc<AtomicBool>) -> anyhow::Result<watc
         let mut renderer = Renderer::default();
         #[cfg(target_os = "macos")]
         {
-            renderer.fallback = std::env::var("KODIYT_VIDEO_OUTPUT").as_deref() == Ok("image");
+            renderer.fallback = use_image_output();
         }
         let mut update = Update::default();
         let mut first_frame = None;
@@ -129,7 +134,7 @@ mod tests {
 
     #[test]
     fn worker_publishes_decoded_frames_and_clears_on_stop() {
-        let path = std::env::temp_dir().join(format!("kodiyt-frames-{}.mkv", std::process::id()));
+        let path = std::env::temp_dir().join(format!("lichtsaal-frames-{}.mkv", std::process::id()));
         let status = Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=duration=3:size=320x180:rate=24"])
             .arg(&path)
@@ -153,7 +158,7 @@ mod tests {
                         if active {
                             assert_eq!((current.state.width, current.state.height), (320, 180));
                             #[cfg(target_os = "macos")]
-                            if std::env::var("KODIYT_VIDEO_OUTPUT").as_deref() == Ok("image") {
+                            if use_image_output() {
                                 assert!(matches!(current.picture, Some(Picture::Image(_))));
                             }
                         }

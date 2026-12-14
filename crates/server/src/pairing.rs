@@ -46,7 +46,12 @@ fn credential(headers: &HeaderMap) -> String {
     headers
         .get(header::COOKIE)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').find_map(|s| s.trim().strip_prefix("kodiyt_device=")))
+        .and_then(|v| {
+            // Accept existing 90-day credentials until they expire. Prefer the
+            // current cookie regardless of the order sent by the browser.
+            let find = |name: &str| v.split(';').find_map(|s| s.trim().strip_prefix(name));
+            find("lichtsaal_device=").or_else(|| find("kodiyt_device="))
+        })
         .map(hash)
         .unwrap_or_default()
 }
@@ -168,7 +173,7 @@ async fn pair(State(pairing): State<Pairing>, headers: HeaderMap, Json(input): J
     if !admin {
         pairing.screen.joined();
     }
-    let cookie = format!("kodiyt_device={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={LIFETIME}");
+    let cookie = format!("lichtsaal_device={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={LIFETIME}");
     ([(header::SET_COOKIE, cookie)], Json(json!({"paired":true,"admin":admin}))).into_response()
 }
 async fn forget(
@@ -246,6 +251,11 @@ mod tests {
             assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 403);
         }
         let restored = Pairing::new(pairing.path.clone()).unwrap().protect(routes());
+        assert!(cookie.starts_with("lichtsaal_device="));
+        let old_cookie = cookie.replacen("lichtsaal_device=", "kodiyt_device=", 1);
+        assert_eq!(access(restored.clone(), "/api/status", &old_cookie).await.unwrap().status(), 200);
+        let both = format!("{old_cookie}; lichtsaal_device=revoked");
+        assert_eq!(access(restored.clone(), "/api/status", &both).await.unwrap().status(), 401);
         assert_eq!(access(restored.clone(), "/api/status", &cookie).await.unwrap().status(), 200);
         let remove = Request::delete("/api/pair?others=1").header("cookie", admin).body(Body::empty()).unwrap();
         assert_eq!(restored.clone().oneshot(remove).await.unwrap().status(), 200);

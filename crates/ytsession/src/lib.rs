@@ -7,7 +7,7 @@
 //!
 //! ```no_run
 //! # async fn demo() -> anyhow::Result<()> {
-//! let config = ytsession::YtSessionConfig::from_env("/var/lib/kodiyt".into());
+//! let config = ytsession::YtSessionConfig::from_env("/var/lib/lichtsaal".into());
 //! let session = ytsession::YtSession::new(config).await?;
 //! let app = axum::Router::new().nest("/ytsession", session.router());
 //! # let _ = app; Ok(()) }
@@ -27,7 +27,7 @@ mod tracking;
 use std::sync::Arc;
 
 use config::Settings;
-pub use config::YtSessionConfig;
+pub use config::{YtSessionConfig, default_browser_profile_dir};
 use service::Service;
 
 /// Handle to the session service. Cheap to clone.

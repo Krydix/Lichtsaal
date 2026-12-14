@@ -14,7 +14,7 @@ for (const [id] of scenes)
         assert(!html.match(/<img[^>]+src="(?!data:)/), id);
         assert(!html.match(/url\(wide|src="art|<script|<link|href=|\bfetch\(/), id);
         assert(html.includes("data:image/png;base64,") && html.includes("<style>"), id);
-        if (alt) assert(!html.includes("KodiYT"), id);
+        assert(!html.includes("KodiYT"), id);
         const body = html.split("<body")[1];
         if (["share", "subtitles"].includes(id))
             assert(body.includes(id === "share" ? "screen-panel" : "choice-panel"));

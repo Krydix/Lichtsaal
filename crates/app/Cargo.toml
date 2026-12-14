@@ -6,7 +6,7 @@ version.workspace = true
 description = "Native Lichtsaal app: GPUI interface around the built-in player."
 
 [[bin]]
-name = "kodiyt-app"
+name = "Lichtsaal"
 path = "src/main.rs"
 
 [dependencies]
@@ -17,7 +17,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 player = { path = "../player" }
 smallvec = "1"
 gateway = { path = "../gateway" }
-kodiyt = { path = "../server" }
+lichtsaal-server = { path = "../server" }
 tokio = { workspace = true }
 serde_json.workspace = true
 qrcode = { version = "0.14", default-features = false }

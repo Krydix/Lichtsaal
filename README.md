@@ -2,8 +2,6 @@
 
 Lichtsaal is a home cinema app for Mac. Play films, series and YouTube on the big screen. Everyone in the room can scan a QR code, browse on their phone and add videos to a shared queue. Kodi is optional.
 
-Previously called KodiYT-Remote. The new name keeps the existing media directory, settings, browser profiles and remote preferences.
-
 See the [design studies](design/README.md) for the projector sequence and the proposed interface.
 
 ## What it does
@@ -32,7 +30,7 @@ pnpm build
 cargo run --release -p app
 ```
 
-Scan the QR code in the idle Mac window, or open the displayed address on port `8095` and enter the eight-digit pairing code. A paired browser can play media, manage the queue and make requests.
+The release executable is `target/release/Lichtsaal`. Scan the QR code in the idle Mac window, or open the displayed address on port `8095` and enter the eight-digit pairing code. A paired browser can play media, manage the queue and make requests.
 
 For settings, press **P** while the Mac player is idle. Enter the ten-digit administrator code under **Settings** on the phone. Press **P** again to hide it. The headless server prints both codes in the terminal.
 
@@ -69,7 +67,7 @@ As you scroll through Library, Requests or YouTube, the Mac shows the focused ti
 To run without a window, for example with Kodi as the player:
 
 ```sh
-cargo run --release -p kodiyt
+cargo run --release -p lichtsaal-server
 ```
 
 ## Working on it
@@ -99,16 +97,19 @@ The tests use local fixtures. Several Rust integration tests bind loopback socke
 
 Everything works without configuration. These environment variables override the defaults:
 
-| Variable              | Default                                       | Purpose                                       |
-| --------------------- | --------------------------------------------- | --------------------------------------------- |
-| `HOST`                | `0.0.0.0`                                     | Address the remote is served on               |
-| `PORT`                | `8095`                                        | Port the remote is served on                  |
-| `KODIYT_DATA_DIR`     | `~/Library/Application Support/KodiYT-Remote` | Settings, database, sign-ins (kept private)   |
-| `KODIYT_MEDIA_ROOT`   | `~/Movies/KodiYT`                             | Downloads and the library, on one filesystem  |
-| `KODIYT_UI_DIR`       | `dist`                                        | Built remote page to serve                    |
-| `MPV_LIB_DIR`         | Homebrew's library folder                     | Where `libmpv` is found at build time         |
-| `YT_DLP_BIN`          | `yt-dlp`                                      | yt-dlp executable                             |
-| `KODIYT_VIDEO_OUTPUT` | Automatic                                     | Set to `image` to bypass macOS Metal surfaces |
+| Variable                   | Default                                   | Purpose                                       |
+| -------------------------- | ----------------------------------------- | --------------------------------------------- |
+| `HOST`                     | `0.0.0.0`                                 | Address the remote is served on               |
+| `PORT`                     | `8095`                                    | Port the remote is served on                  |
+| `LICHTSAAL_DATA_DIR`       | `~/Library/Application Support/Lichtsaal` | Settings, database, sign-ins (kept private)   |
+| `LICHTSAAL_MEDIA_ROOT`     | `~/Movies/Lichtsaal`                      | Downloads and the library, on one filesystem  |
+| `LICHTSAAL_UI_DIR`         | `dist`                                    | Built remote page to serve                    |
+| `LICHTSAAL_MEDIA_BASE_URL` | Local server URL                          | Media service health check                    |
+| `MPV_LIB_DIR`              | Homebrew's library folder                 | Where `libmpv` is found at build time         |
+| `YT_DLP_BIN`               | `yt-dlp`                                  | yt-dlp executable                             |
+| `LICHTSAAL_VIDEO_OUTPUT`   | Automatic                                 | Set to `image` to bypass macOS Metal surfaces |
+
+On upgrade, Lichtsaal reuses existing settings, browser profiles and media folders in place when the corresponding new folder is absent. If both exist, Lichtsaal uses its own folder and leaves the other untouched. Explicit environment overrides take priority. Older `KODIYT_*` overrides still work when the corresponding `LICHTSAAL_*` value is unset. Paired browsers retain access until their credentials expire.
 
 The Mac renders libmpv frames on a worker. For even frame sizes it tries a VideoToolbox transfer into pooled Metal-compatible surfaces. The image fallback works without that transfer. This still involves a software render and a copy.
 
@@ -128,7 +129,7 @@ crates/releasekit   Release name parsing, scoring and source lookups
 crates/torrent      Download engine
 crates/tunnel       WireGuard tunnel
 crates/vpnnet       Networking that can only go through the tunnel
-crates/server       Ties it together; the `kodiyt` binary without a window
+crates/server       Ties it together; the `lichtsaal-server` binary without a window
 src/                The remote (Vue)
 ```
 

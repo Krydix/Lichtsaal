@@ -22,7 +22,7 @@ dev:
 
 # Without a window, for example with Kodi as the player.
 server: ui
-	$(CARGO) run --release -p kodiyt
+	$(CARGO) run --release -p lichtsaal-server
 
 test:
 	$(PNPM) test

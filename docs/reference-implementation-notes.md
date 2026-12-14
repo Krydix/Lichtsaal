@@ -1,6 +1,6 @@
 # Reference implementation notes
 
-This project uses a set of locally checked-out media applications as behavioral references. The goal is to preserve proven product and workflow semantics while implementing the behavior independently in KodiYT-Remote's Go/Vue architecture.
+This project uses a set of locally checked-out media applications as behavioral references. The goal is to preserve proven product and workflow semantics while implementing the behavior independently in Lichtsaal's Go/Vue architecture.
 
 ## License boundary
 
@@ -14,11 +14,11 @@ The following local reference areas were inspected:
 - Sonarr V5 `ReleaseController.cs`: manual acquisition resolves a server-known release result instead of trusting an arbitrary client download URL.
 - Radarr `PendingReleaseService.cs`: pending work remains visible with a reason rather than disappearing behind a generic error.
 - Radarr and Sonarr `DownloadService.cs`: download-client availability is an explicit gate and provider failures are observable.
-- KodiYT-Remote `internal/vpn`: the existing fail-closed gate requires a healthy tunnel and verified firewall before network work may proceed.
+- Lichtsaal `internal/vpn`: the existing fail-closed gate requires a healthy tunnel and verified firewall before network work may proceed.
 
-KodiYT-Remote rebuilds those ideas as follows:
+Lichtsaal rebuilds those ideas as follows:
 
-| Behavior                    | KodiYT-Remote implementation                                                                                                                                         |
+| Behavior                    | Lichtsaal implementation                                                                                                                                             |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Select only a known result  | `POST /requests/{id}/releases/{candidateId}/select` accepts an opaque persisted candidate ID. Download URLs remain encrypted and server-side.                        |
 | Reject unsafe/manual input  | Selection has no request body and a rejected candidate cannot be selected. The candidate must belong to the request.                                                 |
@@ -31,12 +31,12 @@ KodiYT-Remote rebuilds those ideas as follows:
 
 ## Slice: Gluetun deployment gate and application settings
 
-The local `mediaApps` references do not contain a Gluetun checkout. This slice therefore uses Gluetun's public control, health, and shared-network contracts as an external integration boundary and keeps the implementation native to KodiYT-Remote.
+The local `mediaApps` references do not contain a Gluetun checkout. This slice therefore uses Gluetun's public control, health, and shared-network contracts as an external integration boundary and keeps the implementation native to Lichtsaal.
 
-| Behavior                         | KodiYT-Remote implementation                                                                                                                    |
+| Behavior                         | Lichtsaal implementation                                                                                                                        |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | Share the enforced network path  | The Compose override runs `media-backend` with `network_mode: service:gluetun`; only Gluetun receives `NET_ADMIN` and `/dev/net/tun`.           |
-| Prove the safe deployment shape  | VPN enablement requires the deployment-only `KODIYT_VPN_SHARED_NAMESPACE=1` marker and loopback-only control and health URLs.                   |
+| Prove the safe deployment shape  | VPN enablement requires an explicit shared network namespace marker and loopback-only control and health URLs.                                  |
 | Keep the gate fail-closed        | The gate opens only while Gluetun reports `running`, its health endpoint succeeds, and the shared-namespace firewall boundary remains attested. |
 | Protect control credentials      | API-key or basic credentials are encrypted in SQLite and represented only by `hasCredential` in API responses.                                  |
 | Make recovery automatic          | A controller event closes the gate on degradation; a later gate-open event immediately wakes persisted acquisition jobs.                        |
@@ -51,9 +51,9 @@ The following local reference areas were inspected:
 - Radarr `DownloadProcessingService.cs`: completion/import processing is a later workflow boundary rather than part of the initial add operation.
 - The local `anacrolix/torrent` checkout and tagged v1.61 API: client lifecycle, magnet/metainfo attachment, file priorities, stats, and teardown.
 
-KodiYT-Remote rebuilds those ideas as follows:
+Lichtsaal rebuilds those ideas as follows:
 
-| Behavior                    | KodiYT-Remote implementation                                                                                                                                                                  |
+| Behavior                    | Lichtsaal implementation                                                                                                                                                                      |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Keep jobs short and durable | The acquisition job persists intent and attaches the torrent. A separate supervisor owns metadata wait, progress snapshots, restart restoration, and seeding.                                 |
 | Enforce the VPN lifecycle   | No anacrolix client exists while the gate is closed. Every close transition cancels metadata HTTP and closes the complete client; reopening creates a new client and restores SQLite intents. |
@@ -70,9 +70,9 @@ The following local reference areas were inspected:
 - Radarr `MovieFileMovingService.cs` and `DiskTransferService.cs`: build library names separately, make collisions explicit, and attempt hardlink transfer without moving a seeding source.
 - Sonarr `DownloadedEpisodesImportService.cs` and `EpisodeFileMovingService.cs`: map episode identities into show/season paths and treat multi-file episode imports as one planned operation.
 
-KodiYT-Remote rebuilds those ideas as follows:
+Lichtsaal rebuilds those ideas as follows:
 
-| Behavior                       | KodiYT-Remote implementation                                                                                                                                                                                 |
+| Behavior                       | Lichtsaal implementation                                                                                                                                                                                     |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Persist before filesystem work | SQLite stores the import state, private source/destination paths, checksum plan, and per-file link state before library publication.                                                                         |
 | Verify selected payloads       | Only complete, selected, regular video files are accepted. Source containment is revalidated and SHA-256 is checked again immediately before linking.                                                        |

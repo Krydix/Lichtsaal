@@ -2,7 +2,7 @@
 
 ## Product boundary
 
-KodiYT-Remote becomes one application with three peer experiences: YouTube, the existing Kodi library, and media requests. The Go backend is a modular monolith so the browser, future MCP server, schedulers, and tests all call the same application services instead of reimplementing policy.
+Lichtsaal becomes one application with three peer experiences: YouTube, the existing Kodi library, and media requests. The Go backend is a modular monolith so the browser, future MCP server, schedulers, and tests all call the same application services instead of reimplementing policy.
 
 The first supported acquisition engine is BitTorrent through `anacrolix/torrent`. Indexers, scoring, naming, importing, VPN control, and retention stay behind ports so they can be tested independently and replaced without changing request semantics.
 
@@ -12,7 +12,7 @@ The application manages media the user is authorized to access. Reference projec
 
 | Capability                   | Primary behavior references                  | Principle to adopt                                                                                    |
 | ---------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Request UX                   | Seerr, KodiYT-Remote                         | Movie/show separation, clear availability and request state, one-click defaults with optional control |
+| Request UX                   | Seerr, Lichtsaal                             | Movie/show separation, clear availability and request state, one-click defaults with optional control |
 | Monitoring and lifecycle     | Sonarr, Radarr, Lidarr, Readarr              | Explicit state machines, durable commands, retries, history, profiles, predictable naming             |
 | Indexer integration          | Prowlarr, Jackett                            | Torznab-style normalized results and per-indexer health/backoff                                       |
 | Release parsing and choice   | Sonarr, Radarr, guessit, FlexGet             | Parse first, score deterministically, keep a human-readable decision trace                            |
