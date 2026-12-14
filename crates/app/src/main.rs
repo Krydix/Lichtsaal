@@ -38,6 +38,22 @@ fn lan_address() -> String {
         .unwrap_or_else(|| "localhost".into())
 }
 
+/// The app also runs directly from Cargo, without a macOS application bundle.
+#[cfg(target_os = "macos")]
+fn set_dock_icon() {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let Some(main_thread) = MainThreadMarker::new() else { return };
+    let data = NSData::with_bytes(include_bytes!("dock.png"));
+    if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) {
+        let app = NSApplication::sharedApplication(main_thread);
+        // SAFETY: AppKit requires a non-nil image and main-thread access.
+        unsafe { app.setApplicationIconImage(Some(&icon)) };
+    }
+}
+
 fn main() {
     // A file named on the command line may be relative to where the app was started.
     let file = std::env::args().nth(1).map(|file| match std::fs::canonicalize(&file) {
@@ -80,6 +96,8 @@ fn main() {
 
     let scene = backend.as_ref().map(|(runtime, server)| browse::start(runtime, server));
     application().run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        set_dock_icon();
         let bounds = Bounds::centered(None, size(px(1120.0), px(680.0)), cx);
         let (player, notice, address) = (player.clone(), notice.clone(), address.clone());
         cx.open_window(
