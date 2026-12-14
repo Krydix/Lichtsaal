@@ -1,11 +1,12 @@
 //! Video surface plus transport controls for the built-in player.
 
 use crate::frames::{self, Picture, Update};
-use std::sync::Arc;
+use crate::pairing::{self, Camera, Card};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage, Window, div, img,
+    Context, Div, StyledImage, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage, Window, div, img,
     prelude::*, px, rgb, rgba,
 };
 use image::{Frame, RgbaImage};
@@ -28,7 +29,9 @@ pub struct PlayerView {
     address: Option<String>,
     codes: Option<(String, String)>,
     show_admin: bool,
-    projector: crate::pairing::Projector,
+    projector: pairing::Projector,
+    camera: Camera,
+    projecting: Arc<AtomicBool>,
     scene: crate::browse::Scene,
     painted_art: Vec<Arc<RenderImage>>,
     /// QR code of `address`, for opening the remote on a phone.
@@ -106,9 +109,10 @@ impl PlayerView {
             })
             .detach();
         }
+        let projecting = Arc::new(AtomicBool::new(true));
         let mut error = error;
         if let Some(output) = player.clone() {
-            match frames::start(output) {
+            match frames::start(output, projecting.clone()) {
                 Ok(mut updates) => cx
                     .spawn(async move |view, cx| {
                         while updates.changed().await.is_ok() {
@@ -138,6 +142,8 @@ impl PlayerView {
             codes,
             show_admin: false,
             projector: Default::default(),
+            camera: Camera::Home,
+            projecting,
             scene: Default::default(),
             painted_art: Vec::new(),
             code,
@@ -285,6 +291,20 @@ impl PlayerView {
     }
 }
 
+fn video(picture: &Picture, mono: f32) -> Div {
+    let frame = div().relative().size_full().bg(rgb(0x000000));
+    match picture {
+        #[cfg(target_os = "macos")]
+        Picture::Metal(surface) => frame.child(gpui::surface(surface.0.clone()).size_full()),
+        Picture::Image(data) => {
+            let layer = || img(data.clone()).size_full().object_fit(ObjectFit::Contain);
+            frame.child(layer().grayscale(mono == 1.)).when(mono > 0. && mono < 1., |d| {
+                d.child(layer().absolute().inset_0().grayscale(true).opacity(mono))
+            })
+        }
+    }
+}
+
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Minimized windows may skip many scene updates. Retain only artwork
@@ -324,11 +344,36 @@ impl Render for PlayerView {
             self.hide_pointer(window);
         }
 
-        // A later invitation or return from playback should be immediately scannable.
-        if state.active || self.scene.next.is_some() || self.show_admin || self.scene.display.phones > 0 || self.scene.display.invite {
+        let display = &self.scene.display;
+        let shared = display.browse.as_deref().filter(|_| {
+            !state.active && !self.show_admin && self.scene.next.is_none() && display.phones > 0
+        });
+        let live = self.latest.picture.is_some() || shared.is_some();
+        let size = window.viewport_size();
+        let (w, h) = (f32::from(size.width), f32::from(size.height));
+        let reduced = cx.reduce_motion() || ((!live || !matches!(self.camera, Camera::Inside)) && pairing::reduce_motion());
+        // Presence alone stays at home. A stream needs a picture, regardless of duration.
+        let view = if live {
+            pairing::View::Live
+        } else if state.active || self.scene.next.is_some() || self.show_admin {
+            pairing::View::Hold
+        } else {
+            pairing::View::Home
+        };
+        let shot = self.camera.update(view, Instant::now(), w, h, reduced);
+        self.projecting.store(!matches!(self.camera, Camera::Inside) && !reduced, Ordering::Relaxed);
+        if shot.is_some() {
+            window.request_animation_frame();
+        }
+        let (width, height, mono) = shot.map_or((w, h, 0.), |s| (s.width, s.height, s.mono));
+        if state.active || self.scene.next.is_some() || self.show_admin || display.phones > 0 || display.invite {
             self.projector.skip_intro();
         }
+        // Keep transport available for audio-only playback on the home screen.
+        let show_bar = state.active && self.bar_visible && shot.is_none()
+            && (!matches!(self.camera, Camera::Home) || (state.duration > 0. && state.width == 0));
         let stage = div()
+            .relative()
             .size_full()
             .flex()
             .items_center()
@@ -336,35 +381,39 @@ impl Render for PlayerView {
             .bg(rgb(0x000000))
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::stage_click));
-        let stage = match (&self.latest.picture, &self.error) {
-            #[cfg(target_os = "macos")]
-            (Some(Picture::Metal(frame)), _) => stage.child(gpui::surface(frame.0.clone()).size_full()),
-            (Some(Picture::Image(frame)), _) => stage.child(img(frame.clone()).size_full().object_fit(ObjectFit::Contain)),
-            (None, Some(error)) => stage.child(div().text_color(rgb(0xff8a80)).child(error.clone())),
-            // Sound without a picture: say what is playing rather than waiting for a frame.
-            (None, None) if state.active && state.duration > 0.0 => stage.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_2()
-                    .px_8()
-                    .child(div().text_2xl().text_color(rgb(0xe6e8ec)).child(state.title.clone()))
-                    .child(div().text_color(rgb(0x8a8f98)).child(if state.paused { "Paused" } else { "Playing" })),
-            ),
-            (None, None) if state.active => stage.child(div().text_color(rgb(0x8a8f98)).child("Loading…")),
-            (None, None) if self.scene.next.is_some() => {
+        let project = |content| match shot {
+            Some(s) => s.compose(content),
+            None => content,
+        };
+        let stage = match (&self.latest.picture, &self.error, shared) {
+            (Some(picture), _, _) => stage.child(project(video(picture, mono))),
+            (_, Some(error), _) => stage.child(div().text_color(rgb(0xff8a80)).child(error.clone())),
+            (_, _, Some(page)) => {
                 self.painted_art = self.scene.images.values().cloned().collect();
-                stage.child(self.scene.render_next(self.scene.next.as_ref().unwrap(), window))
+                stage.child(project(self.scene.render(page, width, height, mono)))
             }
-            (None, None) if !self.show_admin && self.scene.display.phones > 0 && !self.scene.display.invite => {
+            _ if state.active => {
+                let status = if state.paused { "Paused" } else if state.duration > 0. && state.width == 0 { "Playing" } else { "Loading…" };
+                if matches!(self.camera, Camera::Home) {
+                    stage.child(self.projector.render(window, Card::Waiting { title: &state.title, status }, reduced))
+                } else {
+                    stage.child(div().flex().flex_col().items_center().gap_2().px_8()
+                        .child(div().text_2xl().text_color(rgb(0xe6e8ec)).child(state.title.clone()))
+                        .child(div().text_color(rgb(0x8a8f98)).child(status)))
+                }
+            }
+            _ if let Some(next) = &self.scene.next => {
                 self.painted_art = self.scene.images.values().cloned().collect();
-                stage.child(self.scene.render(window))
+                stage.child(self.scene.render_next(next, window))
             }
-            (None, None) if !self.show_admin && let (Some(qr), Some((remote, _)), Some(url)) = (&self.code, &self.codes, &self.address) => {
-                stage.child(self.projector.render(window, qr.clone(), remote, url, cx.reduce_motion()))
+            _ if !self.show_admin && display.phones > 0 && !display.invite => {
+                stage.child(self.projector.render(window, Card::Connected(display.phones), reduced))
             }
-            (None, None) => stage.child(
+            _ if !self.show_admin && let (Some(qr), Some((remote, _)), Some(url)) = (&self.code, &self.codes, &self.address) => {
+                let card = Card::Pair { code: qr.clone(), remote, address: url };
+                stage.child(self.projector.render(window, card, reduced))
+            }
+            _ => stage.child(
                 div()
                     .flex()
                     .flex_col()
@@ -446,8 +495,8 @@ impl Render for PlayerView {
             .on_mouse_move(cx.listener(Self::pointer_moved))
             .child(stage)
             .children(notice)
-            .children((state.active && self.bar_visible).then_some(bar))
-            .children((state.active && self.scene.display.invite).then(|| {
+            .children(show_bar.then_some(bar))
+            .children(((state.active || shared.is_some()) && display.invite).then(|| {
                 div()
                     .absolute()
                     .top_4()

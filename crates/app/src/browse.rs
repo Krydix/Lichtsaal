@@ -1,8 +1,8 @@
 //! Native, widescreen companion to the phone's media browser.
-use gpui::{Div, FontWeight, ObjectFit, RenderImage, Window, div, img, prelude::*, px, rgb};
+use gpui::{StyledImage, Div, FontWeight, ObjectFit, RenderImage, Window, div, img, prelude::*, px, rgb};
 use kodiyt_server::{
     Server,
-    screen::{Card, Display},
+    screen::{Browse, Card, Display},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -195,6 +195,15 @@ fn next_card(next: &gateway::NextEpisode) -> Card {
     Card { title: next.title.clone(), meta: next.meta.clone(), art: next.art.clone(), ..Default::default() }
 }
 
+// Restore the TV palette as the camera passes through the screen.
+fn tint(color: u32, mono: f32) -> u32 {
+    if mono == 0. { return color; }
+    let [_, r, g, b] = color.to_be_bytes();
+    let grey = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+    let channel = |x: u8| (x as f32 + (grey - x as f32) * mono).round() as u8;
+    u32::from_be_bytes([0, channel(r), channel(g), channel(b)])
+}
+
 impl Scene {
     pub fn respond(&self, play: bool) {
         if let (Some(next), Some(answer)) = (&self.next, &self.answer) {
@@ -232,7 +241,7 @@ impl Scene {
                 .gap_6()
                 .rounded_xl()
                 .bg(rgb(0x171b20))
-                .child(self.art(&next_card(next), 288. * u, 162. * u))
+                .child(self.art(&next_card(next), 288. * u, 162. * u, 0.))
                 .child(
                     div()
                         .flex()
@@ -249,38 +258,39 @@ impl Scene {
         )
     }
 
-    fn art(&self, card: &Card, w: f32, h: f32) -> Div {
+    fn art(&self, card: &Card, w: f32, h: f32, mono: f32) -> Div {
         let mut panel = div()
             .flex_none()
             .w(px(w))
             .h(px(h))
+            .relative()
             .rounded_lg()
             .overflow_hidden()
-            .bg(rgb(0x202530))
+            .bg(rgb(tint(0x202530, mono)))
             .flex()
             .items_center()
             .justify_center();
         if let Some(image) = self.images.get(&card.art) {
-            panel = panel.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover));
+            let layer = || img(image.clone()).size_full().object_fit(ObjectFit::Cover);
+            panel = panel.child(layer().grayscale(mono == 1.)).when(mono > 0. && mono < 1., |d| {
+                d.child(layer().absolute().inset_0().grayscale(true).opacity(mono))
+            });
         } else {
             panel = panel.child(
-                label(card.title.chars().next().unwrap_or('K').to_string(), h * 0.32, 0x596275).font_weight(FontWeight::BOLD),
+                label(card.title.chars().next().unwrap_or('K').to_string(), h * 0.32, tint(0x596275, mono)).font_weight(FontWeight::BOLD),
             );
         }
         panel
     }
 
-    pub fn render(&self, window: &Window) -> Div {
-        let size = window.viewport_size();
-        let w = f32::from(size.width);
-        let h = f32::from(size.height);
+    pub fn render(&self, page: &Browse, w: f32, h: f32, mono: f32) -> Div {
         let u = (w / 1120.).min(h / 630.);
         let count = self.display.phones;
         let mut body = div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x0d1017))
+            .bg(rgb(tint(0x0d1017, mono)))
             .px(px(52. * u))
             .py(px(36. * u))
             .child(
@@ -289,8 +299,8 @@ impl Scene {
                     .flex()
                     .items_center()
                     .gap(px(14. * u))
-                    .child(label("Lichtsaal", 24. * u, PAPER).font_weight(FontWeight::BOLD))
-                    .child(label("●  WATCH TOGETHER", 14. * u, RED).font_weight(FontWeight::SEMIBOLD))
+                    .child(label("Lichtsaal", 24. * u, tint(PAPER, mono)).font_weight(FontWeight::BOLD))
+                    .child(label("●  WATCH TOGETHER", 14. * u, tint(RED, mono)).font_weight(FontWeight::SEMIBOLD))
                     .child(div().flex_1())
                     .child(label(
                         if count == 1 {
@@ -299,30 +309,9 @@ impl Scene {
                             format!("{count} remotes connected")
                         },
                         16. * u,
-                        SOFT,
+                        tint(SOFT, mono),
                     )),
             );
-        let Some(page) = &self.display.browse else {
-            return body.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .gap(px(18. * u))
-                    .child(label("What should we watch?", 54. * u, PAPER).font_weight(FontWeight::BOLD))
-                    .child(label(
-                        "Tap the screen icon on your phone and choose “Show on TV”.",
-                        23. * u,
-                        SOFT,
-                    ))
-                    .child(label(
-                        "To invite someone, open the same menu and show the QR code.",
-                        18. * u,
-                        SOFT,
-                    )),
-            );
-        };
         let Some(hero) = page.cards.first() else {
             return body.child(
                 div().flex_1().flex().items_center().child(
@@ -333,7 +322,7 @@ impl Scene {
                             &page.section
                         },
                         40. * u,
-                        PAPER,
+                        tint(PAPER, mono),
                     )
                     .font_weight(FontWeight::SEMIBOLD),
                 ),
@@ -354,20 +343,20 @@ impl Scene {
             .flex_col()
             .gap(px(10. * u))
             .child(
-                label(page.section.clone(), 18. * u, RED)
+                label(page.section.clone(), 18. * u, tint(RED, mono))
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
-                label(hero.title.clone(), title_size * u, PAPER)
+                label(hero.title.clone(), title_size * u, tint(PAPER, mono))
                     .font_weight(FontWeight::BOLD)
                     .line_clamp(2),
             )
             .when(!hero.meta.is_empty(), |d| {
-                d.child(label(hero.meta.clone(), 18. * u, SOFT).line_clamp(2))
+                d.child(label(hero.meta.clone(), 18. * u, tint(SOFT, mono)).line_clamp(2))
             })
             .when(!hero.description.is_empty(), |d| {
-                d.child(label(hero.description.clone(), 20. * u, 0xd4d8e1).line_clamp(if has_row { 4 } else { 7 }))
+                d.child(label(hero.description.clone(), 20. * u, tint(0xd4d8e1, mono)).line_clamp(if has_row { 4 } else { 7 }))
             });
         body = body.child(
             div()
@@ -376,7 +365,7 @@ impl Scene {
                 .flex()
                 .items_center()
                 .gap(px(40. * u))
-                .child(self.art(hero, aw * u, ah * u))
+                .child(self.art(hero, aw * u, ah * u, mono))
                 .child(copy),
         );
         if has_row {
@@ -395,8 +384,8 @@ impl Scene {
                         .flex_col()
                         .w(px(cw))
                         .gap(px(6. * u))
-                        .child(self.art(c, cw, ch))
-                        .child(label(c.title.clone(), 15. * u, PAPER).truncate())
+                        .child(self.art(c, cw, ch, mono))
+                        .child(label(c.title.clone(), 15. * u, tint(PAPER, mono)).truncate())
                 }));
             body = body.child(
                 div()
@@ -404,7 +393,7 @@ impl Scene {
                     .flex_col()
                     .gap(px(10. * u))
                     .child(
-                        label(if page.detail { "Episodes" } else { "More to explore" }, 16. * u, SOFT)
+                        label(if page.detail { "Episodes" } else { "More to explore" }, 16. * u, tint(SOFT, mono))
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(row),

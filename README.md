@@ -51,12 +51,16 @@ For settings, press **P** while the Mac player is idle. Enter the ten-digit admi
 
 ### Watch together
 
-The idle Mac window shows a pairing QR code when no phones are connected. A silent projector countdown plays once at startup. Invitations and Macs with Reduce Motion enabled go straight to the code. Open the remote on a phone, tap the screen icon at the top left, and choose **Show on TV**. As you scroll through Library, Requests or YouTube, the Mac shows the focused title and nearby picks. Open a movie or series for the synopsis and episodes. The TV uses a native Rust layout. Settings, typed search text and private account controls stay on the phone.
+The projector is the Mac home screen. A silent countdown plays once at startup, then the QR code appears. Pairing replaces it with “What should we watch?” and a live count of connected remotes. Everyone can browse privately.
+
+To share, tap the screen icon on the phone and choose **Show on TV**. Sharing or starting a video from home brings the live picture onto the cinema screen in black and white. The camera moves through the theatre as color returns. Streams wait for their first frame. Reduce Motion skips the animation.
+
+As you scroll through Library, Requests or YouTube, the Mac shows the focused title and nearby picks. Open a movie or series for the synopsis and episodes. The TV uses a native Rust layout. Settings, typed search text and private account controls stay on the phone.
 
 - Any paired phone can choose **Take over TV**. Only the current presenter shares browsing. Everyone keeps playback controls.
 - Choose **Stop sharing** to browse privately. Closing the page releases the screen. A disconnected or backgrounded phone times out after about 16 seconds.
 - Choose **Show QR code to invite someone** in the same menu. The code hides after pairing or 60 seconds. You can also hide it manually.
-- Video takes priority over browsing. A requested invite appears in the corner during playback.
+- Video takes priority over browsing. An invitation appears in the corner during sharing or playback.
 
 ### Headless server
 

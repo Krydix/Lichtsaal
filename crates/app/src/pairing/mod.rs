@@ -1,5 +1,23 @@
 //! The projector is only scenery. The sharp, opaque QR is the same session
 //! image used for an in-playback invitation and never enters the artwork.
+mod camera;
+mod layers;
+pub use camera::{Camera, View};
+pub use layers::prepare;
+
+pub enum Card<'a> {
+    Pair {
+        code: Arc<RenderImage>,
+        remote: &'a str,
+        address: &'a str,
+    },
+    Connected(usize),
+    Waiting {
+        title: &'a str,
+        status: &'a str,
+    },
+}
+
 use gpui::{
     Div, FontWeight, RenderImage, TimedTransformation, Transformation, Window, div, img, point,
     prelude::*, px, radians, rgb, svg,
@@ -70,7 +88,7 @@ fn plate(bytes: &[u8]) -> Arc<RenderImage> {
 }
 
 #[cfg(target_os = "macos")]
-fn reduce_motion() -> bool {
+pub fn reduce_motion() -> bool {
     // SAFETY: render runs on the main thread. NSWorkspace returns its shared
     // singleton and the accessibility preference is a BOOL property.
     unsafe {
@@ -81,7 +99,7 @@ fn reduce_motion() -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn reduce_motion() -> bool {
+pub fn reduce_motion() -> bool {
     false
 }
 
@@ -161,6 +179,50 @@ impl Layout {
         })
     }
 
+    fn transport(self, stage: Div, motion: bool) -> Div {
+        stage
+            .child(self.film(&SUPPLY, motion))
+            .child(self.film(&TAKE_UP, motion))
+            .child(self.reel(221., 321., 116., SUPPLY.roll, motion))
+            .child(self.reel(409., 363., 75., TAKE_UP.roll, motion))
+    }
+
+    fn intertitle(self, count: usize) -> Div {
+        let u = self.0;
+        let status = if count == 1 {
+            "1 remote connected".to_owned()
+        } else {
+            format!("{count} remotes connected")
+        };
+        let serif = |y, text| {
+            self.label(y, 94., text)
+                .font_family("Bodoni 72")
+                .font_weight(FontWeight::BOLD)
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                svg()
+                    .data(include_bytes!("intertitle.svg"))
+                    .absolute()
+                    .left(px((CENTER - 320.) * u))
+                    .top(px(165. * u))
+                    .w(px(640. * u))
+                    .h(px(504. * u))
+                    .text_color(rgb(0x282828)),
+            )
+            .child(
+                self.label(168., 23., "L I C H T S A A L")
+                    .font_family("Futura"),
+            )
+            .child(serif(300., "What should"))
+            .child(serif(394., "we watch?"))
+            .child(self.label(537., 34., status).font_family("Futura"))
+            .child(self.label(600., 25., "Tap the screen icon and choose “Show on TV”."))
+            .child(self.label(668., 20., "◆"))
+    }
+
     fn leader(self, frame: u32) -> Div {
         let step = frame - 10;
         let dial = |data: &[u8]| {
@@ -205,38 +267,49 @@ impl Projector {
         frame.min(READY)
     }
 
-    pub fn render(
-        &mut self,
-        window: &Window,
-        code: Arc<RenderImage>,
-        remote: &str,
-        address: &str,
-        reduced: bool,
-    ) -> Div {
+    pub fn render(&mut self, window: &Window, card: Card<'_>, reduced: bool) -> Div {
         let size = window.viewport_size();
         let layout = Layout::fit(f32::from(size.width), f32::from(size.height));
         let u = layout.0;
-        let motion = !reduced && !reduce_motion();
+        let motion = !reduced;
         if !motion || u < 0.5 {
             self.skip_intro();
         }
         let frame = self.frame(Instant::now());
-        let manual = format!("Pair with {remote}   ·   P for admin code");
+
         if u < 0.5 {
             // In a narrow window the projection would be too small to scan.
             let side = (f32::from(size.height) - 106.)
                 .min(f32::from(size.width) - 20.)
                 .clamp(72., 260.);
-            return div()
+            let compact = div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap_1()
                 .text_color(rgb(0xeeeeee))
-                .child(div().text_lg().child("Lichtsaal"))
-                .child(img(code).size(px(side)))
-                .child(div().text_sm().child(manual))
-                .child(div().text_xs().child(address.to_owned()));
+                .child(div().text_lg().child("Lichtsaal"));
+            return match card {
+                Card::Pair {
+                    code,
+                    remote,
+                    address,
+                } => compact
+                    .child(img(code).size(px(side)))
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(format!("Pair with {remote}   ·   P for admin code")),
+                    )
+                    .child(div().text_xs().child(address.to_owned())),
+                Card::Connected(n) => compact
+                    .child("What should we watch?")
+                    .child(format!("Connected remotes · {n}"))
+                    .child("Choose “Show on TV” on your phone."),
+                Card::Waiting { title, status } => {
+                    compact.child(title.to_owned()).child(status.to_owned())
+                }
+            };
         }
         if frame < READY {
             window.request_animation_frame();
@@ -251,11 +324,9 @@ impl Projector {
             .when(exposure < 1., |d| {
                 d.child(img(DARK.clone()).absolute().size_full())
             })
-            .child(img(LIT.clone()).absolute().size_full().opacity(exposure))
-            .child(layout.film(&SUPPLY, motion))
-            .child(layout.film(&TAKE_UP, motion))
-            .child(layout.reel(221., 321., 116., SUPPLY.roll, motion))
-            .child(layout.reel(409., 363., 75., TAKE_UP.roll, motion))
+            .child(img(LIT.clone()).absolute().size_full().opacity(exposure));
+        let stage = layout
+            .transport(stage, motion)
             .when(motion && frame >= 8, |d| {
                 d.child(
                     svg()
@@ -278,6 +349,31 @@ impl Projector {
         if frame < READY {
             return stage.when((10..58).contains(&frame), |d| d.child(layout.leader(frame)));
         }
+        let (code, remote, address) = match card {
+            Card::Connected(n) => return stage.child(layout.intertitle(n)),
+            Card::Waiting { title, status } => {
+                return stage
+                    .child(
+                        layout
+                            .label(230., 36., "L I C H T S A A L")
+                            .font_family("Futura"),
+                    )
+                    .child(
+                        layout
+                            .label(390., 54., title)
+                            .font_family("Bodoni 72")
+                            .font_weight(FontWeight::BOLD)
+                            .truncate(),
+                    )
+                    .child(layout.label(565., 33., status).font_family("Futura"));
+            }
+            Card::Pair {
+                code,
+                remote,
+                address,
+            } => (code, remote, address),
+        };
+        let manual = format!("Pair with {remote}   ·   P for admin code");
         let side = (380. * u).round();
         stage
             .child(
@@ -373,6 +469,7 @@ mod tests {
             include_bytes!("hand.svg"),
             include_bytes!("beam.svg"),
             include_bytes!("film.svg"),
+            include_bytes!("intertitle.svg"),
         ] {
             let svg = renderer.parse_svg(part).unwrap();
             let image = renderer.render_parsed(&svg, 1.0).unwrap();

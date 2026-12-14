@@ -4,7 +4,7 @@ use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use player::{Player, PlayerState};
 use std::{
-    sync::{Arc, mpsc},
+    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc},
     time::Duration,
 };
 use tokio::sync::watch;
@@ -33,9 +33,11 @@ struct Renderer {
 }
 
 impl Renderer {
-    fn draw(&mut self, player: &Player, width: usize, height: usize) -> anyhow::Result<Option<Picture>> {
+    fn draw(&mut self, player: &Player, width: usize, height: usize, _projecting: bool) -> anyhow::Result<Option<Picture>> {
         #[cfg(target_os = "macos")]
-        if !self.fallback && width.is_multiple_of(2) && height.is_multiple_of(2) {
+        // GPUI can desaturate images, but not NV12 surfaces. Use the existing
+        // image path only while entering a film, then resume pooled surfaces.
+        if !_projecting && !self.fallback && width.is_multiple_of(2) && height.is_multiple_of(2) {
             let result = (|| {
                 if self.transfer.as_ref().map(|t| t.size) != Some((width, height)) {
                     self.transfer = Some(crate::surface::Transfer::new(width, height)?);
@@ -60,7 +62,7 @@ impl Renderer {
     }
 }
 
-pub fn start(player: Player) -> anyhow::Result<watch::Receiver<Update>> {
+pub fn start(player: Player, projecting: Arc<AtomicBool>) -> anyhow::Result<watch::Receiver<Update>> {
     let (wake, signals) = mpsc::sync_channel(1);
     let events = wake.clone();
     player.enable_video(move || {
@@ -77,16 +79,25 @@ pub fn start(player: Player) -> anyhow::Result<watch::Receiver<Update>> {
             renderer.fallback = std::env::var("KODIYT_VIDEO_OUTPUT").as_deref() == Ok("image");
         }
         let mut update = Update::default();
+        let mut first_frame = None;
         while !send.is_closed() {
             let state = player.playback();
             let size = (state.width.clamp(0, 7680) as usize, state.height.clamp(0, 4320) as usize);
             let mut changed = state != update.state;
             if !state.active || size.0 == 0 || size.1 == 0 {
+                if !state.active {
+                    first_frame = None;
+                }
                 changed |= update.picture.take().is_some();
                 player.discard_frame();
             } else if player.has_new_frame() {
-                match renderer.draw(&player, size.0, size.1) {
+                // A minimized window may stop rendering mid-transition. Bound the
+                // image path even when the UI cannot signal the end of the move.
+                let entering = projecting.load(Ordering::Relaxed)
+                    && first_frame.is_none_or(|t: std::time::Instant| t.elapsed() < Duration::from_secs(2));
+                match renderer.draw(&player, size.0, size.1, entering) {
                     Ok(Some(picture)) => {
+                        first_frame.get_or_insert_with(std::time::Instant::now);
                         update.picture = Some(picture);
                         changed = true;
                     }
@@ -129,7 +140,8 @@ mod tests {
         }
         assert!(status.unwrap().success());
         let player = Player::new().unwrap();
-        let receiver = start(player.clone()).unwrap();
+        let projecting = Arc::new(AtomicBool::new(true));
+        let receiver = start(player.clone(), projecting.clone()).unwrap();
         player.play(path.to_str().unwrap(), None, 0., None).unwrap();
         let wait = |active| {
             let start = Instant::now();
@@ -153,6 +165,20 @@ mod tests {
             panic!("timeout waiting for active={active}");
         };
         wait(true);
+        assert!(matches!(receiver.borrow().picture, Some(Picture::Image(_))));
+        let first = receiver.borrow().state.position;
+        projecting.store(false, Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let frame = receiver.borrow();
+            assert!(frame.error.is_none());
+            if frame.state.position > first + 0.05 && frame.picture.is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "playback stalled after the projection");
+            drop(frame);
+            std::thread::sleep(Duration::from_millis(10));
+        }
         player.stop().unwrap();
         wait(false);
         std::fs::remove_file(path).unwrap();

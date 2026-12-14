@@ -55,6 +55,7 @@ fn set_dock_icon() {
 }
 
 fn main() {
+    pairing::prepare();
     // A file named on the command line may be relative to where the app was started.
     let file = std::env::args().nth(1).map(|file| match std::fs::canonicalize(&file) {
         Ok(path) => path.to_string_lossy().into_owned(),
