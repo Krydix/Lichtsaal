@@ -1,15 +1,31 @@
+use super::nav::{Stop, Zone};
 use super::*;
 use crate::player_view::clock;
 use Section::*;
-use gpui::{Div, FontWeight, ObjectFit, Stateful, Window, div, img, prelude::*, px, relative, rgb, rgba, svg};
+use gpui::{
+    Div, FontWeight, Hsla, ObjectFit, Stateful, Window, canvas, div, img, linear_color_stop, linear_gradient, prelude::*,
+    px, relative, rgb, rgba, svg,
+};
 use std::cell::{Cell, RefCell};
 
 mod settings;
 mod videos;
 
-const PAPER: u32 = 0xf5f3ed;
-const MUTED: u32 = 0xa7a7a9;
-const SURFACE: u32 = 0x262629;
+// The phone remote's palette: charcoal with a cool glow, one red accent.
+const BG: u32 = 0x0b0d10;
+const TEXT: u32 = 0xf4f5f7;
+const DIM: u32 = 0x9aa3ae;
+const FAINT: u32 = 0x6f7883;
+const SURFACE: u32 = 0x181c21;
+const RAISED: u32 = 0x22272e;
+const PANEL: u32 = 0x12161a;
+const FIELD: u32 = 0x14181d;
+const LINE: u32 = 0xffffff18;
+const ACCENT: u32 = 0xff334f;
+const ACCENT_HOVER: u32 = 0xff4b64;
+const GOOD: u32 = 0x35d07f;
+const INK: u32 = 0x111418;
+
 fn row() -> Div {
     div().flex().items_center().gap_2().flex_none()
 }
@@ -17,22 +33,51 @@ fn column() -> Div {
     div().flex().flex_col().gap_3().flex_none()
 }
 fn label(s: impl Into<String>) -> Div {
-    div().text_size(px(13.)).text_color(rgb(MUTED)).child(s.into())
+    div().text_size(px(13.)).text_color(rgb(DIM)).child(s.into())
 }
 fn title(s: impl Into<String>) -> Div {
     div()
-        .text_size(px(19.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(20.))
+        .font_weight(FontWeight::BOLD)
         .child(s.into())
+}
+fn eyebrow(s: impl Into<String>) -> Div {
+    div()
+        .text_size(px(11.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(DIM))
+        .child(s.into().to_uppercase())
+}
+// A shelf heading with a hairline that runs to the edge, as on the phone.
+fn shelf(s: impl Into<String>) -> Div {
+    row()
+        .gap_3()
+        .mt_2()
+        .child(title(s))
+        .child(div().flex_1().h(px(1.)).bg(linear_gradient(
+            90.,
+            linear_color_stop(rgba(0xffffff26), 0.),
+            linear_color_stop(rgba(0xffffff00), 1.),
+        )))
+}
+fn shade(angle: f32, from: u32, to: u32) -> gpui::Background {
+    linear_gradient(angle, linear_color_stop(rgba(from), 0.), linear_color_stop(rgba(to), 1.))
+}
+fn transparent() -> Hsla {
+    gpui::transparent_black()
 }
 fn spacer() -> Div {
     div().flex_1()
 }
-fn icon(path: &str) -> impl IntoElement {
+fn icon(path: &str) -> gpui::Svg {
+    tinted(path, TEXT)
+}
+// An SVG takes its colour from its own style, not from the parent's text colour.
+fn tinted(path: &str, color: u32) -> gpui::Svg {
     let source = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="white" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
     );
-    svg().data(source.as_bytes()).size(px(18.)).flex_none()
+    svg().data(source.as_bytes()).size(px(18.)).flex_none().text_color(rgb(color))
 }
 fn play(item: &Value, resume: bool) -> Action {
     Action::Send(
@@ -50,6 +95,32 @@ fn queue(item: &Value, next: bool) -> Action {
     body["playNext"] = json!(next);
     Action::Send("POST", "/api/queue".into(), body, After::Queued)
 }
+/// Year, genres and runtime in one quiet line.
+fn meta(item: &Value) -> String {
+    let mut parts = vec![];
+    if let Some(year) = item["year"].as_u64().filter(|y| *y > 0) {
+        parts.push(year.to_string());
+    }
+    let genres: Vec<_> = list(&item["genre"])
+        .iter()
+        .chain(list(&item["genres"]))
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .take(3)
+        .collect();
+    if !genres.is_empty() {
+        parts.push(genres.join(", "));
+    }
+    if let Some(minutes) = item["runtime"].as_f64().map(|s| (s / 60.).round()).filter(|m| *m > 0.) {
+        parts.push(if minutes >= 60. {
+            format!("{}h {}m", (minutes / 60.).floor(), minutes % 60.)
+        } else {
+            format!("{minutes}m")
+        });
+    }
+    parts.join("  ·  ")
+}
 fn progress(item: &Value) -> f64 {
     item["progress"].as_f64().unwrap_or_default().clamp(0., 1.)
 }
@@ -60,29 +131,86 @@ struct Ui<'a, 'b> {
     cx: &'a Context<'b, Desktop>,
     width: f32,
     id: Cell<usize>,
+    zone: Cell<Zone>,
     artwork: RefCell<Vec<String>>,
 }
 impl Ui<'_, '_> {
-    fn control(&self) -> Stateful<Div> {
+    fn next_id(&self) -> usize {
         let id = self.id.get();
         self.id.set(id + 1);
+        id
+    }
+    fn control(&self) -> Stateful<Div> {
+        self.stop(None)
+    }
+    /// A focusable control. Arrows reach it, and it shows a ring under keyboard focus.
+    fn stop(&self, item: Option<&Value>) -> Stateful<Div> {
+        let id = self.next_id();
+        let nav = &self.d.nav;
+        let handle = nav.handle(id, self.cx);
+        if handle.is_focused(self.window) {
+            nav.focused.set(Some(id));
+            if let Some(item) = item {
+                *nav.spotlight.borrow_mut() = item.clone();
+            }
+        }
+        nav.stops.borrow_mut().push(Some(Stop {
+            bounds: None,
+            zone: self.zone.get(),
+            item: item.cloned(),
+        }));
+        let stops = nav.stops.clone();
         div()
             .id(("desktop", id))
+            .track_focus(&handle)
             .tab_index(id as isize + 1)
-            .focus_visible(|s| s.border_1().border_color(rgb(PAPER)))
+            .border_2()
+            .border_color(transparent())
+            .focus_visible(|s| s.border_color(rgb(TEXT)))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        if let Some(Some(stop)) = stops.borrow_mut().get_mut(id) {
+                            stop.bounds = Some(bounds);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
     }
-
-    fn click(&self, action: Action) -> Stateful<Div> {
-        self.control()
+    /// Reachable with the mouse only. The keyboard gets the same action elsewhere.
+    fn quiet(&self) -> Stateful<Div> {
+        let id = self.next_id();
+        self.d.nav.stops.borrow_mut().push(None);
+        div().id(("desktop", id))
+    }
+    fn on_activate(&self, control: Stateful<Div>, action: Action) -> Stateful<Div> {
+        control
             .cursor_pointer()
             .active(|s| s.opacity(0.65))
-            .on_click(self.cx.listener(move |v, _, window, cx| {
-                // Return typing and transport shortcuts to the window after activation.
-                window.focus(&v.focus, cx);
+            .on_click(self.cx.listener(move |v, event: &gpui::ClickEvent, window, cx| {
+                // Keep keyboard focus in place unless the page changes. A mouse
+                // click returns typing and transport shortcuts to the window.
+                if event.mouse_position().is_some() || action.navigates() {
+                    window.focus(&v.focus, cx);
+                }
                 cx.stop_propagation();
                 v.blur();
                 v.act(action.clone(), cx);
             }))
+    }
+    fn click(&self, action: Action) -> Stateful<Div> {
+        self.on_activate(self.control(), action)
+    }
+    fn card(&self, item: &Value, action: Action) -> Stateful<Div> {
+        self.on_activate(self.stop(Some(item)), action)
+    }
+    fn quiet_click(&self, action: Action) -> Stateful<Div> {
+        self.on_activate(self.quiet(), action)
     }
     fn field(&self, action: Action, display: String, caret: Option<usize>, secret: bool) -> Stateful<Div> {
         let selected = self.d.editing
@@ -127,153 +255,200 @@ impl Ui<'_, '_> {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .when(selected, |s| s.bg(rgb(0x455b77)))
+                    .when(selected, |s| s.bg(rgba(0xff334f55)))
                     .child(text),
             )
     }
 
     fn button(&self, s: impl Into<String>, action: Action) -> Stateful<Div> {
+        self.styled_button(s, action, SURFACE, RAISED)
+            .border_color(rgba(LINE))
+    }
+    fn primary(&self, s: impl Into<String>, action: Action) -> Stateful<Div> {
+        self.styled_button(s, action, ACCENT, ACCENT_HOVER)
+            .text_color(rgb(0xffffff))
+            .font_weight(FontWeight::BOLD)
+    }
+    // GPUI allows one hover style per element, so the colours come in together.
+    fn styled_button(&self, s: impl Into<String>, action: Action, bg: u32, hover: u32) -> Stateful<Div> {
         self.click(action)
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
+            .gap_2()
             .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .h(px(31.))
-            .px_3()
-            .rounded_md()
-            .bg(rgb(SURFACE))
-            .hover(|s| s.bg(rgb(0x424246)))
+            .font_weight(FontWeight::SEMIBOLD)
+            .h(px(38.))
+            .px_4()
+            .rounded(px(12.))
+            .bg(rgb(bg))
+            .hover(move |s| s.bg(rgb(hover)))
             .child(s.into())
     }
-    fn primary(&self, s: impl Into<String>, action: Action) -> Stateful<Div> {
-        self.button(s, action)
-            .text_color(rgb(0x151515))
-            .bg(rgb(PAPER))
-            .hover(|s| s.bg(rgb(0xd7d5cf)))
+    fn image(&self, src: &str) -> Option<Arc<gpui::RenderImage>> {
+        if src.is_empty() {
+            return None;
+        }
+        self.artwork.borrow_mut().push(src.to_owned());
+        self.d.images.get(src).cloned()
     }
-    fn sidebar(&self, narrow: bool) -> Div {
-        let mut nav = column()
-            .gap_1()
-            .px_3()
-            .py_5()
-            .w(px(if narrow { 156. } else { 194. }))
-            .bg(rgb(0x19191b))
+
+    /// The phone's section tabs, laid out across the top for a big screen.
+    fn topbar(&self, compact: bool) -> Div {
+        let active_section = self.d.location.page.section();
+        let tab = |s: Section, path: &str| {
+            let active = active_section == s;
+            self.click(Action::Open(Page::Main(s)))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px(px(if compact && !active { 10. } else { 14. }))
+                .h(px(38.))
+                .rounded(px(10.))
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if active { TEXT } else { DIM }))
+                .when(active, |d| d.bg(rgba(0xffffff1a)))
+                .hover(|s| s.text_color(rgb(TEXT)))
+                .child(tinted(path, if active { 0xff6b7e } else { DIM }))
+                .when(!compact || active, |d| d.child(s.title()))
+        };
+        let group = |items: &[(Section, &str)]| {
+            let mut g = row()
+                .gap(px(2.))
+                .p(px(3.))
+                .rounded(px(13.))
+                .border_1()
+                .border_color(rgba(LINE))
+                .bg(rgba(0xffffff08));
+            for &(s, path) in items {
+                g = g.child(tab(s, path));
+            }
+            g
+        };
+        let round = |path: &str, action: Action, active: bool| {
+            self.click(action)
+                .size(px(42.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(12.))
+                .bg(rgb(if active { RAISED } else { SURFACE }))
+                .border_color(rgba(LINE))
+                .text_color(rgb(if active { TEXT } else { DIM }))
+                .hover(|s| s.bg(rgb(RAISED)).text_color(rgb(TEXT)))
+                .child(tinted(path, if active { TEXT } else { DIM }))
+        };
+        let mut bar = row()
+            .gap_3()
+            .px_6()
+            .h(px(72.))
+            .flex_none()
             .child(
                 div()
-                    .px_2()
-                    .mb_4()
-                    .font_family("Bodoni 72")
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(if narrow { 25. } else { 31. }))
+                    .text_size(px(22.))
+                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .mr_2()
                     .child("Lichtsaal"),
+            )
+            .child(spacer())
+            .child(group(&[
+                (Library, "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"),
+                (Movies, "M3 4h18v16H3z M7 4v16 M17 4v16 M3 9h4 M3 15h4 M17 9h4 M17 15h4"),
+                (Shows, "M2 5h20v13H2z M8 21h8"),
+                (Youtube, "M2 5Q12 3 22 5v14Q12 21 2 19z M10 9l5 3-5 3z"),
+                (Queue, "M3 5h17 M3 11h10 M3 17h8 M16 12l6 4-6 4z"),
+            ]))
+            .child(group(&[
+                (Films, "M3 5h18v14H3z M8 12h8 M12 8v8"),
+                (Series, "M3 8h18v13H3z M6 4h12 M9 14h6 M12 11v6"),
+                (Activity, "M2 12h5l3-9 4 18 3-9h5"),
+            ]))
+            .child(spacer());
+        if self.d.playing {
+            bar = bar.child(
+                self.click(Action::Watch)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(42.))
+                    .px_4()
+                    .rounded(px(12.))
+                    .bg(rgba(0xff334f1f))
+                    .text_color(rgb(0xff8494))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::BOLD)
+                    .hover(|s| s.bg(rgba(0xff334f33)))
+                    .child(tinted("M7 4l12 8-12 8z", 0xff8494))
+                    .when(!compact, |d| d.child("Now playing")),
             );
-        for (group, items) in [
-            (
-                "BROWSE",
-                &[
-                    (Library, "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"),
-                    (Movies, "M3 4h18v16H3z M7 4v16 M17 4v16 M3 9h4 M3 15h4 M17 9h4 M17 15h4"),
-                    (Shows, "M2 5h20v13H2z M8 21h8"),
-                    (Youtube, "M2 5Q12 3 22 5v14Q12 21 2 19z M10 9l5 3-5 3z"),
-                    (Queue, "M3 5h17 M3 11h10 M3 17h8 M16 12l6 4-6 4z"),
-                ][..],
-            ),
-            (
-                "REQUESTS",
-                &[
-                    (Films, "M3 5h18v14H3z M8 12h8 M12 8v8"),
-                    (Series, "M3 8h18v13H3z M6 4h12 M9 14h6 M12 11v6"),
-                    (Activity, "M2 12h5l3-9 4 18 3-9h5"),
-                ][..],
-            ),
-            (
-                "",
-                &[(
-                    Settings,
-                    "M3 6h4 M11 6h10 M3 12h11 M18 12h3 M3 18h6 M13 18h8 M7 4h4v4H7z M14 10h4v4h-4z M9 16h4v4H9z",
-                )][..],
-            ),
-        ] {
-            if !group.is_empty() {
-                nav = nav.child(
-                    label(group)
-                        .px_2()
-                        .mt_2()
-                        .mb_1()
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::BOLD),
-                );
-            }
-            for &(s, path) in items {
-                let active = self.d.location.page.section() == s;
-                nav = nav.child(
-                    self.click(Action::Open(Page::Main(s)))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .h(px(34.))
-                        .rounded_md()
-                        .text_color(rgb(if active { PAPER } else { 0xc6c6c8 }))
-                        .when(active, |d| d.bg(rgb(0x39393c)))
-                        .hover(|s| s.bg(rgb(0x343436)))
-                        .child(icon(path))
-                        .child(s.title()),
-                );
-            }
         }
-        nav.child(spacer())
-            .child(self.button("Open file…", Action::File))
-            .child(self.button("TV mode", Action::Theatre))
+        bar.child(round("M3 7h7l2 2h9v10H3z", Action::File, false))
+            .child(round("M2 5h20v13H2z M8 21h8 M12 18v3", Action::Theatre, false))
+            .child(round(
+                "M3 6h4 M11 6h10 M3 12h11 M18 12h3 M3 18h6 M13 18h8 M7 4h4v4H7z M14 10h4v4h-4z M9 16h4v4H9z",
+                Action::Open(Page::Main(Settings)),
+                active_section == Settings,
+            ))
     }
+
     fn picture(&self, item: &Value, w: f32, h: f32) -> Div {
-        let src = art(item);
         let mut tile = div()
             .flex_none()
             .relative()
             .w(px(w))
             .h(px(h))
-            .rounded_lg()
+            .rounded(px(14.))
             .overflow_hidden()
-            .bg(rgb(0x232327))
+            .bg(rgb(SURFACE))
             .flex()
             .justify_center()
             .items_center();
-        if !src.is_empty() {
-            self.artwork.borrow_mut().push(src.to_owned());
-        }
-        tile = if let Some(image) = self.d.images.get(src) {
-            tile.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
+        tile = if let Some(image) = self.image(art(item)) {
+            tile.child(img(image).size_full().rounded(px(14.)).object_fit(ObjectFit::Cover))
         } else {
             tile.child(
                 div()
                     .px_3()
                     .text_center()
-                    .font_family("Bodoni 72")
-                    .text_size(px(21.))
-                    .text_color(rgb(0xbfbdb8))
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(17.))
+                    .text_color(rgb(FAINT))
                     .child(text(item, "title").chars().take(50).collect::<String>()),
             )
         };
         let watched = item["watched"] == true;
         let duration = item["duration"].as_f64().unwrap_or_default();
-        if item["offline"] == true || watched || duration > 0. {
+        if watched && item["offline"] != true {
+            tile = tile.child(
+                div()
+                    .absolute()
+                    .top_2()
+                    .right_2()
+                    .size(px(24.))
+                    .rounded_full()
+                    .bg(rgb(GOOD))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(tinted("M4 12l5 5L20 6", 0x0d2518).size(px(14.))),
+            );
+        }
+        if item["offline"] == true || duration > 0. {
             tile = tile.child(
                 div()
                     .absolute()
                     .bottom_2()
                     .right_2()
-                    .px_1()
-                    .rounded_sm()
-                    .bg(rgba(0x080808d9))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .bg(rgba(0x0b0d10d9))
                     .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(if item["offline"] == true {
                         "Offline".to_owned()
-                    } else if watched {
-                        "✓".to_owned()
                     } else {
                         clock(duration)
                     }),
@@ -293,42 +468,25 @@ impl Ui<'_, '_> {
                     .w_full()
                     .h(px(4.))
                     .bg(rgba(0x00000099))
-                    .child(div().h_full().bg(rgb(PAPER)).w(relative(progress(target) as f32))),
+                    .child(div().h_full().bg(rgb(ACCENT)).w(relative(progress(target) as f32))),
             )
         })
     }
+
     fn grid(&self, items: &[&Value], video: bool) -> Div {
-        let columns = ((self.width + 16.) / if video { 260. } else { 150. }).floor().max(1.);
-        let width = ((self.width + 16.) / columns - 16.)
+        let columns = ((self.width + 18.) / if video { 300. } else { 186. }).floor().max(1.);
+        let width = ((self.width + 18.) / columns - 18.)
             .floor()
-            .clamp(100., if video { 440. } else { 220. });
-        let height = if video { width * 0.5625 } else { width * 1.48 };
+            .clamp(110., if video { 460. } else { 250. });
         let section = self.d.location.page.section();
-        let mut grid = div().flex().flex_wrap().gap_4().flex_none();
+        let mut grid = div().flex().flex_wrap().gap(px(18.)).flex_none();
         for &item in items {
             if video {
-                grid = grid.child(self.video_card(item, width, height));
+                grid = grid.child(self.video_card(item, width, width * 0.5625));
                 continue;
             }
-            let action = Action::Open(details(section, item));
-            let mut card = column()
-                .gap_1()
-                .w(px(width))
-                .mb_2()
-                .child(
-                    self.click(action)
-                        .rounded_lg()
-                        .hover(|s| s.opacity(0.8))
-                        .child(self.picture(item, width, height)),
-                )
-                .child(
-                    self.click(Action::Open(details(section, item)))
-                        .mt_1()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .hover(|s| s.underline())
-                        .child(text(item, "title").to_owned()),
-                );
+            // One stop per title, so each arrow press moves exactly one poster.
+            let inner = width - 10.;
             let kind = if item["type"] == "tvshows" || item["media"]["type"] == "tv" {
                 "Series"
             } else {
@@ -337,25 +495,185 @@ impl Ui<'_, '_> {
             let year = item["year"]
                 .as_u64()
                 .filter(|y| *y > 0)
-                .map(|y| format!("   ·   {y}"))
+                .map(|y| format!("  ·  {y}"))
                 .unwrap_or_default();
-            card = card.child(label(format!("{kind}{year}")));
-            grid = grid.child(card);
+            grid = grid.child(
+                self.card(item, Action::Open(details(section, item)))
+                    .w(px(width))
+                    .p(px(3.))
+                    .rounded(px(18.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .hover(|s| s.bg(rgba(0xffffff0a)))
+                    .focus_visible(|s| s.border_color(rgb(TEXT)).bg(rgba(0xffffff0d)))
+                    .child(self.picture(item, inner, inner * 1.5))
+                    .child(
+                        div()
+                            .mt_2()
+                            .px_1()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(text(item, "title").to_owned()),
+                    )
+                    .child(label(format!("{kind}{year}")).px_1().pb_1().text_size(px(12.)).text_color(rgb(0x7d8691))),
+            );
         }
         grid
+    }
+
+    /// A wide card with the title over the artwork, like the phone's shelves.
+    fn feature(&self, item: &Value, action: Action, heading: &str, subtitle: String, w: f32) -> Stateful<Div> {
+        let h = (w * 0.5625).round();
+        let backdrop = [text(item, "fanart"), art(item)]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        let mut art = div()
+            .relative()
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(13.))
+            .overflow_hidden()
+            .bg(rgb(SURFACE));
+        if let Some(image) = self.image(backdrop) {
+            art = art.child(img(image).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover));
+        }
+        let target = if item["nextEpisode"].is_object() {
+            &item["nextEpisode"]
+        } else {
+            item
+        };
+        art = art
+            .child(div().absolute().top_0().left_0().size_full().bg(shade(180., 0x0b0d1000, 0x0b0d10f0)))
+            .child(
+                column()
+                    .absolute()
+                    .left_0()
+                    .bottom_0()
+                    .w_full()
+                    .gap_1()
+                    .p_4()
+                    .child(
+                        div()
+                            .text_size(px(21.))
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .line_height(px(23.))
+                            .truncate()
+                            .child(heading.to_owned()),
+                    )
+                    .child(div().text_size(px(12.)).text_color(rgb(0xe3e6ea)).truncate().child(subtitle)),
+            )
+            .when(progress(target) > 0., |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(3.))
+                        .bg(rgba(0xffffff26))
+                        .child(div().h_full().bg(rgb(ACCENT)).w(relative(progress(target) as f32))),
+                )
+            });
+        self.card(item, action)
+            .flex_none()
+            .rounded(px(16.))
+            .p(px(2.))
+            .hover(|s| s.opacity(0.85))
+            .child(art)
+    }
+
+    /// The selected title lights the top of the page, Kodi style.
+    fn spotlight(&self, item: &Value, eyebrow_text: String, buttons: Div) -> Div {
+        let height = 330.;
+        let backdrop = [text(item, "fanart"), text(item, "backdropUrl")]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        let mut hero = div()
+            .relative()
+            .w_full()
+            .h(px(height))
+            .flex_none()
+            .rounded(px(20.))
+            .overflow_hidden()
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgba(0xffffff0e));
+        if let Some(image) = self.image(backdrop) {
+            hero = hero.child(
+                img(image)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded(px(20.))
+                    .object_fit(ObjectFit::Cover),
+            );
+        } else if let Some(image) = self.image(art(item)) {
+            hero = hero.child(
+                img(image)
+                    .absolute()
+                    .top(px(24.))
+                    .right(px(28.))
+                    .h(px(height - 48.))
+                    .w(px((height - 48.) / 1.5))
+                    .rounded(px(14.))
+                    .object_fit(ObjectFit::Cover),
+            );
+        }
+        let plot = [text(item, "plot"), text(item, "overview")]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        hero.child(div().absolute().top_0().left_0().size_full().bg(shade(90., 0x0b0d10f7, 0x0b0d1033)))
+            .child(div().absolute().top_0().left_0().size_full().bg(shade(180., 0x0b0d1000, 0x0b0d10b3)))
+            .child(
+                column()
+                    .absolute()
+                    .left_0()
+                    .bottom_0()
+                    .p_8()
+                    .gap_2()
+                    .w(relative(0.6))
+                    .min_w(px(320.))
+                    .child(eyebrow(eyebrow_text).text_color(rgb(0xff8494)))
+                    .child(
+                        div()
+                            .text_size(px(42.))
+                            .line_height(px(44.))
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .line_clamp(2)
+                            .child(text(item, "title").to_owned()),
+                    )
+                    .when(!meta(item).is_empty(), |d| d.child(label(meta(item)).text_color(rgb(0xbcc2c9))))
+                    .when(!plot.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(14.))
+                                .line_height(px(21.))
+                                .text_color(rgb(0xd2d5da))
+                                .line_clamp(2)
+                                .child(plot.to_owned()),
+                        )
+                    })
+                    .child(buttons.mt_2()),
+            )
     }
 
     fn library(&self) -> Div {
         let loc = &self.d.location;
         let data = list(&self.d.data["items"]);
         let items = library_items(data, &loc.query, loc.unwatched);
-        let mut body = column();
+        let body = column().gap_5();
         if items.is_empty() && !self.d.loading {
             return body.child(
                 column()
                     .pt_12()
                     .items_center()
-                    .gap_4()
+                    .gap_2()
                     .child(title(if !data.is_empty() {
                         "No matching titles"
                     } else {
@@ -366,6 +684,7 @@ impl Ui<'_, '_> {
                     ))
                     .child(
                         row()
+                            .mt_4()
                             .flex_wrap()
                             .child(self.primary("Open file…", Action::File))
                             .child(self.button("Library settings", Action::LibrarySettings))
@@ -373,65 +692,116 @@ impl Ui<'_, '_> {
                     ),
             );
         }
-        if loc.offset == 0 && loc.query.is_empty() && !loc.unwatched {
-            let mut active: Vec<_> = items
-                .iter()
-                .copied()
-                .filter(|v| v["offline"] != true && (progress(v) > 0. || v["nextEpisode"].is_object()))
-                .collect();
-            active.sort_by_key(|v| std::cmp::Reverse(v["lastPlayed"].as_u64().unwrap_or_default()));
-            if !active.is_empty() {
-                let strip_width = active.len().min(10) as f32 * 266. - 16.;
-                let mut strip = row().gap(px(16.)).w(px(strip_width));
-                for item in active.into_iter().take(10) {
-                    let episode = &item["nextEpisode"];
-                    let target = if episode.is_object() { episode } else { item };
-                    let subtitle = if episode.is_object() {
-                        format!(
-                            "S{} E{}   ·   {}",
-                            episode["season"],
-                            episode["episode"],
-                            text(episode, "title")
-                        )
-                    } else {
-                        format!(
-                            "Resume at {}",
-                            clock(item["resume"]["position"].as_f64().unwrap_or_default())
-                        )
-                    };
-                    let mut wide = item.clone();
-                    if !text(item, "fanart").is_empty() {
-                        wide["poster"] = item["fanart"].clone();
-                    }
-                    strip = strip.child(
-                        self.click(play(target, progress(target) > 0.))
-                            .w(px(250.))
-                            .flex_none()
-                            .hover(|s| s.opacity(0.8))
-                            .child(self.picture(&wide, 250., 140.))
-                            .child(div().mt_2().truncate().child(text(item, "title").to_owned()))
-                            .child(label(subtitle).truncate()),
-                    );
-                }
-                body = body
-                    .child(title("Continue watching"))
-                    .child(loc.rail.pane("continue", true, strip, self.window, self.cx).flex_none())
-                    .child(title("All titles").mt_3());
+        let home = loc.offset == 0 && loc.query.is_empty() && !loc.unwatched;
+        let mut active: Vec<_> = items
+            .iter()
+            .copied()
+            .filter(|v| v["offline"] != true && (progress(v) > 0. || v["nextEpisode"].is_object()))
+            .collect();
+        active.sort_by_key(|v| std::cmp::Reverse(v["lastPlayed"].as_u64().unwrap_or_default()));
+        // Build the cards first. Focus during this pass picks the spotlight.
+        let mut rail = None;
+        if home && !active.is_empty() {
+            self.zone.set(Zone::Rail);
+            let card = 300.;
+            let mut strip = row().gap(px(14.)).w(px(active.len().min(10) as f32 * (card + 18.) - 14.));
+            for item in active.iter().copied().take(10) {
+                let episode = &item["nextEpisode"];
+                let target = if episode.is_object() { episode } else { item };
+                let subtitle = if episode.is_object() {
+                    format!("S{} E{}  ·  {}", episode["season"], episode["episode"], text(episode, "title"))
+                } else {
+                    format!(
+                        "Resume at {}",
+                        clock(item["resume"]["position"].as_f64().unwrap_or_default())
+                    )
+                };
+                strip = strip.child(self.feature(
+                    item,
+                    play(target, progress(target) > 0.),
+                    text(item, "title"),
+                    subtitle,
+                    card,
+                ));
             }
+            self.zone.set(Zone::Content);
+            rail = Some(loc.rail.pane("continue", true, strip.pb_1(), self.window, self.cx).flex_none());
         }
         let start = loc.offset.min(items.len().saturating_sub(1) / PAGE * PAGE);
         let end = (start + PAGE).min(items.len());
-        body.child(self.grid(&items[start..end], false))
-            .when(items.len() > PAGE, |d| {
-                d.child(
-                    row()
-                        .when(start > 0, |r| {
-                            r.child(self.button("Previous", Action::Offset(start.saturating_sub(PAGE))))
-                        })
-                        .child(label(format!("{}–{} of {}", start + 1, end, items.len())))
-                        .when(end < items.len(), |r| r.child(self.button("Next", Action::Offset(end)))),
+        let grid = self.grid(&items[start..end], false);
+        let pager = (items.len() > PAGE).then(|| {
+            row()
+                .when(start > 0, |r| {
+                    r.child(self.button("‹  Previous", Action::Offset(start.saturating_sub(PAGE))))
+                })
+                .child(label(format!("{}–{} of {}", start + 1, end, items.len())).px_2())
+                .when(end < items.len(), |r| r.child(self.button("Next  ›", Action::Offset(end))))
+        });
+
+        let same = |a: &Value, b: &Value| a["id"] == b["id"] && a["type"] == b["type"];
+        let lit = self.d.nav.spotlight.borrow().clone();
+        let chosen = items
+            .iter()
+            .copied()
+            .find(|v| !lit.is_null() && same(v, &lit))
+            .or_else(|| active.first().copied())
+            .or_else(|| items.first().copied());
+        let mut body = body;
+        if let Some(item) = chosen
+            && self.width > 640.
+        {
+            let episode = &item["nextEpisode"];
+            let started = progress(item) > 0.;
+            let (heading, action, play_label) = if episode.is_object() {
+                (
+                    format!("Next up  ·  S{} E{}", episode["season"], episode["episode"]),
+                    Some(play(episode, progress(episode) > 0.)),
+                    format!("Play  S{} E{}", episode["season"], episode["episode"]),
                 )
-            })
+            } else if item["type"] == "movies" && item["offline"] != true {
+                (
+                    if started { "Continue watching".into() } else { "Movie".into() },
+                    Some(play(item, started)),
+                    if started {
+                        format!(
+                            "Resume  {}",
+                            clock(item["resume"]["position"].as_f64().unwrap_or_default())
+                        )
+                    } else {
+                        "Play".into()
+                    },
+                )
+            } else {
+                (
+                    if item["type"] == "movies" { "Movie" } else { "TV show" }.into(),
+                    None,
+                    String::new(),
+                )
+            };
+            let buttons = row()
+                .when_some(action, |r, action| r.child(self.primary(play_label, action)))
+                .child(self.button("Details", Action::Open(details(loc.page.section(), item))));
+            body = body.child(self.spotlight(item, heading, buttons));
+        }
+        if let Some(rail) = rail {
+            body = body.child(column().gap_3().child(shelf("Continue watching")).child(rail));
+        }
+        body.child(
+            column()
+                .gap_4()
+                .child(shelf(if home {
+                    match loc.page.section() {
+                        Movies => "All movies".to_owned(),
+                        Shows => "All shows".to_owned(),
+                        _ => "All titles".to_owned(),
+                    }
+                } else {
+                    format!("{} titles", items.len())
+                }))
+                .child(grid),
+        )
+        .children(pager)
     }
 
     fn library_buttons(&self, item: &Value) -> Div {
@@ -465,48 +835,134 @@ impl Ui<'_, '_> {
 
     fn detail(&self, section: Section) -> Div {
         let item = &self.d.data;
-        let mut summary = column().flex_1().min_w_0().child(title(text(item, "title")).text_2xl());
-        if let Some(year) = item["year"].as_u64().filter(|y| *y > 0) {
-            summary = summary.child(label(year.to_string()));
+        let plot = text(item, if section.library() { "plot" } else { "overview" });
+        let mut summary = column()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(eyebrow(
+                if item["type"] == "movies" || section == Films {
+                    "Movie"
+                } else {
+                    "TV show"
+                },
+            ))
+            .child(
+                div()
+                    .text_size(px(if self.width > 700. { 46. } else { 32. }))
+                    .line_height(px(if self.width > 700. { 48. } else { 34. }))
+                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .child(text(item, "title").to_owned()),
+            );
+        if !meta(item).is_empty() {
+            summary = summary.child(label(meta(item)).text_size(px(14.)).text_color(rgb(0xbcc2c9)));
         }
-        summary =
-            summary.child(label(text(item, if section.library() { "plot" } else { "overview" })).line_height(px(20.)));
+        if !plot.is_empty() {
+            summary = summary.child(
+                div()
+                    .max_w(px(680.))
+                    .text_color(rgb(0xd2d5da))
+                    .line_height(px(23.))
+                    .child(plot.to_owned()),
+            );
+        }
+        let mut actions = row().flex_wrap().mt_2();
         if item["type"] == "movies" {
-            summary = summary.child(self.library_buttons(item));
+            actions = actions.child(self.library_buttons(item));
         }
         if item["canMatch"] == true
             && let Some(id) = item["id"].as_i64()
         {
-            summary = summary
-                .child(row().child(self.button("Fix match…", Action::Open(Page::Match(item["type"] == "movies", id)))));
+            actions = actions.child(self.button("Fix match…", Action::Open(Page::Match(item["type"] == "movies", id))));
         }
         if section == Films {
-            summary = summary.child(self.request(item, item, json!({"kind":"movie"})));
+            actions = actions.child(self.request(item, item, json!({"kind":"movie"})));
         }
-        let mut body = column().child(
-            row()
-                .items_start()
-                .gap_5()
-                .when(self.width > 470., |r| r.child(self.picture(item, 160., 237.)))
-                .child(summary),
+        summary = summary.child(actions);
+        let backdrop = [text(item, "fanart"), text(item, "backdropUrl")]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        let mut hero = div()
+            .relative()
+            .w_full()
+            .flex_none()
+            .rounded(px(20.))
+            .overflow_hidden()
+            .bg(rgb(PANEL));
+        if let Some(image) = self.image(backdrop) {
+            hero = hero
+                .child(
+                    img(image)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded(px(20.))
+                        .object_fit(ObjectFit::Cover),
+                )
+                .child(div().absolute().top_0().left_0().size_full().bg(shade(90., 0x0b0d10f5, 0x0b0d1066)))
+                .child(div().absolute().top_0().left_0().size_full().bg(shade(180., 0x0b0d1000, 0x0b0d10e6)));
+        }
+        let poster = if self.width > 560. { 210. } else { 0. };
+        let mut body = column().gap_4().child(
+            hero.child(
+                row()
+                    .relative()
+                    .items_end()
+                    .gap_8()
+                    .p_8()
+                    .pt(px(80.))
+                    .when(poster > 0., |r| r.child(self.picture(item, poster, poster * 1.5).shadow_lg()))
+                    .child(summary),
+            ),
         );
         let mut season = None;
         for episode in list(&item["episodes"]) {
             if season != episode["season"].as_u64() {
                 season = episode["season"].as_u64();
-                body = body.child(title(format!("Season {}", episode["season"])).mt_4());
+                body = body.child(shelf(format!("Season {}", episode["season"])).mt_4());
             }
             body = body.child(
                 row()
                     .flex_wrap()
-                    .child(label(format!("E{}", episode["episode"])))
+                    .gap_4()
+                    .px_4()
+                    .py_3()
+                    .rounded(px(13.))
+                    .bg(rgb(PANEL))
+                    .border_1()
+                    .border_color(rgba(0xffffff0e))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(110.))
-                            .truncate()
-                            .child(text(episode, "title").to_owned()),
+                            .w(px(44.))
+                            .text_color(rgb(DIM))
+                            .font_weight(FontWeight::BOLD)
+                            .child(format!("E{}", episode["episode"])),
                     )
+                    .child(
+                        column()
+                            .gap_1()
+                            .flex_1()
+                            .min_w(px(140.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(text(episode, "title").to_owned()),
+                            )
+                            .when(progress(episode) > 0., |c| {
+                                c.child(
+                                    div()
+                                        .w(px(140.))
+                                        .h(px(3.))
+                                        .rounded_full()
+                                        .bg(rgba(0xffffff1a))
+                                        .child(div().h_full().rounded_full().bg(rgb(ACCENT)).w(relative(progress(episode) as f32))),
+                                )
+                            }),
+                    )
+                    .when(episode["watched"] == true, |r| r.child(tinted("M4 12l5 5L20 6", GOOD)))
                     .child(self.library_buttons(episode)),
             );
         }
@@ -515,6 +971,12 @@ impl Ui<'_, '_> {
             body = body.child(
                 row()
                     .flex_wrap()
+                    .px_4()
+                    .py_3()
+                    .rounded(px(13.))
+                    .bg(rgb(PANEL))
+                    .border_1()
+                    .border_color(rgba(0xffffff0e))
                     .child(self.button(
                         format!("Season {number}   ›"),
                         Action::Open(Page::Season(item.clone(), number)),
@@ -786,25 +1248,55 @@ impl Ui<'_, '_> {
         let d = self.d;
         let loc = &d.location;
         let section = loc.page.section();
-        let mut header = row()
-            .flex_wrap()
-            .when(!d.history.is_empty(), |r| r.child(self.button("‹  Back", Action::Back)))
-            .child(
-                title(if matches!(loc.page, Page::Match(..)) {
-                    "Fix match"
-                } else if d.welcome && matches!(loc.page, Page::Main(Settings)) {
-                    "Welcome to Lichtsaal"
-                } else {
-                    section.title()
-                })
-                .text_size(px(26.)),
-            )
-            .child(spacer());
-        if d.playing {
-            header = header.child(self.primary("Now playing   ›", Action::Watch));
+        let heading = if matches!(loc.page, Page::Match(..)) {
+            "Fix match"
+        } else if d.welcome && matches!(loc.page, Page::Main(Settings)) {
+            "Welcome to Lichtsaal"
+        } else {
+            section.title()
+        };
+        // Detail pages carry their own big title over the artwork.
+        let hero_page = matches!(loc.page, Page::Detail(..));
+        let mut header = row().flex_wrap().gap_3();
+        if !d.history.is_empty() {
+            header = header.child(
+                self.button("‹  Back", Action::Back)
+                    .rounded_full()
+                    .bg(rgba(0xffffff0b)),
+            );
         }
-        header = header.child(self.button("Refresh", Action::Refresh));
-        let mut main = div().flex().flex_col().flex_1().min_w_0().p_5().gap_4().child(header);
+        if !hero_page {
+            header = header.child(
+                div()
+                    .text_size(px(34.))
+                    .line_height(px(38.))
+                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .child(heading),
+            );
+        }
+        header = header.child(spacer()).child(
+            self.click(Action::Refresh)
+                .size(px(38.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(12.))
+                .text_color(rgb(DIM))
+                .hover(|s| s.bg(rgb(SURFACE)).text_color(rgb(TEXT)))
+                .child(tinted("M20 12a8 8 0 1 1-2.3-5.7 M20 4v4h-4", DIM)),
+        );
+        let mut main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .max_w(px(1680.))
+            .mx_auto()
+            .px_6()
+            .pt_2()
+            .gap_4()
+            .child(header);
         if matches!(loc.page,Page::Main(s) if s.searchable()) || matches!(loc.page, Page::Match(..)) {
             let placeholder = match section {
                 Youtube => "Search YouTube or paste a link",
@@ -822,17 +1314,17 @@ impl Ui<'_, '_> {
             let input = self
                 .field(Action::Search, display, caret, false)
                 .flex_1()
-                .min_w(px(110.))
-                .h(px(33.))
+                .min_w(px(160.))
+                .max_w(px(560.))
+                .h(px(42.))
                 .flex()
                 .gap_2()
                 .items_center()
                 .px_3()
-                .rounded_md()
-                .bg(rgb(0x202023))
-                .border_1()
-                .border_color(rgb(if d.editing { 0x999999 } else { 0x303033 }))
-                .when(d.draft.is_empty() && !d.editing, |s| s.text_color(rgb(MUTED)));
+                .rounded(px(12.))
+                .bg(rgb(FIELD))
+                .border_color(rgba(if d.editing { 0xff6074ff } else { LINE }))
+                .when(d.draft.is_empty() && !d.editing, |s| s.text_color(rgb(DIM)));
             let mut search = row().flex_wrap().child(input);
             if !d.draft.is_empty() || !loc.query.is_empty() {
                 search = search.child(self.button("Clear", Action::Clear));
@@ -840,25 +1332,47 @@ impl Ui<'_, '_> {
             search = search.child(self.button("Search", Action::Submit));
             if section.library() {
                 search = search
-                    .child(self.button(if loc.unwatched { "✓ Unwatched" } else { "Unwatched" }, Action::Filter))
+                    .child(spacer())
+                    .child(
+                        self.button(if loc.unwatched { "✓  Unwatched" } else { "Unwatched" }, Action::Filter)
+                            .when(loc.unwatched, |s| s.bg(rgba(0xffffff1a))),
+                    )
                     .child(self.button("Scan", post("/api/kodi/scan", Value::Null)));
             }
             main = main.child(search);
         }
         if matches!(section, Films | Series) {
-            let mut nav = row().child(label("Quality"));
+            let mut nav = row()
+                .gap(px(2.))
+                .p(px(3.))
+                .rounded(px(13.))
+                .border_1()
+                .border_color(rgba(LINE))
+                .bg(rgba(0xffffff08));
             for q in ["1080p", "4k", "any"] {
                 nav = nav.child(
-                    self.button(q, Action::Quality(q))
-                        .when(d.quality == q, |s| s.bg(rgb(0x48484c))),
+                    self.click(Action::Quality(q))
+                        .h(px(34.))
+                        .px_4()
+                        .flex()
+                        .items_center()
+                        .rounded(px(10.))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(if d.quality == q { TEXT } else { DIM }))
+                        .when(d.quality == q, |s| s.bg(rgba(0xffffff1a)))
+                        .child(q),
                 );
             }
-            main = main.child(nav);
+            main = main.child(row().child(eyebrow("Quality").mr_2()).child(nav));
         }
+        let notice = || row().gap_3().px_4().py_3().rounded(px(12.)).border_1();
         if let Some((question, action)) = &d.confirm {
             main = main.child(
-                row()
-                    .child(div().flex_1().child(question.clone()))
+                notice()
+                    .border_color(rgba(LINE))
+                    .bg(rgb(PANEL))
+                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(question.clone()))
                     .child(self.button("Cancel", Action::Dismiss))
                     .child(self.primary("Confirm", action.clone())),
             );
@@ -866,8 +1380,10 @@ impl Ui<'_, '_> {
             main = main.child(label(if d.busy { "Working…" } else { "Loading…" }));
         } else if !d.message.is_empty() {
             main = main.child(
-                row()
-                    .child(label(&d.message).flex_1().text_color(rgb(PAPER)))
+                notice()
+                    .border_color(rgba(0xffc65c30))
+                    .bg(rgba(0xffc65c0c))
+                    .child(div().flex_1().text_size(px(14.)).text_color(rgb(0xd5bd8e)).child(d.message.clone()))
                     .child(self.button("Dismiss", Action::Dismiss)),
             );
         }
@@ -875,14 +1391,69 @@ impl Ui<'_, '_> {
         if d.loading && d.data.is_null() && d.form.is_none() && !matches!(loc.page, Page::Video(_)) {
             return main;
         }
+        self.zone.set(Zone::Content);
         let pane = if let Some(form) = &d.form {
             d.form_scroll
                 .pane("form-scroll", false, self.form(form), self.window, self.cx)
         } else {
             loc.scroll
-                .pane("desktop-scroll", false, self.content().pb_5(), self.window, self.cx)
+                .pane("desktop-scroll", false, self.content().pb_6(), self.window, self.cx)
         };
+        self.zone.set(Zone::Chrome);
         main.child(pane.flex_1().min_h_0())
+    }
+
+    /// The keys that work here, always on screen like a console's button guide.
+    fn hints(&self) -> Div {
+        let d = self.d;
+        let key = |k: &str, what: &str| {
+            row()
+                .gap_2()
+                .child(
+                    div()
+                        .px(px(7.))
+                        .h(px(22.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .bg(rgb(SURFACE))
+                        .border_1()
+                        .border_color(rgba(LINE))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(TEXT))
+                        .child(k.to_owned()),
+                )
+                .child(div().text_size(px(12.)).text_color(rgb(DIM)).child(what.to_owned()))
+        };
+        let mut bar = row().gap_5().px_6().h(px(46.)).flex_none().border_t_1().border_color(rgba(0xffffff0e));
+        if d.editing {
+            bar = bar
+                .child(key("⏎", "Search"))
+                .child(key("esc", "Stop typing"))
+                .child(key("tab", "Next field"));
+        } else {
+            let on_card = d
+                .nav
+                .focused
+                .get()
+                .and_then(|i| d.nav.stops.borrow().get(i).cloned().flatten())
+                .and_then(|s| s.item);
+            bar = bar
+                .child(key("← ↑ → ↓", "Move"))
+                .child(key("⏎", "Select"))
+                .child(key("esc", "Back"))
+                .when(on_card.is_some(), |b| b.child(key("I", "Details")))
+                .when(on_card.as_ref().is_some_and(|v| !v["channelId"].is_null()), |b| {
+                    b.child(key("C", "Options"))
+                })
+                .when(d.location.page.section().searchable(), |b| {
+                    b.child(key(if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl F" }, "Search"))
+                })
+                .child(key(if cfg!(target_os = "macos") { "⌘1–8" } else { "Ctrl 1–8" }, "Sections"));
+        }
+        bar.child(spacer())
+            .when(d.playing && d.history.is_empty(), |b| b.child(key("esc", "Back to the film")))
     }
 }
 
@@ -958,20 +1529,26 @@ impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.poll(cx);
         let w = f32::from(window.viewport_size().width);
-        let narrow = w < 860.;
+        self.nav.begin();
         let ui = Ui {
             d: self,
             window,
             cx,
-            width: (w - if narrow { 156. } else { 194. } - 42.).max(110.),
+            width: (w.min(1680.) - 48. - 4.).max(110.),
             id: Cell::new(0),
+            zone: Cell::new(Zone::Chrome),
             artwork: RefCell::new(vec![]),
         };
+        let topbar = ui.topbar(w < 1240.);
+        let main = ui.main();
+        let hints = ui.hints();
         let root = div()
             .size_full()
+            .relative()
             .flex()
-            .bg(rgb(0x101012))
-            .text_color(rgb(PAPER))
+            .flex_col()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
             .text_size(px(14.))
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -994,18 +1571,30 @@ impl Render for Desktop {
                     }
                 }),
             )
+            // The phone's cool glow from the top left corner.
             .child(
-                self.sidebar
-                    .pane("desktop-nav", false, ui.sidebar(narrow).min_h_full(), window, cx)
-                    .w(px(if narrow { 156. } else { 194. }))
-                    .bg(rgb(0x19191b))
-                    .h_full()
-                    .flex_none(),
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(520.))
+                    .bg(shade(180., 0x1c2834d9, 0x0b0d1000)),
             )
-            .child(ui.main())
+            .child(topbar.relative())
+            .child(main.relative())
+            .child(hints.relative())
             .children(self.menu.as_ref().map(|menu| ui.video_menu(menu)));
         let wanted = ui.artwork.into_inner();
         self.artwork(wanted, window, cx);
+        // After Back, return focus to the card that opened the page.
+        if !self.loading
+            && !self.data.is_null()
+            && let Some(id) = self.nav.restore.take()
+            && let Some(handle) = self.nav.get(id)
+        {
+            cx.defer_in(window, move |_, window, cx| window.focus(&handle, cx));
+        }
         root
     }
 }

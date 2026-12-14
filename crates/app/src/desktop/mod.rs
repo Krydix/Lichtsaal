@@ -1,6 +1,7 @@
 //! Window-local browsing. Keep the page and scroll position alive behind mpv.
 mod form;
 mod model;
+mod nav;
 mod scroll;
 mod setup;
 mod view;
@@ -61,6 +62,8 @@ struct Location {
     unwatched: bool,
     scroll: Scroll,
     rail: Scroll,
+    /// The control that had focus when this page was left.
+    focused: Option<usize>,
 }
 impl Location {
     fn new(page: Page) -> Self {
@@ -72,6 +75,7 @@ impl Location {
             unwatched: false,
             scroll: Scroll::default(),
             rail: Scroll::default(),
+            focused: None,
         }
     }
 }
@@ -124,6 +128,30 @@ enum Action {
     Dismiss,
     CopyLink(String),
 }
+impl Action {
+    /// Whether the action replaces what is on screen, so focus can't stay put.
+    fn navigates(&self) -> bool {
+        matches!(
+            self,
+            Action::Open(_)
+                | Action::Back
+                | Action::Submit
+                | Action::Clear
+                | Action::Filter
+                | Action::Next(_)
+                | Action::Offset(_)
+                | Action::Form(_)
+                | Action::Close
+                | Action::Watch
+                | Action::Theatre
+                | Action::File
+                | Action::Match(_)
+                | Action::Quality(_)
+                | Action::LibrarySettings
+                | Action::Send(_, _, _, After::Watch | After::Activity)
+        )
+    }
+}
 fn post(path: impl Into<String>, body: Value) -> Action {
     Action::Send("POST", path.into(), body, After::Refresh)
 }
@@ -155,7 +183,7 @@ pub struct Desktop {
     data: Value,
     form: Option<Form>,
     form_scroll: Scroll,
-    sidebar: Scroll,
+    nav: nav::Nav,
     languages: Option<&'static str>,
     editing: bool,
     draft: String,
@@ -199,7 +227,7 @@ impl Desktop {
             data: Value::Null,
             form: None,
             form_scroll: Scroll::default(),
-            sidebar: Scroll::default(),
+            nav: nav::Nav::default(),
             languages: None,
             editing: false,
             draft: String::new(),
@@ -365,6 +393,8 @@ impl Desktop {
         self.confirm = None;
         self.blur();
         self.draft = to.query.clone();
+        self.nav.reset();
+        self.nav.restore.set(to.focused);
         self.location = to;
         self.data = Value::Null;
         self.refresh(cx);
@@ -510,7 +540,8 @@ impl Desktop {
         self.confirm = None;
         match action {
             Action::Open(page) => {
-                let old = std::mem::replace(&mut self.location, Location::new(page.clone()));
+                let mut old = std::mem::replace(&mut self.location, Location::new(page.clone()));
+                old.focused = self.nav.focused.get();
                 if matches!(page,Page::Main(s) if s!=Section::Tracks) {
                     self.history.clear();
                 } else {
@@ -774,6 +805,59 @@ impl Desktop {
         cx.notify();
     }
 
+    /// Move keyboard focus to the nearest control in a direction and scroll it into view.
+    fn step(&mut self, direction: nav::Direction, window: &mut gpui::Window, cx: &mut Context<Self>) -> bool {
+        let pane = if self.form.is_some() {
+            &self.form_scroll
+        } else {
+            &self.location.scroll
+        };
+        let next = {
+            let stops = self.nav.stops.borrow();
+            match self.nav.current(window) {
+                Some(i) => nav::nearest(&stops, i, direction),
+                None => nav::first(&stops, pane.bounds()),
+            }
+        };
+        let Some(n) = next else { return false };
+        let Some(stop) = self.nav.stops.borrow().get(n).cloned().flatten() else {
+            return false;
+        };
+        let Some(bounds) = stop.bounds else { return false };
+        match stop.zone {
+            nav::Zone::Rail => {
+                self.location.rail.reveal(bounds, true);
+                pane.reveal(bounds, false);
+            }
+            nav::Zone::Content => pane.reveal(bounds, false),
+            nav::Zone::Chrome => {}
+        }
+        let Some(handle) = self.nav.get(n) else { return false };
+        window.focus(&handle, cx);
+        cx.notify();
+        true
+    }
+
+    /// Kodi's keys for the focused title: I for its details, C for its options.
+    fn card_key(&mut self, key: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(i) = self.nav.current(window) else { return };
+        let Some(stop) = self.nav.stops.borrow().get(i).cloned().flatten() else {
+            return;
+        };
+        let (Some(item), Some(bounds)) = (stop.item, stop.bounds) else { return };
+        let section = self.location.page.section();
+        let video = !item["channelId"].is_null() || section == Section::Youtube;
+        match key {
+            "i" => {
+                let page = if video { Page::Video(item) } else { details(section, &item) };
+                window.focus(&self.focus, cx);
+                self.act(Action::Open(page), cx);
+            }
+            "c" if video => self.open_menu(&item, bounds.bottom_left(), true, window, cx),
+            _ => {}
+        }
+    }
+
     pub fn key(&mut self, event: &KeyDownEvent, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
@@ -859,6 +943,21 @@ impl Desktop {
         } else if command && key == "f" && matches!(self.location.page,Page::Main(s) if s.searchable()) {
             self.act(Action::Search, cx);
             self.selected = !self.draft.is_empty();
+        } else if !self.editing
+            && !command
+            && let Some(direction) = nav::Direction::from_key(key)
+        {
+            if !self.step(direction, window, cx) && matches!(key, "up" | "down") {
+                let scroll = if self.form.is_some() {
+                    &self.form_scroll
+                } else {
+                    &self.location.scroll
+                };
+                scroll.key(key);
+            }
+            cx.stop_propagation();
+        } else if !self.editing && !command && self.form.is_none() && matches!(key, "c" | "i") {
+            self.card_key(key, window, cx);
         } else if !self.editing && matches!(key, "up" | "down" | "pageup" | "pagedown" | "home" | "end") {
             let scroll = if self.form.is_some() {
                 &self.form_scroll

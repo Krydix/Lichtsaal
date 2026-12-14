@@ -13,15 +13,15 @@ impl Render for Hint {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(rgb(SURFACE))
-            .text_color(rgb(PAPER))
+            .bg(rgb(RAISED))
+            .text_color(rgb(TEXT))
             .text_sm()
             .child(self.0)
     }
 }
 
 impl Desktop {
-    fn open_menu(
+    pub(in crate::desktop) fn open_menu(
         &mut self,
         item: &Value,
         position: Point<Pixels>,
@@ -33,6 +33,9 @@ impl Desktop {
         window.focus(&self.focus, cx);
         let id = text(item, "id");
         let mut items = vec![];
+        if self.videos.playing != id && !self.videos.queued.contains(id) {
+            items.push(("Add to queue", queue(item, false)));
+        }
         if self.videos.can_play_next(id) {
             items.push(("Play next", queue(item, true)));
         }
@@ -61,10 +64,10 @@ impl Ui<'_, '_> {
         };
         // A separate hit target keeps a click on the badge from also starting playback.
         let badge = if glyph == ADD {
-            self.click(queue(item, false)).hover(|s| s.bg(rgb(0x45454a)))
+            self.quiet_click(queue(item, false)).hover(|s| s.bg(rgb(RAISED)))
         } else {
             // Reserve the same control id when a queue update arrives mid-click.
-            self.control().tab_stop(false)
+            self.quiet()
         }
         .absolute()
         .top_2()
@@ -83,7 +86,7 @@ impl Ui<'_, '_> {
 
         let video = item.clone();
         let more = self
-            .control()
+            .quiet()
             .cursor_pointer()
             .flex_none()
             .size(px(30.))
@@ -91,7 +94,7 @@ impl Ui<'_, '_> {
             .flex()
             .items_center()
             .justify_center()
-            .hover(|s| s.bg(rgb(SURFACE)))
+            .hover(|s| s.bg(rgb(RAISED)))
             .active(|s| s.opacity(0.65))
             .tooltip(|_, cx| cx.new(|_| Hint("More actions")).into())
             .on_click(self.cx.listener(move |v, e: &ClickEvent, window, cx| {
@@ -103,11 +106,11 @@ impl Ui<'_, '_> {
         let byline = if channel_id.is_empty() || channel.is_empty() {
             label(channel).truncate().into_any_element()
         } else {
-            self.click(Action::Open(Page::Channel(channel_id.into())))
+            self.quiet_click(Action::Open(Page::Channel(channel_id.into())))
                 .text_size(px(13.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(DIM))
                 .truncate()
-                .hover(|s| s.text_color(rgb(PAPER)).underline())
+                .hover(|s| s.text_color(rgb(TEXT)).underline())
                 .child(channel.to_owned())
                 .into_any_element()
         };
@@ -128,10 +131,10 @@ impl Ui<'_, '_> {
                     .w(px(width))
                     .h(px(height))
                     .child(
-                        self.click(youtube(item))
-                            .rounded_lg()
-                            .hover(|s| s.opacity(0.8))
-                            .child(self.picture(item, width, height)),
+                        self.card(item, youtube(item))
+                            .rounded(px(17.))
+                            .hover(|s| s.opacity(0.85))
+                            .child(self.picture(item, width - 4., height - 4.)),
                     )
                     .child(badge),
             )
@@ -146,7 +149,7 @@ impl Ui<'_, '_> {
                             .gap_1()
                             .mt_1()
                             .child(
-                                self.click(Action::Open(Page::Video(item.clone())))
+                                self.quiet_click(Action::Open(Page::Video(item.clone())))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
                                     .hover(|s| s.underline())
@@ -166,8 +169,8 @@ impl Ui<'_, '_> {
             .rounded_lg()
             .shadow_lg()
             .border_1()
-            .border_color(rgb(0x444448))
-            .bg(rgb(0x202023))
+            .border_color(rgba(LINE))
+            .bg(rgb(SURFACE))
             .occlude();
         for (i, (name, action)) in menu.items.iter().enumerate() {
             list = list.child(
@@ -175,8 +178,8 @@ impl Ui<'_, '_> {
                     .rounded_md()
                     .px_3()
                     .py_2()
-                    .when(menu.selected == Some(i), |s| s.bg(rgb(0x444448)))
-                    .hover(|s| s.bg(rgb(0x444448)))
+                    .when(menu.selected == Some(i), |s| s.bg(rgb(RAISED)))
+                    .hover(|s| s.bg(rgb(RAISED)))
                     .child(*name),
             );
         }

@@ -11,21 +11,21 @@ fn group(name: &str) -> Div {
         .gap_3()
         .py_4()
         .border_t_1()
-        .border_color(rgb(0x303033))
+        .border_color(rgba(LINE))
         .child(title(name))
 }
 impl Ui<'_, '_> {
     fn choice(&self, name: impl Into<String>, active: bool, action: Action) -> Stateful<Div> {
-        self.button(name, action).when(active, |s| {
-            s.bg(rgb(PAPER))
-                .text_color(rgb(0x151515))
-                .hover(|s| s.bg(rgb(0xd7d5cf)))
-        })
+        if active {
+            self.styled_button(name, action, TEXT, 0xffffff).text_color(rgb(INK))
+        } else {
+            self.button(name, action)
+        }
     }
     pub(super) fn form(&self, form: &Form) -> Div {
         let mut body = column()
             .p_4()
-            .bg(rgb(0x19191b))
+            .bg(rgb(PANEL))
             .rounded_lg()
             .child(title(match form.kind {
                 "wireguard" => "WireGuard",
@@ -56,9 +56,9 @@ impl Ui<'_, '_> {
                 )
                 .flex()
                 .items_center()
-                .bg(rgb(0x101012))
+                .bg(rgb(FIELD))
                 .border_1()
-                .border_color(rgb(if active { 0xaaaaaa } else { 0x303033 }))
+                .border_color(rgba(if active { 0xff6074ff } else { LINE }))
                 .rounded_md()
                 .h(px(36.))
                 .px_3(),

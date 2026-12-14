@@ -97,6 +97,40 @@ impl Scroll {
         self.handle.set_offset(offset);
     }
 
+    pub fn bounds(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.handle.bounds()
+    }
+
+    /// Scroll just far enough to show `target`, given in window coordinates.
+    pub fn reveal(&self, target: gpui::Bounds<gpui::Pixels>, horizontal: bool) {
+        let view = self.handle.bounds();
+        let (start, end, low, high, margin) = if horizontal {
+            (target.left(), target.right(), view.left(), view.right(), px(24.))
+        } else {
+            (target.top(), target.bottom(), view.top(), view.bottom(), px(56.))
+        };
+        if high - low <= margin * 2. {
+            return;
+        }
+        let shift = if start < low + margin || end - start > high - low - margin * 2. {
+            low + margin - start
+        } else if end > high - margin {
+            high - margin - end
+        } else {
+            return;
+        };
+        let mut offset = self.handle.offset();
+        let max = self.handle.max_offset();
+        if horizontal {
+            offset.x = (offset.x + shift).clamp(-max.x, px(0.));
+        } else {
+            offset.y = (offset.y + shift).clamp(-max.y, px(0.));
+        }
+        self.edge.set(Edge::default());
+        self.activity.set(Some(Instant::now()));
+        self.handle.set_offset(offset);
+    }
+
     fn indicator(&self, horizontal: bool, extent: f32, window: &Window) -> Option<Div> {
         let age = self.activity.get()?.elapsed().as_secs_f32();
         let max = self.handle.max_offset();
