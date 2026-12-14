@@ -19,6 +19,7 @@ pub struct Scene {
     pub loading_title: Option<String>,
     pub next: Option<gateway::NextEpisode>,
     answer: Option<tokio::sync::mpsc::Sender<(u64, bool)>>,
+    screen: Option<lichtsaal_server::screen::Screen>,
     pub images: HashMap<String, Artwork>,
 }
 
@@ -94,7 +95,8 @@ fn decode(bytes: &[u8]) -> Option<Artwork> {
 // Publish text immediately. Limit work to three fetches and the current row,
 // even when the owner scrolls faster than the artwork service can respond.
 pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Receiver<Scene> {
-    let mut display = server.pairing.screen.subscribe();
+    let screen = server.pairing.screen.clone();
+    let mut display = screen.subscribe();
     let player = server.artwork_player();
     let gateway = server.playback_gateway();
     let mut next = gateway.upcoming();
@@ -119,6 +121,7 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
             loading_title: loading_title.borrow_and_update().clone(),
             next: next.borrow_and_update().clone(),
             answer: Some(answer),
+            screen: Some(screen),
             ..Default::default()
         };
         let mut jobs = JoinSet::new();
@@ -212,6 +215,12 @@ fn tint(color: u32, mono: f32) -> u32 {
 }
 
 impl Scene {
+    /// Escape takes an assistant's page off the TV, as its timeout would.
+    pub fn dismiss_assistant(&self) {
+        if let Some(screen) = &self.screen {
+            screen.dismiss();
+        }
+    }
     pub fn respond(&self, play: bool) {
         if let (Some(next), Some(answer)) = (&self.next, &self.answer) {
             let _ = answer.try_send((next.token, play));
@@ -307,17 +316,23 @@ impl Scene {
                     .items_center()
                     .gap(px(14. * u))
                     .child(label("Lichtsaal", 24. * u, tint(PAPER, mono)).font_weight(FontWeight::BOLD))
-                    .child(label("●  WATCH TOGETHER", 14. * u, tint(RED, mono)).font_weight(FontWeight::SEMIBOLD))
+                    .child(
+                        label(if self.display.assistant { "●  ASSISTANT" } else { "●  WATCH TOGETHER" }, 14. * u, tint(RED, mono))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
                     .child(div().flex_1())
-                    .child(label(
-                        if count == 1 {
-                            "1 remote connected".to_string()
-                        } else {
-                            format!("{count} remotes connected")
-                        },
-                        16. * u,
-                        tint(SOFT, mono),
-                    )),
+                    // An assistant can present with no phone in the room.
+                    .when(count > 0 || !self.display.assistant, |d| {
+                        d.child(label(
+                            if count == 1 {
+                                "1 remote connected".to_string()
+                            } else {
+                                format!("{count} remotes connected")
+                            },
+                            16. * u,
+                            tint(SOFT, mono),
+                        ))
+                    }),
             );
         let Some(hero) = page.cards.first() else {
             return body.child(
@@ -400,7 +415,17 @@ impl Scene {
                     .flex_col()
                     .gap(px(10. * u))
                     .child(
-                        label(if page.detail { "Episodes" } else { "More to explore" }, 16. * u, tint(SOFT, mono))
+                        label(
+                            if page.detail {
+                                "Episodes"
+                            } else if self.display.assistant {
+                                "Also suggested"
+                            } else {
+                                "More to explore"
+                            },
+                            16. * u,
+                            tint(SOFT, mono),
+                        )
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(row),

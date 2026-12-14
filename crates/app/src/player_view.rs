@@ -372,8 +372,14 @@ impl PlayerView {
         }
     }
 
+    /// An assistant's page is on the TV. Playback always wins the screen.
+    fn assistant_page(&self) -> bool {
+        let display = &self.scene.display;
+        display.assistant && display.browse.is_some() && !self.latest.state.active
+    }
+
     fn desktop_visible(&self) -> bool {
-        self.desktop_mode && (self.browsing || !self.latest.state.active) && self.scene.next.is_none()
+        self.desktop_mode && (self.browsing || !self.latest.state.active) && self.scene.next.is_none() && !self.assistant_page()
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -395,6 +401,10 @@ impl PlayerView {
         let key = event.keystroke.key.as_str();
         if !self.latest.state.active && self.scene.next.is_some() && matches!(key, "enter" | "space" | "escape") {
             self.scene.respond(key != "escape");
+            return;
+        }
+        if key == "escape" && self.assistant_page() {
+            self.scene.dismiss_assistant();
             return;
         }
         match key {
@@ -683,9 +693,9 @@ impl Render for PlayerView {
 
         let display = &self.scene.display;
         let sharing = waiting.is_none() && !self.show_admin && self.scene.next.is_none()
-            && display.phones > 0 && display.browse.is_some();
+            && (display.phones > 0 || display.assistant) && display.browse.is_some();
         // Desktop playback is already inside the theatre, even while mpv buffers.
-        let sharing = sharing && !self.desktop_mode;
+        let sharing = sharing && (!self.desktop_mode || self.assistant_page());
         let live = self.latest.picture.is_some() || sharing || (self.desktop_mode && state.active);
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width), f32::from(size.height));
@@ -747,7 +757,7 @@ impl Render for PlayerView {
             window.request_animation_frame();
         }
         let (width, height, mono) = shot.map_or((w, h, 0.), |s| (s.width, s.height, s.mono));
-        if waiting.is_some() || self.scene.next.is_some() || self.show_admin || display.phones > 0 || display.invite {
+        if waiting.is_some() || self.scene.next.is_some() || self.show_admin || display.phones > 0 || display.invite || display.assistant {
             self.projector.skip_intro();
         }
         // Loading, metadata updates and the camera move are not requests for
