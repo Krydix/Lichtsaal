@@ -1,12 +1,12 @@
 <template>
     <App v-if="identity.paired" />
     <section v-else-if="problem" class="page empty-state">
-        <h2>Cannot reach KodiYT</h2>
+        <h2>Cannot reach Lichtsaal</h2>
         <p>{{ problem }}</p>
         <button class="button primary" @click="connect">Try again</button>
     </section>
     <PairDevice v-else-if="ready" />
-    <p v-else class="empty-state" role="status">Connecting to KodiYT…</p>
+    <p v-else class="empty-state" role="status">Connecting to Lichtsaal…</p>
 </template>
 <script setup>
 import { ref, onMounted, onUnmounted } from "vue";

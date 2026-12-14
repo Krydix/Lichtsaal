@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-    title: KodiYT Media API
+    title: Lichtsaal Media API
     version: 0.1.0
 servers:
     - url: /api/media/v1

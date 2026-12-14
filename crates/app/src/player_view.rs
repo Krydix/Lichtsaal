@@ -361,7 +361,7 @@ impl Render for PlayerView {
                     .flex_col()
                     .items_center()
                     .gap_2()
-                    .child(div().text_3xl().text_color(rgb(0xe6e8ec)).child("KodiYT"))
+                    .child(div().text_3xl().text_color(rgb(0xe6e8ec)).child("Lichtsaal"))
                     .child(div().text_color(rgb(0x8a8f98)).child("Scan to browse and control from your phone"))
                     .children(self.code.clone().map(|code| div().mt_4().rounded_xl().overflow_hidden().child(img(code).size(px(220.0)))))
                     .children(self.codes.as_ref().map(|(remote, admin)| {

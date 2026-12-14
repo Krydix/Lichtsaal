@@ -38,8 +38,8 @@
             <p v-if="playerInfo.player === 'builtin'" class="muted player-hint">
                 {{
                     playerInfo.screenAttached
-                        ? "Videos play in the KodiYT window on this computer."
-                        : "Open the KodiYT app on this computer to play videos. The library and downloads work without it."
+                        ? "Videos play in the Lichtsaal window on this computer."
+                        : "Open the Lichtsaal app on this computer to play videos. The library and downloads work without it."
                 }}
             </p>
             <PlaybackLanguages />
@@ -155,7 +155,7 @@
                     ><span>Complete the YouTube sign-in in that window, then select Finish connecting.</span>
                 </div>
                 <p v-else-if="!browserAuth.supported && browserChecked" class="error-text">
-                    Chrome or Chromium was not found on the KodiYT-Remote computer. Install it or set
+                    Chrome or Chromium was not found on the Lichtsaal computer. Install it or set
                     <code>YOUTUBE_BROWSER_EXECUTABLE</code>.
                 </p>
                 <div class="button-row">
@@ -217,7 +217,7 @@
             </details>
             <template v-if="tmdbSettings.managed">
                 <p class="muted">
-                    TMDB is configured by <code>TMDB_API_TOKEN</code>. Change that variable and restart KodiYT to
+                    TMDB is configured by <code>TMDB_API_TOKEN</code>. Change that variable and restart Lichtsaal to
                     replace it.
                 </p>
             </template>
@@ -475,7 +475,7 @@ async function startAccountBrowser() {
     try {
         await api.startBrowserAuth();
         accountError.value = false;
-        accountMessage.value = "Chrome is opening on the KodiYT-Remote computer.";
+        accountMessage.value = "Chrome is opening on the Lichtsaal computer.";
         await new Promise(resolve => setTimeout(resolve, 900));
         await refreshBrowserAuth();
     } catch (error) {

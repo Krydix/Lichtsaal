@@ -103,8 +103,8 @@ function updateMediaSession(media) {
     navigator.mediaSession.metadata = media?.title
         ? new MediaMetadata({
               title: media.title,
-              artist: media.channelName || "KodiYT-Remote",
-              album: "KodiYT-Remote",
+              artist: media.channelName || "Lichtsaal",
+              album: "Lichtsaal",
               artwork: media.thumbnail ? [{ src: media.thumbnail }] : [],
           })
         : null;

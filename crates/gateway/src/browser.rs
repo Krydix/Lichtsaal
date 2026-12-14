@@ -176,7 +176,7 @@ impl BrowserAuth {
         self.kill_process();
         let executable = self.find_executable().ok_or_else(|| {
             anyhow!(
-                "Chrome or Chromium was not found on the KodiYT-Remote computer. Install it or set YOUTUBE_BROWSER_EXECUTABLE."
+                "Chrome or Chromium was not found on the Lichtsaal computer. Install it or set YOUTUBE_BROWSER_EXECUTABLE."
             )
         })?;
         let mut builder = std::fs::DirBuilder::new();
@@ -212,7 +212,7 @@ impl BrowserAuth {
             }
         }
         bail!(
-            "Chrome exited before its local sign-in session became ready. Close other isolated KodiYT-Remote Chrome windows and try again."
+            "Chrome exited before its local sign-in session became ready. Close other isolated Lichtsaal Chrome windows and try again."
         )
     }
 

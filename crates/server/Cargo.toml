@@ -3,7 +3,7 @@ name = "kodiyt"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
-description = "KodiYT-Remote: one binary for the remote, the media requests and the VPN-only downloader."
+description = "Lichtsaal: one binary for the remote, the media requests and the VPN-only downloader."
 
 [lib]
 name = "kodiyt_server"

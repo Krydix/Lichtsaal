@@ -35,7 +35,7 @@ use crate::state::PlayerChoice;
 /// library layout when this is "kodi", so the built-in player reports the
 /// same value.
 const SOURCE_NAME: &str = "kodi";
-const HEADLESS_ERROR: &str = "Open the KodiYT app on this computer to play.";
+const HEADLESS_ERROR: &str = "Open the Lichtsaal app on this computer to play.";
 const VIDEO_EXTENSIONS: [&str; 7] = ["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts"];
 /// Folders inside a movie or show folder that never hold the feature.
 const SKIPPED_FOLDERS: [&str; 8] =
@@ -157,7 +157,7 @@ pub struct LocalConfig {
     /// "TV Shows"
     pub series_folder: String,
     /// None = no screen attached (headless server): the library works,
-    /// playback commands fail with "Open the KodiYT app on this computer
+    /// playback commands fail with "Open the Lichtsaal app on this computer
     /// to play." and `ping()` still succeeds.
     pub output: Option<Arc<dyn VideoOutput>>,
     pub metadata: Option<Arc<dyn MetadataSource>>,

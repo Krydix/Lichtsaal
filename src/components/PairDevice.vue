@@ -1,7 +1,7 @@
 <template>
     <div class="pairing" :class="{ standalone: !admin }">
         <form class="settings-card" @submit.prevent="submit">
-            <p class="eyebrow">KodiYT · {{ admin ? "Settings" : "Remote" }}</p>
+            <p class="eyebrow">Lichtsaal · {{ admin ? "Settings" : "Remote" }}</p>
             <h2>{{ admin ? "Unlock settings" : "Pair this device" }}</h2>
             <p class="muted">
                 {{

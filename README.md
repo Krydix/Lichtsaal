@@ -1,6 +1,10 @@
-# KodiYT-Remote
+# Lichtsaal
 
-KodiYT-Remote is a media app for the Mac with a remote for your phone. One native app plays YouTube and your own film and TV library on the big screen; any browser on your network is the remote for it. It can also find, download and file new films and series, and it only ever does that through a VPN it has checked itself.
+Lichtsaal is a home cinema app for Mac. Play films, series and YouTube on the big screen. Everyone in the room can scan a QR code, browse on their phone and add videos to a shared queue. Kodi is optional.
+
+Previously called KodiYT-Remote. The new name keeps the existing media directory, settings, browser profiles and remote preferences.
+
+See the [design studies](design/README.md) for the projector sequence and the proposed interface.
 
 ## What it does
 

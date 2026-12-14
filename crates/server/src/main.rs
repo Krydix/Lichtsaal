@@ -6,7 +6,7 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     let (data, media, ui) = (config.data_dir.clone(), config.media_root.clone(), config.ui_dir.clone());
     let server = Server::start(config).await?;
-    println!("KodiYT is running at http://localhost:{}", server.addr.port());
+    println!("Lichtsaal is running at http://localhost:{}", server.addr.port());
     println!("  Remote pairing code {} • Administrator code {}", server.pairing.remote, server.pairing.admin);
     println!("  settings: {}\n  media:    {}", data.display(), media.display());
     if ui.is_none() {

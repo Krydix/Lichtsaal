@@ -119,7 +119,7 @@ async fn authorize(State(pairing): State<Pairing>, req: Request, next: Next) -> 
     }
     let device = pairing.devices.lock().await.get(&credential(headers)).cloned();
     let Some(device) = device.filter(|d| d.expiry > now()) else {
-        return denied(StatusCode::UNAUTHORIZED, "Pair this device with KodiYT.");
+        return denied(StatusCode::UNAUTHORIZED, "Pair this device with Lichtsaal.");
     };
     if !device.admin && admin_only(req.method(), path) {
         return denied(StatusCode::FORBIDDEN, "Unlock administrator settings on this device.");

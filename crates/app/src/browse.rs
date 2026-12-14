@@ -289,7 +289,7 @@ impl Scene {
                     .flex()
                     .items_center()
                     .gap(px(14. * u))
-                    .child(label("KodiYT", 24. * u, PAPER).font_weight(FontWeight::BOLD))
+                    .child(label("Lichtsaal", 24. * u, PAPER).font_weight(FontWeight::BOLD))
                     .child(label("●  WATCH TOGETHER", 14. * u, RED).font_weight(FontWeight::SEMIBOLD))
                     .child(div().flex_1())
                     .child(label(

@@ -84,7 +84,7 @@ fn main() {
         cx.open_window(
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
             move |window, cx| {
-                window.set_window_title("KodiYT");
+                window.set_window_title("Lichtsaal");
                 let view = cx.new(|cx| player_view::PlayerView::new(player, notice, address, codes, scene, cx));
                 window.focus(&view.read(cx).focus.clone(), cx);
                 view

@@ -15,7 +15,7 @@
             <button class="header-settings" aria-label="Close screen menu" @click="panel.close()">
                 <UiIcon name="close" />
             </button>
-            <p class="eyebrow">KodiYT · {{ status.phones || 1 }} {{ status.phones > 1 ? "remotes" : "remote" }}</p>
+            <p class="eyebrow">Lichtsaal · {{ status.phones || 1 }} {{ status.phones > 1 ? "remotes" : "remote" }}</p>
             <h2 id="share-title">Watch together</h2>
             <p class="muted">
                 {{

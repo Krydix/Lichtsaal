@@ -823,7 +823,7 @@ async fn headless_serves_the_library_but_cannot_play() {
     assert!(player.ping().await.is_ok());
     let id = movie_id(&player, "The Matrix").await;
     assert_eq!(player.playback_state().await.unwrap(), PlaybackState::default());
-    let expected = "Open the KodiYT app on this computer to play.";
+    let expected = "Open the Lichtsaal app on this computer to play.";
     let message = |result: Result<()>| result.unwrap_err().to_string();
     assert_eq!(message(player.play_library_item(LibraryKind::Movies, id, false).await), expected);
     assert_eq!(message(player.play_url("https://cdn.example/v.mp4").await), expected);
@@ -1184,7 +1184,7 @@ async fn the_player_is_ready_without_kodi_and_headless_reports_no_screen() {
     let id = server.get("/api/kodi/library/movies").await.1["items"][0]["id"].clone();
     assert_eq!(
         server.send(reqwest::Method::POST, "/api/kodi/play", json!({ "type": "movies", "id": id })).await,
-        (400, json!({ "error": "Open the KodiYT app on this computer to play." }))
+        (400, json!({ "error": "Open the Lichtsaal app on this computer to play." }))
     );
     // set_metadata_source reaches the built-in player.
     server.gateway.set_metadata_source(Arc::new(FakeMetadata::default()));

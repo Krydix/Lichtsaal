@@ -240,7 +240,7 @@ impl BrowserAuth {
         }
         let executable = find_browser_executable(self.executable_override.as_deref()).ok_or_else(|| {
             anyhow!(
-                "Chrome or Chromium was not found on the KodiYT-Remote computer. Install it or set YOUTUBE_BROWSER_EXECUTABLE."
+                "Chrome or Chromium was not found on the Lichtsaal computer. Install it or set YOUTUBE_BROWSER_EXECUTABLE."
             )
         })?;
 
@@ -299,7 +299,7 @@ impl BrowserAuth {
             }
         }
         bail!(
-            "Chrome exited before its local sign-in session became ready. Close other isolated KodiYT-Remote Chrome windows and try again."
+            "Chrome exited before its local sign-in session became ready. Close other isolated Lichtsaal Chrome windows and try again."
         )
     }
 

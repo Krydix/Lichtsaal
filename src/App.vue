@@ -7,10 +7,10 @@
                 :playing="!kodiRemote && Boolean(state.nowPlaying)"
                 @notify="showToast"
             />
-            <button class="brand" aria-label="KodiYT-Remote" @click="goToModeHome">
+            <button class="brand" aria-label="Lichtsaal" @click="goToModeHome">
                 <span class="brand-mark" :class="{ kodi: mode === 'kodi', requests: mode === 'requests' }"
                     ><UiIcon :name="mode === 'kodi' ? 'tv' : mode === 'requests' ? 'discover' : 'play'" /></span
-                ><span>KodiYT-Remote</span>
+                ><span>Lichtsaal</span>
             </button>
             <nav v-if="sectionTabs.length" class="section-tabs" aria-label="Sections">
                 <button
@@ -41,7 +41,7 @@
 
         <div v-if="offline" class="offline-banner" role="status">
             <span class="offline-spinner" aria-hidden="true" />
-            <span>Can’t reach KodiYT. Check that the app is open on your computer — reconnecting…</span>
+            <span>Can’t reach Lichtsaal. Check that the app is open on your computer — reconnecting…</span>
         </div>
 
         <main>
@@ -1926,7 +1926,7 @@ watch(
 );
 watch(
     () => [state.value.nowPlaying?.title, state.value.playback.paused],
-    ([title, paused]) => (document.title = title ? `${paused ? "❚❚" : "▶"} ${title} · KodiYT` : "KodiYT-Remote"),
+    ([title, paused]) => (document.title = title ? `${paused ? "❚❚" : "▶"} ${title} · Lichtsaal` : "Lichtsaal"),
 );
 onMounted(async () => {
     window.addEventListener("keydown", onRemoteKey);

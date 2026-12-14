@@ -1,6 +1,6 @@
 {
-    "name": "KodiYT Remote",
-    "short_name": "KodiYT",
+    "name": "Lichtsaal",
+    "short_name": "Lichtsaal",
     "description": "Browse, queue and control what plays on the big screen.",
     "start_url": "/",
     "scope": "/",

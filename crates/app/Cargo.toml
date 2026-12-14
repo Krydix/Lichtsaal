@@ -3,7 +3,7 @@ name = "app"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
-description = "Native KodiYT app: GPUI interface around the built-in player."
+description = "Native Lichtsaal app: GPUI interface around the built-in player."
 
 [[bin]]
 name = "kodiyt-app"
