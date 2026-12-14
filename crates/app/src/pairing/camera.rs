@@ -4,7 +4,10 @@ use super::{CENTER, HEIGHT, Layout, WIDTH};
 use std::time::Instant;
 
 const SCREEN_Y: f32 = 425.;
-const LENGTH: f32 = 1.28;
+// Hold the camera still while the lit plate dissolves into the depth
+// layers. A moving double exposure would split the lens and curtain edges.
+const DISSOLVE: f32 = 0.375;
+const LENGTH: f32 = DISSOLVE + 1.12;
 
 #[derive(Default)]
 pub enum Camera {
@@ -117,6 +120,8 @@ pub struct Shot {
     pub height: f32,
     pub mono: f32,
     pub veil: f32,
+    pub plate: f32,
+    pub ink: f32,
     pub phase: f32,
     pub tick: u32,
 }
@@ -134,7 +139,11 @@ impl Shot {
         let end = (w / 708.).max(h / 592.);
         let tick = (elapsed * 24.).floor() as u32;
         let t = tick as f32 / 24.;
-        let phase = smooth((t - 0.16) / 1.07);
+        let phase = smooth((t - DISSOLVE) / 1.07);
+        // Fade the type first. Keep exposure continuous between film ticks
+        // and give the renderer a frame to upload the incoming artwork.
+        let ink = 1. - smooth((elapsed - 0.025) / 0.15);
+        let plate = 1. - smooth((elapsed - 0.08) / (DISSOLVE - 0.08));
         let zoom = start * (end / start).powf(phase);
         let shift = (end - zoom) / (end - start);
         let weave = (phase * std::f32::consts::PI).sin();
@@ -165,9 +174,8 @@ impl Shot {
         };
         let width = w * zoom / end;
         let height = h * zoom / end;
-        let mono = 1. - smooth((elapsed - 0.77) / 0.48);
-        let veil =
-            1. - smooth(elapsed / 0.18) * (1. - mono * (0.105 + 0.02 * (tick as f32 * 2.3).sin()));
+        let mono = 1. - smooth((elapsed - DISSOLVE - 0.61) / 0.48);
+        let veil = mono * (0.105 + 0.02 * (tick as f32 * 2.3).sin());
         Self {
             room,
             booth,
@@ -178,6 +186,8 @@ impl Shot {
             height,
             mono,
             veil,
+            plate,
+            ink,
             phase,
             tick,
         }
@@ -196,7 +206,13 @@ mod tests {
         assert!(camera.update(View::Live, t, 1120., 680., false).is_some());
         assert!(
             camera
-                .update(View::Live, t + Duration::from_secs(1), 1120., 680., false)
+                .update(
+                    View::Live,
+                    t + Duration::from_millis(1200),
+                    1120.,
+                    680.,
+                    false
+                )
                 .unwrap()
                 .phase
                 > 0.7
@@ -255,7 +271,7 @@ mod tests {
         let mut step =
             |view, ms| camera.update(view, start + Duration::from_millis(ms), 1120., 680., false);
         step(View::Live, 0);
-        let forward = step(View::Live, 480).unwrap();
+        let forward = step(View::Live, 695).unwrap();
         assert!(step(View::Live, 1500).is_none());
         assert_eq!(step(View::Home, 2000).unwrap().mono, 0.);
         let back = step(View::Home, 2800).unwrap();
@@ -276,11 +292,50 @@ mod tests {
     }
 
     #[test]
+    fn both_cuts_match_the_idle_plate_before_any_parallax() {
+        let start = Instant::now();
+        for (w, h) in [(1672., 940.), (1120., 680.), (1920., 810.)] {
+            let mut camera = Camera::Home;
+            let mut prev = (1., 1.);
+            let mut back = Camera::Inside;
+            back.update(View::Home, start, w, h, false);
+            let end = start + Duration::from_secs_f32(LENGTH);
+            for ms in 0..=(DISSOLVE * 1000.) as u64 {
+                let t = Duration::from_millis(ms);
+                let shot = camera.update(View::Live, start + t, w, h, false).unwrap();
+                if ms == 0 {
+                    assert_eq!((shot.plate, shot.ink), (1., 1.));
+                }
+                assert!(shot.plate <= prev.0 && shot.ink <= prev.1);
+                assert!(shot.ink <= shot.plate);
+                assert_eq!(shot.phase, 0.);
+                let scale = Layout::fit(w, h).0;
+                for layer in [shot.booth, shot.room, shot.drape] {
+                    assert_eq!(layer.scale, scale);
+                    assert!((layer.x - (w - WIDTH * scale) / 2.).abs() < 0.001);
+                    assert!((layer.y - (h - HEIGHT * scale) / 2.).abs() < 0.001);
+                }
+                let elapsed = Duration::from_secs_f32(DISSOLVE) - t;
+                let at = end - elapsed;
+                if let Some(reverse) = back.update(View::Home, at, w, h, false) {
+                    let forward = Shot::at(w, h, elapsed.as_secs_f32());
+                    assert!((reverse.plate - forward.plate).abs() < 0.00001);
+                    assert!((reverse.ink - forward.ink).abs() < 0.00001);
+                } else {
+                    assert_eq!(at, end);
+                }
+                prev = (shot.plate, shot.ink);
+            }
+            assert_eq!(prev, (0., 0.));
+        }
+    }
+
+    #[test]
     fn live_image_stays_on_the_screen_and_ends_edge_to_edge() {
         for (w, h) in [(1120., 680.), (3840., 2160.), (1920., 810.), (920., 1100.)] {
             let first = Shot::at(w, h, 0.);
             let mut last_width = 0.;
-            for i in 0..=32 {
+            for i in 0..=(LENGTH * 24.).ceil() as u32 {
                 let s = Shot::at(w, h, i as f32 / 24.);
                 assert!(s.width + 0.001 >= last_width);
                 assert!((s.width / s.height - w / h).abs() < 0.001);

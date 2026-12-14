@@ -1,7 +1,7 @@
 //! Multiplane artwork. The clean auditorium fills the space revealed behind
 //! the original machine. Cut the silhouettes once, never on a playback frame.
 use super::{
-    LIT, Layout, WIDTH,
+    Card, HEIGHT, LIT, Layout, WIDTH,
     camera::{Plane, Shot},
     plate,
 };
@@ -149,7 +149,7 @@ fn sprite(art: &Arc<RenderImage>, plane: Plane, x: f32, y: f32) -> impl IntoElem
 }
 
 impl Shot {
-    pub fn compose(self, content: Div) -> Div {
+    pub fn compose(self, content: Div, card: Option<&Card>) -> Div {
         let l = &*LAYERS;
         let room = self.room;
         let booth = self.booth;
@@ -179,17 +179,7 @@ impl Shot {
             );
         }
         if booth.x(490.) > 0. {
-            stage = stage.child(sprite(&l.machine, booth, 0., 240.)).child(
-                Layout(u).transport(
-                    div()
-                        .absolute()
-                        .left(px(booth.x))
-                        .top(px(booth.y))
-                        .w(px(WIDTH * u))
-                        .h(px(super::HEIGHT * u)),
-                    true,
-                ),
-            );
+            stage = stage.child(sprite(&l.machine, booth, 0., 240.));
         }
         // Dust close to the camera travels more quickly than the projected image.
         if room.x(810.) > 0. {
@@ -211,7 +201,7 @@ impl Shot {
                 }
             }
         }
-        stage
+        stage = stage
             .child(sprite(&l.curtain, self.drape, 0., 0.))
             .child(sprite(&l.right, self.drape, 1510., 0.))
             .child(
@@ -240,6 +230,27 @@ impl Shot {
                             .bg(rgb(0xeeeeec))
                             .opacity(self.veil),
                     ),
-            )
+            );
+        // The same projector sprites run continuously, above the dissolve.
+        // At the home endpoint this is the exact idle stack (lit plate,
+        // film, lamp, card). Only the parallax scene underneath changes.
+        if booth.x(490.) > 0. {
+            let layout = Layout(u);
+            let foreground = div()
+                .absolute()
+                .left(px(booth.x))
+                .top(px(booth.y))
+                .w(px(WIDTH * u))
+                .h(px(HEIGHT * u))
+                .when(self.plate > 0., |d| {
+                    d.child(img(LIT.clone()).absolute().size_full().opacity(self.plate))
+                });
+            let foreground = layout.transport(foreground, true);
+            let foreground = layout.beam(foreground, self.plate);
+            stage = stage.child(foreground.when(self.ink > 0., |d| {
+                d.children(card.map(|card| card.draw(layout).opacity(self.ink)))
+            }));
+        }
+        stage
     }
 }

@@ -5,16 +5,16 @@ mod layers;
 pub use camera::{Camera, View};
 pub use layers::prepare;
 
-pub enum Card<'a> {
+pub enum Card {
     Pair {
         code: Arc<RenderImage>,
-        remote: &'a str,
-        address: &'a str,
+        remote: String,
+        address: String,
     },
     Connected(usize),
     Waiting {
-        title: &'a str,
-        status: &'a str,
+        title: String,
+        status: &'static str,
     },
 }
 
@@ -75,6 +75,7 @@ static LIT: LazyLock<Arc<RenderImage>> = LazyLock::new(|| plate(include_bytes!("
 pub struct Projector {
     started: Option<Instant>,
     finished: bool,
+    pub card: Option<Card>,
 }
 
 fn plate(bytes: &[u8]) -> Arc<RenderImage> {
@@ -187,6 +188,30 @@ impl Layout {
             .child(self.reel(409., 363., 75., TAKE_UP.roll, motion))
     }
 
+    fn beam(self, stage: Div, exposure: f32) -> Div {
+        let u = self.0;
+        stage.when(exposure > 0., |d| {
+            d.child(
+                svg()
+                    .data(include_bytes!("beam.svg"))
+                    .absolute()
+                    .left(px(465. * u))
+                    .top(px(170. * u))
+                    .w(px(360. * u))
+                    .h(px(560. * u))
+                    .text_color(rgb(0xffffff))
+                    .opacity(exposure)
+                    .with_timed_transformation(
+                        TimedTransformation::new(Duration::from_millis(317))
+                            .from(Transformation::alpha(0.01))
+                            .to(Transformation::alpha(0.12))
+                            .alternate()
+                            .with_max_fps(24.),
+                    ),
+            )
+        })
+    }
+
     fn intertitle(self, count: usize) -> Div {
         let u = self.0;
         let status = if count == 1 {
@@ -267,7 +292,7 @@ impl Projector {
         frame.min(READY)
     }
 
-    pub fn render(&mut self, window: &Window, card: Card<'_>, reduced: bool) -> Div {
+    pub fn render(&mut self, window: &Window, card: Card, reduced: bool) -> Div {
         let size = window.viewport_size();
         let layout = Layout::fit(f32::from(size.width), f32::from(size.height));
         let u = layout.0;
@@ -325,32 +350,25 @@ impl Projector {
                 d.child(img(DARK.clone()).absolute().size_full())
             })
             .child(img(LIT.clone()).absolute().size_full().opacity(exposure));
-        let stage = layout
-            .transport(stage, motion)
-            .when(motion && frame >= 8, |d| {
-                d.child(
-                    svg()
-                        .data(include_bytes!("beam.svg"))
-                        .absolute()
-                        .left(px(465. * u))
-                        .top(px(170. * u))
-                        .w(px(360. * u))
-                        .h(px(560. * u))
-                        .text_color(rgb(0xffffff))
-                        .with_timed_transformation(
-                            TimedTransformation::new(Duration::from_millis(317))
-                                .from(Transformation::alpha(0.01))
-                                .to(Transformation::alpha(0.12))
-                                .alternate()
-                                .with_max_fps(24.),
-                        ),
-                )
-            });
+        let stage = layout.transport(stage, motion);
+        let stage = layout.beam(stage, if motion && frame >= 8 { 1. } else { 0. });
         if frame < READY {
             return stage.when((10..58).contains(&frame), |d| d.child(layout.leader(frame)));
         }
-        let (code, remote, address) = match card {
-            Card::Connected(n) => return stage.child(layout.intertitle(n)),
+        // Keep exactly what was painted, including the last loading title.
+        // The player state already refers to the first live frame on entry.
+        let stage = stage.child(card.draw(layout));
+        self.card = Some(card);
+        stage
+    }
+}
+
+impl Card {
+    fn draw(&self, layout: Layout) -> Div {
+        let stage = div().absolute().inset_0();
+        let u = layout.0;
+        let (code, remote, address) = match self {
+            Card::Connected(n) => return stage.child(layout.intertitle(*n)),
             Card::Waiting { title, status } => {
                 return stage
                     .child(
@@ -360,14 +378,14 @@ impl Projector {
                     )
                     .child(
                         layout
-                            .label(390., 54., title)
+                            .label(390., 54., title.as_str())
                             .font_family("Bodoni 72")
                             .font_weight(FontWeight::BOLD)
                             .truncate(),
                     )
                     .child(
                         layout
-                            .label(if title.is_empty() { 425. } else { 565. }, 33., status)
+                            .label(if title.is_empty() { 425. } else { 565. }, 33., *status)
                             .font_family("Futura"),
                     );
             }
@@ -387,7 +405,7 @@ impl Projector {
                     .font_weight(FontWeight::BOLD),
             )
             .child(
-                img(code)
+                img(code.clone())
                     .absolute()
                     .left(px((CENTER * u - side / 2.).round()))
                     .top(px((459. * u - side / 2.).round()))
@@ -399,7 +417,11 @@ impl Projector {
                     .font_family("Futura"),
             )
             .child(layout.label(807., 26., manual).text_color(rgb(0xf0f0f0)))
-            .child(layout.label(849., 23., address).text_color(rgb(0xbcbcbc)))
+            .child(
+                layout
+                    .label(849., 23., address.as_str())
+                    .text_color(rgb(0xbcbcbc)),
+            )
     }
 }
 

@@ -429,8 +429,23 @@ impl Render for PlayerView {
             .bg(rgb(0x000000))
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::stage_click));
+        let home_card = || {
+            if display.phones > 0 && !display.invite {
+                Some(Card::Connected(display.phones))
+            } else {
+                let (remote, _) = self.codes.as_ref()?;
+                Some(Card::Pair {
+                    code: self.code.clone()?,
+                    remote: remote.clone(),
+                    address: self.address.clone()?,
+                })
+            }
+        };
+        if returning && shot.is_some_and(|s| s.ink > 0.) {
+            self.projector.card = home_card();
+        }
         let project = |content| match shot {
-            Some(s) => s.compose(content),
+            Some(s) => s.compose(content, self.projector.card.as_ref()),
             None => content,
         };
         let stage = match (picture, &self.error, shared) {
@@ -444,7 +459,7 @@ impl Render for PlayerView {
                 let title = display_title(&state.title);
                 let status = if state.paused { "Paused" } else if state.duration > 0. && state.width == 0 { "Playing" } else { "Loading…" };
                 if matches!(self.camera, Camera::Home) {
-                    stage.child(self.projector.render(window, Card::Waiting { title, status }, reduced))
+                    stage.child(self.projector.render(window, Card::Waiting { title: title.to_owned(), status }, reduced))
                 } else {
                     stage.child(div().flex().flex_col().items_center().gap_2().px_8()
                         .when(!title.is_empty(), |d| d.child(div().text_2xl().text_color(rgb(0xe6e8ec)).child(title.to_owned())))
@@ -455,11 +470,7 @@ impl Render for PlayerView {
                 self.painted_art = self.scene.images.values().cloned().collect();
                 stage.child(self.scene.render_next(next, window))
             }
-            _ if !self.show_admin && display.phones > 0 && !display.invite => {
-                stage.child(self.projector.render(window, Card::Connected(display.phones), reduced))
-            }
-            _ if !self.show_admin && let (Some(qr), Some((remote, _)), Some(url)) = (&self.code, &self.codes, &self.address) => {
-                let card = Card::Pair { code: qr.clone(), remote, address: url };
+            _ if !self.show_admin && let Some(card) = home_card() => {
                 stage.child(self.projector.render(window, card, reduced))
             }
             _ => stage.child(
