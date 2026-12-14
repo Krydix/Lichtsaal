@@ -31,6 +31,10 @@ jobs:
 
     rust:
         runs-on: macos-latest
+        env:
+            CARGO_PROFILE_RELEASE_LTO: "false"
+            CARGO_PROFILE_RELEASE_DEBUG: "0"
+            CARGO_INCREMENTAL: "0"
         steps:
             - uses: actions/checkout@v6
             - uses: pnpm/action-setup@v5
@@ -43,8 +47,8 @@ jobs:
             - run: pnpm install --frozen-lockfile
             - run: brew install mpv ffmpeg yt-dlp
             - run: rustup toolchain install stable --profile minimal --component clippy
-            - run: cargo +stable clippy --locked --workspace --all-targets
-            - run: cargo +stable test --locked --workspace --no-fail-fast
+            - run: cargo +stable clippy --release --locked --workspace --all-targets --no-deps
+            - run: cargo +stable test --release --locked --workspace --no-fail-fast
             - run: make mac-installers
             - run: python3 packaging/benchmark.py --quick --output target/release/mac-playback.json
             - uses: actions/upload-artifact@v4
