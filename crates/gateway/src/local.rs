@@ -7,6 +7,7 @@
 
 pub mod discover;
 pub mod folders;
+mod artcache;
 mod sidecars;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1107,6 +1108,7 @@ struct Inner {
     metadata: Mutex<MetadataCache>,
     watch_save: tokio::sync::Mutex<()>,
     metadata_save: tokio::sync::Mutex<()>,
+    artwork: Mutex<artcache::ArtSync>,
 }
 
 /// The built-in player. See the module documentation.
@@ -1134,6 +1136,7 @@ impl LocalPlayer {
                 metadata: Mutex::new(metadata),
                 watch_save: tokio::sync::Mutex::new(()),
                 metadata_save: tokio::sync::Mutex::new(()),
+                artwork: Mutex::new(artcache::ArtSync::default()),
             }),
         }
     }
@@ -1316,6 +1319,7 @@ impl Inner {
                 }
             }
             inner.save_metadata().await;
+            inner.request_artwork();
         });
     }
 
@@ -1657,6 +1661,7 @@ impl Player for LocalPlayer {
         let mut items: Vec<Value> =
             inner.view(|view| library.movies.iter().filter_map(|movie| view.movie(movie).ok()).collect());
         items.sort_by_cached_key(sort_title);
+        inner.request_artwork();
         inner.request_metadata(library.movies.iter().filter_map(|movie| Want::title("movie", &movie.name)).collect());
         Ok(items)
     }
@@ -1667,6 +1672,7 @@ impl Player for LocalPlayer {
         let mut items: Vec<Value> =
             inner.view(|view| library.shows.iter().filter_map(|show| view.show(show).ok()).collect());
         items.sort_by_cached_key(sort_title);
+        inner.request_artwork();
         inner.request_metadata(library.shows.iter().filter_map(|show| Want::title("tv", &show.name)).collect());
         Ok(items)
     }
@@ -1679,6 +1685,7 @@ impl Player for LocalPlayer {
             inner.view(|view| show.episodes.iter().filter_map(|episode| view.episode(show, episode).ok()).collect());
         let mut wants: Vec<Want> = Want::title("tv", &show.name).into_iter().collect();
         wants.extend(inner.view(|v| Want::seasons(show,v.title_metadata("tv",&show.name))));
+        inner.request_artwork();
         inner.request_metadata(wants);
         Ok(episodes)
     }
@@ -1742,6 +1749,12 @@ impl Player for LocalPlayer {
         }
         let url = Url::parse(source).ok().filter(|url| url.scheme() == "https" && url.has_host());
         let url = url.ok_or_else(|| anyhow!("Artwork not found."))?;
+        // Library artwork kept on disk works offline and saves a round trip.
+        let dir = artcache::folder(&self.inner.data_dir);
+        let key = url.to_string();
+        if let Ok(Some(image)) = tokio::task::spawn_blocking(move || artcache::read(&dir, &key)).await {
+            return Ok(image);
+        }
         download_image(&self.inner.http, url).await
     }
 
