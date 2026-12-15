@@ -6,8 +6,8 @@
             <p class="muted">
                 {{
                     admin
-                        ? "Use the household code in the desktop app’s Settings to approve downloads. Press P in idle TV mode for the owner code."
-                        : "Scan the TV code for guest access, or enter the household code from the desktop app’s Settings."
+                        ? "On the desktop, open Settings → Pair phone. Use the household code to approve downloads or select Show owner code to manage settings."
+                        : "Scan the TV QR code for guest access, or enter a code from desktop Settings → Pair phone."
                 }}
                 Running without a window? Use the code in the terminal.
             </p>

@@ -26,7 +26,7 @@ pub enum View {
     Home,
     // Stop at the live image on the paper, before the dissolve to a card.
     Credits,
-    // Loading, seeking and admin do not change the camera position.
+    // Loading and seeking do not change the camera position.
     Hold,
     Live,
 }

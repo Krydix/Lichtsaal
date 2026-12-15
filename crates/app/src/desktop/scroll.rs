@@ -324,14 +324,23 @@ impl Scroll {
         })
     }
 
+    fn projected_offset(&self, scale: f32) -> gpui::Point<gpui::Pixels> {
+        self.handle.offset() * scale
+    }
+
     pub fn pane(
-        &self,
-        id: &'static str,
-        horizontal: bool,
-        content: Div,
-        window: &Window,
-        cx: &Context<Desktop>,
+        &self, id: &'static str, horizontal: bool, content: Div, window: &Window, cx: &Context<Desktop>, projected: bool,
     ) -> Div {
+        if projected {
+            // A second scroll handle would clamp to a different maximum at
+            // every scale, especially on the last row. Translate the contents
+            // once within a stationary clip and leave the live handle alone.
+            let offset = self.projected_offset(f32::from(window.rem_size()) / 16.);
+            return div().relative().overflow_hidden().child(
+                div().relative().w_full().when(!horizontal, |s| s.h_full())
+                    .left(offset.x).top(offset.y).child(content),
+            );
+        }
         let size = self.handle.bounds().size;
         let extent = if horizontal { size.width } else { size.height };
         let now = Instant::now();
@@ -391,6 +400,19 @@ impl Scroll {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projection_scales_both_scroll_axes_without_mutating_the_live_offset() {
+        let pane = Scroll::default();
+        for original in [gpui::point(px(-725.5), px(0.)), gpui::point(px(0.), px(-1580.25))] {
+            pane.handle.set_offset(original);
+            for tick in (1..=36).chain((1..=36).rev()) {
+                let scale = tick as f32 / 36.;
+                assert_eq!(pane.projected_offset(scale), original * scale);
+                assert_eq!(pane.handle.offset(), original);
+            }
+        }
+    }
     use std::time::Duration;
 
     fn ms(now: Instant, ms: u64) -> Instant {

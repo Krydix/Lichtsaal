@@ -35,7 +35,7 @@ impl Renderer {
     fn draw(&mut self, player: &Player, width: usize, height: usize, _projecting: bool) -> anyhow::Result<Option<Picture>> {
         #[cfg(target_os = "macos")]
         // GPUI can desaturate images, but not NV12 surfaces. Use the existing
-        // image path only while entering a film, then resume pooled surfaces.
+        // image path for the projected picture, then resume pooled surfaces.
         if !_projecting && width.is_multiple_of(2) && height.is_multiple_of(2) {
             while self.output != Output::Image {
                 let result = (|| {
@@ -100,6 +100,12 @@ pub use metrics::Diagnostics;
 mod benchmark;
 pub use benchmark::run as benchmark;
 
+fn projection_size((w, h): (usize, usize)) -> (usize, usize) {
+    let factor = (1920. / w as f64).min(1080. / h as f64).min(1.);
+    let scale = |v| (v as f64 * factor).round().max(1.) as usize;
+    (scale(w), scale(h))
+}
+
 pub fn start(player: Player, projecting: Arc<AtomicBool>, diagnostics: Diagnostics) -> anyhow::Result<watch::Receiver<Update>> {
     let (wake, signals) = mpsc::sync_channel(1);
     let events = wake.clone();
@@ -131,12 +137,17 @@ pub fn start(player: Player, projecting: Arc<AtomicBool>, diagnostics: Diagnosti
                 changed |= update.picture.take().is_some();
                 player.discard_frame();
             } else if player.has_new_frame() {
-                // A minimized window may stop rendering mid-transition. Bound the
-                // image path even when the UI cannot signal the end of the move.
-                let entering = projecting.load(Ordering::Relaxed)
-                    && first_frame.is_none_or(|t: std::time::Instant| t.elapsed() < Duration::from_secs(2));
+                // Keep projection live for the entire roll. Bound the upload
+                // after entry, including while a window is minimized. A 4K
+                // surface readback on the UI thread would stall the camera.
+                let projected = projecting.load(Ordering::Relaxed);
+                let size = if projected && first_frame.is_some_and(|t: std::time::Instant| t.elapsed() >= Duration::from_secs(2)) {
+                    projection_size(size)
+                } else {
+                    size
+                };
                 let before = std::time::Instant::now();
-                match renderer.draw(&player, size.0, size.1, entering) {
+                match renderer.draw(&player, size.0, size.1, projected) {
                     Ok(Some(picture)) => {
                         // mpv can still report seeking when it delivers the first
                         // decoded frame. Capture its format before timing steady playback.
@@ -180,6 +191,14 @@ mod tests {
         assert_eq!(Output::default(), Output::Metal);
         assert_eq!(Output::Wgpu.fallback(), Output::Metal);
         assert_eq!(Output::Metal.fallback(), Output::Image);
+    }
+
+    #[test]
+    fn projection_keeps_the_whole_frame_at_bounded_resolution() {
+        assert_eq!(projection_size((3840, 2160)), (1920, 1080));
+        assert_eq!(projection_size((1440, 1080)), (1440, 1080));
+        assert_eq!(projection_size((3840, 1600)), (1920, 800));
+        assert_eq!(projection_size((1080, 1920)), (608, 1080));
     }
 
     #[test]

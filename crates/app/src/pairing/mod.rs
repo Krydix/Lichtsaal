@@ -1,5 +1,4 @@
-//! The projector is only scenery. The sharp, opaque QR is the same session
-//! image used for an in-playback invitation and never enters the artwork.
+//! The screen supplies the light behind the transparent guest QR code.
 mod camera;
 mod exchange;
 mod intermission;
@@ -11,11 +10,7 @@ pub use poster::{HOIST_AT, Poster, SETTLED};
 
 pub enum Card {
     Next(Arc<crate::browse::Scene>),
-    Pair {
-        code: Arc<RenderImage>,
-        remote: String,
-        address: String,
-    },
+    Pair(Arc<RenderImage>),
     Connected(usize),
     Waiting {
         title: String,
@@ -347,18 +342,11 @@ impl Projector {
                     let scale = (f32::from(size.width) / 740.).min(f32::from(size.height) / 640.);
                     Layout(scale).program(&scene).bg(rgb(0xe4e4e4))
                 }
-                Card::Pair {
-                    code,
-                    remote,
-                    address,
-                } => compact
+                Card::Pair(code) => compact
+                    .bg(rgb(0xe4e4e4))
+                    .text_color(rgb(0x101010))
                     .child(img(code).size(px(side)))
-                    .child(
-                        div()
-                            .text_sm()
-                            .child(format!("Pair with {remote}   ·   P for admin code")),
-                    )
-                    .child(div().text_xs().child(address.to_owned())),
+                    .child(div().text_sm().child("Scan to join")),
                 Card::Connected(n) => compact
                     .child("What should we watch?")
                     .child(format!("Connected remotes · {n}"))
@@ -406,13 +394,15 @@ impl Projector {
 impl Card {
     fn exchange_time(&self) -> Option<f32> {
         let Card::Next(scene) = self else { return None };
+        // A live exchange is driven by the current video position instead.
+        if scene.next.as_ref()?.during_credits { return None; }
         Some(scene.next_started?.elapsed().as_secs_f32())
     }
 
     fn draw(&self, layout: Layout) -> Div {
         let stage = div().absolute().inset_0();
         let u = layout.0;
-        let (code, remote, address) = match self {
+        let code = match self {
             // The poster beside the screen announces the episode. The
             // paper stays empty for the reel change.
             Card::Next(_) => return stage,
@@ -437,13 +427,8 @@ impl Card {
                             .font_family("Futura"),
                     );
             }
-            Card::Pair {
-                code,
-                remote,
-                address,
-            } => (code, remote, address),
+            Card::Pair(code) => code,
         };
-        let manual = format!("Pair with {remote}   ·   P for admin code");
         let side = (380. * u).round();
         stage
             .child(
@@ -463,12 +448,6 @@ impl Card {
                 layout
                     .label(683., 43., "Scan to join")
                     .font_family("Futura"),
-            )
-            .child(layout.label(807., 26., manual).text_color(rgb(0xf0f0f0)))
-            .child(
-                layout
-                    .label(849., 23., address.as_str())
-                    .text_color(rgb(0xbcbcbc)),
             )
     }
 }

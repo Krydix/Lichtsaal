@@ -7,11 +7,23 @@ export interface Video {
     mediaType?: string;
     poster?: string;
 }
+interface NextEpisode {
+    token: number;
+    title: string;
+    meta: string;
+    art: string;
+    seconds: number;
+    duringCredits?: boolean;
+}
 export interface Playback {
     optionsRevision?: number;
     intro?: { start: number; end: number; token: number } | null;
+    playToken?: number;
+    previewToken?: number | null;
+    credits?: [number, number][];
     creditsToken?: number | null;
-    nextEpisode?: { token: number; title: string; meta: string; art: string; seconds: number } | null;
+    creditNext?: NextEpisode | null;
+    nextEpisode?: NextEpisode | null;
     currentTime: number;
     duration: number;
     speed?: number;

@@ -47,7 +47,7 @@ pub fn codes() -> impl Iterator<Item = &'static str> {
     CODES.split_whitespace().map(|s| &s[..2])
 }
 
-fn language(value: &str) -> String {
+pub(crate) fn language(value: &str) -> String {
     let code = value.split(['-', '_']).next().unwrap_or("").trim().to_ascii_lowercase();
     match code.as_str() {
         "und" | "mul" | "zxx" => String::new(),
@@ -105,7 +105,7 @@ pub fn remember(options: &Value, command: &OutputOption) -> Option<(&'static str
     (!m.language.is_empty()).then(|| (kind, json!(m)))
 }
 
-pub fn select(options: &Value, prefs: &Languages, series: &Value) -> Vec<OutputOption> {
+pub fn select_with_system(options: &Value, prefs: &Languages, series: &Value, system: &str) -> Vec<OutputOption> {
     let Some(list) = options["tracks"].as_array() else { return vec![] };
     let tracks: Vec<_> = list.iter().filter_map(|t| Some((t, t["id"].as_i64()?, profile(t)))).collect();
     let best = |kind: &str| {
@@ -129,6 +129,7 @@ pub fn select(options: &Value, prefs: &Languages, series: &Value) -> Vec<OutputO
                     (
                         m.language == prefs.audio,
                         t["original"] == true,
+                        !system.is_empty() && m.language == system,
                         t["default"] == true,
                         t["selected"] == true,
                         std::cmp::Reverse(t["id"].as_i64()),
@@ -172,6 +173,29 @@ pub fn select(options: &Value, prefs: &Languages, series: &Value) -> Vec<OutputO
 mod tests {
     use super::*;
     use OutputOption::*;
+    fn select(options: &Value, prefs: &Languages, series: &Value) -> Vec<OutputOption> {
+        select_with_system(options, prefs, series, "")
+    }
+
+    #[test]
+    fn missing_original_prefers_system_over_container_default() {
+        let mut options = json!({"tracks":[
+            {"id":1,"kind":"audio","language":"ita","default":true,"selected":true},
+            {"id":2,"kind":"audio","language":"eng"},
+            {"id":3,"kind":"audio","language":"eng","title":"Commentary"}
+        ]});
+        normalize(&mut options, "");
+        let prefs = Languages::default();
+        let sys = language("en-US");
+        assert_eq!(select_with_system(&options, &prefs, &Value::Null, &sys), vec![Audio {id:2}]);
+        let saved = json!({"audio":{"language":"it"}});
+        assert!(select_with_system(&options, &prefs, &saved, &sys).is_empty());
+        normalize(&mut options, "it");
+        assert!(select_with_system(&options, &prefs, &Value::Null, &sys).is_empty());
+        let explicit = Languages { audio: "en".into(), ..prefs };
+        assert_eq!(select_with_system(&options, &explicit, &Value::Null, &sys), vec![Audio {id:2}]);
+    }
+
     fn tracks() -> Value {
         let mut options = json!({"tracks":[
             {"id":1,"kind":"audio","language":"deu","selected":true},

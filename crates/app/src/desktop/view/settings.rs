@@ -18,14 +18,14 @@ fn group(name: &str) -> Div {
     column()
         .gap_3()
         .py_4()
-        .border_t_1()
+        .border_t(unit(1.))
         .border_color(rgba(LINE))
         .child(title(name))
 }
 impl Ui<'_, '_> {
     fn choice(&self, name: impl Into<String>, active: bool, action: Action) -> Stateful<Div> {
         if active {
-            self.styled_button(name, action, TEXT, 0xffffff).text_color(rgb(INK))
+            self.styled_button(name, action, TEXT, 0xffffff).text_color(self.rgb(INK))
         } else {
             self.button(name, action)
         }
@@ -33,7 +33,7 @@ impl Ui<'_, '_> {
     pub(super) fn form(&self, form: &Form) -> Div {
         let mut body = column()
             .p_4()
-            .bg(rgb(PANEL))
+            .bg(self.rgb(PANEL))
             .rounded_lg()
             .child(title(match form.kind {
                 "wireguard" => "WireGuard",
@@ -55,7 +55,7 @@ impl Ui<'_, '_> {
             } else {
                 s
             };
-            body = body.child(label(*name)).child(
+            body = body.child(self.label(*name)).child(
                 self.field(
                     Action::Field(i),
                     s,
@@ -64,11 +64,11 @@ impl Ui<'_, '_> {
                 )
                 .flex()
                 .items_center()
-                .bg(rgb(FIELD))
-                .border_1()
-                .border_color(rgba(if active { 0xff6074ff } else { LINE }))
+                .bg(self.rgb(FIELD))
+                .border(unit(1.))
+                .border_color(self.rgba(if active { 0xff6074ff } else { LINE }))
                 .rounded_md()
-                .h(px(36.))
+                .h(unit(36.))
                 .px_3(),
             );
         }
@@ -89,16 +89,16 @@ impl Ui<'_, '_> {
     /// Libraries found in Plex, Kodi, Jellyfin and common folders, offered
     /// so a first launch needs no folder picker.
     fn suggestions(&self) -> Option<Div> {
-        if self.d.looking && self.d.found.is_null() {
-            return Some(group("Found on this computer").child(label("Looking for movies and shows…")));
+        if self.page.looking && self.page.found.is_null() {
+            return Some(group("Found on this computer").child(self.label("Looking for movies and shows…")));
         }
-        let items = list(&self.d.found["items"]);
+        let items = list(&self.page.found["items"]);
         if items.is_empty() {
             return None;
         }
         let picks: Vec<(FolderKind, PathBuf)> = items.iter().filter_map(pick).collect();
         let mut section = group("Found on this computer")
-            .child(label(
+            .child(self.label(
                 "These folders hold movies or shows, some already used by other media apps. Lichtsaal only reads them.",
             ))
             .when(picks.len() > 1, |s| {
@@ -133,7 +133,7 @@ impl Ui<'_, '_> {
                             .flex_1()
                             .child(div().truncate().child(format!("{kind_name} · {}", path.display())))
                             .child(
-                                label(format!("{from} · {count} {}", if count == 1 { "item" } else { "items" }))
+                                self.label(format!("{from} · {count} {}", if count == 1 { "item" } else { "items" }))
                                     .truncate(),
                             ),
                     )
@@ -157,10 +157,10 @@ impl Ui<'_, '_> {
         let mut section = group("Library").child(
             row()
                 .flex_wrap()
-                .child(label(last).flex_1())
+                .child(self.label(last).flex_1())
                 .child(self.button("Scan library", post("/api/kodi/scan", Value::Null))),
         );
-        section = section.child(label(
+        section = section.child(self.label(
             "Lichtsaal only reads these folders. Paired devices can browse their titles.",
         ));
         for (kind, name, key) in [
@@ -182,8 +182,8 @@ impl Ui<'_, '_> {
                 let count = source["count"].as_u64().unwrap_or_default();
                 section = section.child(
                     row()
-                        .child(label(format!("{}  ·  {path}", index + 1)).min_w_0().flex_1().truncate())
-                        .child(label(if source["online"] == true {
+                        .child(self.label(format!("{}  ·  {path}", index + 1)).min_w_0().flex_1().truncate())
+                        .child(self.label(if source["online"] == true {
                             format!("{count} {}", if count == 1 { "title" } else { "titles" })
                         } else {
                             "Offline".into()
@@ -200,10 +200,10 @@ impl Ui<'_, '_> {
         }
         let mut storage = row().child(div().child("Managed storage")).child(spacer());
         if data["managedOnline"] == false {
-            storage = storage.child(label("Offline"));
+            storage = storage.child(self.label("Offline"));
         }
         if data["overridden"] == true {
-            storage = storage.child(label("Set by environment"));
+            storage = storage.child(self.label("Set by environment"));
         } else if data["pending"].is_string() {
             storage = storage.child(self.button("Cancel change", Action::EditFolder(FolderEdit::CancelStorage)));
         } else {
@@ -211,12 +211,12 @@ impl Ui<'_, '_> {
         }
         section = section
             .child(storage)
-            .child(label(text(data, "managed")).truncate())
-            .child(label(
+            .child(self.label(text(data, "managed")).truncate())
+            .child(self.label(
                 "Downloads and imports share this location. Choose an empty folder to change it.",
             ));
         if let Some(next) = data["pending"].as_str().filter(|_| data["overridden"] != true) {
-            section = section.child(label(format!(
+            section = section.child(self.label(format!(
                 "After restart, when storage is online and downloads are idle · {next}"
             )));
         }
@@ -224,7 +224,7 @@ impl Ui<'_, '_> {
     }
 
     pub(super) fn settings(&self) -> Div {
-        let data = &self.d.data;
+        let data = &self.page.data;
         let mut player = group("Player").child(
             row()
                 .flex_wrap()
@@ -241,7 +241,7 @@ impl Ui<'_, '_> {
                 .child(self.button("Configure Kodi", edit("kodi", &data["kodi"])))
                 .child(self.button("Discover", Action::Open(Page::Devices))),
         );
-        let mut quality = row().flex_wrap().child(label("YouTube quality"));
+        let mut quality = row().flex_wrap().child(self.label("YouTube quality"));
         quality = quality.child(self.choice(
             "Auto",
             data["options"]["maxHeight"] == 0,
@@ -269,7 +269,7 @@ impl Ui<'_, '_> {
                 &["en", "de", "fr", "es", "it", "ja"][..],
             ),
         ] {
-            let mut options = row().flex_wrap().child(label(name));
+            let mut options = row().flex_wrap().child(self.label(name));
             let select = |s: &str| {
                 let mut next = prefs.clone();
                 next[key] = json!(s);
@@ -303,7 +303,7 @@ impl Ui<'_, '_> {
             account = account.child(
                 row()
                     .flex_wrap()
-                    .child(label(format!("Connected   {}", text(&data["account"], "label"))))
+                    .child(self.label(format!("Connected   {}", text(&data["account"], "label"))))
                     .child(self.button(
                         "Disconnect",
                         confirm("Remove the YouTube session?", remove("/api/account/session")),
@@ -342,8 +342,8 @@ impl Ui<'_, '_> {
         );
         let vpn = &data["vpn"];
         let mut network = group("Download VPN")
-            .child(label("Only downloads and release searches use this tunnel. Playback and YouTube use your regular connection."))
-            .child(label(if vpn["gateOpen"] == true {
+            .child(self.label("Only downloads and release searches use this tunnel. Playback and YouTube use your regular connection."))
+            .child(self.label(if vpn["gateOpen"] == true {
                 format!("Verified · {} · {}", text(vpn, "server"), text(vpn, "tunnelIp"))
             } else {
                 format!("Downloads paused · {}", text(vpn, "reason"))
@@ -372,16 +372,16 @@ impl Ui<'_, '_> {
             if guide.name == "NordVPN" {
                 actions = actions.child(self.primary("Enter token", edit("nordvpn", &Value::Null)));
             }
-            network = network.child(label(guide.instructions))
-                .child(label("Select up to eight .conf files for automatic fallback. Saving replaces the current VPN and starts verification."))
-                .child(label(if cfg!(target_os = "macos") {
+            network = network.child(self.label(guide.instructions))
+                .child(self.label("Select up to eight .conf files for automatic fallback. Saving replaces the current VPN and starts verification."))
+                .child(self.label(if cfg!(target_os = "macos") {
                     "Keys are saved in Keychain."
                 } else if cfg!(windows) {
                     "Windows encrypts the keys for your user account."
                 } else {
                     "Keys are stored in a private file in your user account."
                 }))
-                .child(label("Verification compares your normal IP and tunnel IP using ipify, icanhazip or ifconfig.me. Downloads stay blocked until they differ."))
+                .child(self.label("Verification compares your normal IP and tunnel IP using ipify, icanhazip or ifconfig.me. Downloads stay blocked until they differ."))
                 .child(actions.child(self.button("Import .conf…",Action::ImportVpn)).child(self.button("Paste profile",edit("wireguard",&Value::Null))));
         }
         let mut sources = group("Release sources");
@@ -392,7 +392,7 @@ impl Ui<'_, '_> {
             let enabled = item["enabled"] == true;
             let mut controls = row()
                 .flex_wrap()
-                .child(div().flex_1().min_w(px(95.)).child(text(item, "name").to_owned()))
+                .child(div().flex_1().min_w(unit(95.)).child(text(item, "name").to_owned()))
                 .child(self.button("Test", test(format!("{url}/test"))));
             if item["type"] == "builtin" {
                 controls = controls.child(self.choice(
@@ -408,16 +408,19 @@ impl Ui<'_, '_> {
             sources = sources.child(controls);
         }
         sources = sources.child(row().child(self.button("Add Torznab source", edit("indexer", &Value::Null))));
-        let mut devices = group("Pair a phone").child(label(
+        let mut devices = group("Pair a phone").child(self.label(
             "Open one of these addresses on the same network or scan the QR code in TV mode.",
         ));
         for address in list(&data["addresses"]).iter().filter_map(Value::as_str) {
             devices = devices.child(title(address));
         }
-        devices = devices.child(label("Can’t connect? Check Local Network permission and make sure both devices are on the same Wi-Fi or LAN."))
-            .child(label(format!("Guest   {}   ·   Play, queue and request until restart or 12 hours.", text(&data["folders"],"guest"))))
-            .child(label(format!("Household   {}   ·   Also approve downloads for 90 days.", text(&data["folders"],"household"))))
-            .child(label("Owner   ·   Press P in idle TV mode to reveal the settings code. Share codes only on a trusted network."))
+        devices = devices.child(self.label("Can’t connect? Check Local Network permission and make sure both devices are on the same Wi-Fi or LAN."))
+            .child(self.label(format!("Guest   {}   ·   Play, queue and request until restart or 12 hours.", text(&data["folders"],"guest"))))
+            .child(self.label(format!("Household   {}   ·   Also approve downloads for 90 days.", text(&data["folders"],"household"))))
+            .child(row().flex_wrap()
+                .child(self.label("Owner   ·   Manage settings and paired devices for 90 days."))
+                .when(self.d.show_owner_code, |r| r.child(title(&self.d.services.owner_code)))
+                .child(self.button(if self.d.show_owner_code { "Hide owner code" } else { "Show owner code" }, Action::ToggleOwnerCode)))
             .child(row().flex_wrap().when(self.d.tv_mode(), |r| r.child(self.button("TV mode", Action::Theatre))).child(self.button(
                 "Forget all remotes",confirm("Revoke every paired phone and browser?", Action::Forget))));
         let mut navigation = row().flex_wrap();
@@ -432,7 +435,7 @@ impl Ui<'_, '_> {
         let mut body = column();
         if self.d.welcome {
             body = body
-                .child(label(
+                .child(self.label(
                     "Start with a file or a YouTube link. Everything here is optional and available later in Settings.",
                 ))
                 .child(
@@ -450,48 +453,48 @@ impl Ui<'_, '_> {
         let prefs = &self.d.preferences;
         match self.d.setup {
             Some("Downloads") => {
-                let mut seed = row().flex_wrap().child(label("Seed after download"));
+                let mut seed = row().flex_wrap().child(self.label("Seed after download"));
                 for h in [1,6,24,72] {
                     seed = seed.child(self.choice(format!("{h} h"), prefs["seedHours"].as_i64().unwrap_or(24) == h, Action::Pref("seedHours",json!(h))));
                 }
-                let mut reserve = row().flex_wrap().child(label("Keep free"));
+                let mut reserve = row().flex_wrap().child(self.label("Keep free"));
                 for gb in [2,5,10,25,50] {
                     reserve = reserve.child(self.choice(format!("{gb} GiB"),prefs["reserve"].as_i64().unwrap_or(5) == gb, Action::Pref("reserve",json!(gb))));
                 }
-                body.child(network).child(label("Choose which sources to search. New sources are off until enabled."))
+                body.child(network).child(self.label("Choose which sources to search. New sources are off until enabled."))
                     .child(sources).child(group("Download limits · apply on restart").child(seed).child(reserve))
             }
-            Some("YouTube") => body.child(label("Sign in only if you want personalized recommendations.")).child(account),
+            Some("YouTube") => body.child(self.label("Sign in only if you want personalized recommendations.")).child(account),
             Some("Pair phone") if !self.d.tv_mode() => body.child(
                 group("Remote control is off")
-                    .child(label("Turn TV mode on to pair phones and let them, browsers and assistants control Lichtsaal. Phones you paired before stay paired."))
+                    .child(self.label("Turn TV mode on to pair phones and let them, browsers and assistants control Lichtsaal. Phones you paired before stay paired."))
                     .child(row().flex_wrap().child(self.button("Turn TV mode on", Action::Pref("tvMode", json!(true)))).child(self.button(
                         "Forget all remotes", confirm("Revoke every paired phone and browser?", Action::Forget)))),
             ),
             Some("Pair phone") => body.child(devices),
             Some("Library") => {
-                let mut languages = row().flex_wrap().child(label("TMDB language · applies on restart"));
+                let mut languages = row().flex_wrap().child(self.label("TMDB language · applies on restart"));
                 for lang in ["System","en-US","de-DE","fr-FR","es-ES","it-IT","ja-JP"] {
                     languages = languages.child(self.choice(lang,prefs["language"].as_str().unwrap_or("System")==lang,Action::Pref("language",json!(lang))));
                 }
                 if data["player"] == "builtin" {
                     body = body.child(self.folders(&data["folders"])).children(self.suggestions());
                 }
-                else { body = body.child(label("Switch to the built-in player to add media folders.")); }
+                else { body = body.child(self.label("Switch to the built-in player to add media folders.")); }
                 let auto = prefs["autoMatch"] == true;
-                body = body.child(group("Watch progress").child(label("Backups include local titles and positions. Merging keeps the newest entry for each title."))
+                body = body.child(group("Watch progress").child(self.label("Backups include local titles and positions. Merging keeps the newest entry for each title."))
                     .child(row().flex_wrap().child(self.button("Back up…",Action::Backup(false))).child(self.button("Merge backup…",Action::Backup(true)))));
                 body.child(catalog.child(languages)
-                    .child(label("Optional matching sends untagged titles and years to the catalog. Only a single exact match is used."))
+                    .child(self.label("Optional matching sends untagged titles and years to the catalog. Only a single exact match is used."))
                     .child(row().child(self.choice(if auto {"Automatic matching on"} else {"Match by title and year"},auto,Action::Pref("autoMatch",json!(!auto))))))
 
             }
             _ if self.d.welcome => body
                 .children(self.suggestions().filter(|_| data["player"] == "builtin"))
-                .child(label("Choose Library to add movies and shows, or Pair phone to use a browser as your remote. You only need a VPN for downloads.")),
+                .child(self.label("Choose Library to add movies and shows, or Pair phone to use a browser as your remote. You only need a VPN for downloads.")),
             _ => {
                 let automatic = prefs["autoUpdate"] == true;
-                let update = &self.d.update_state;
+                let update = &self.page.update_state;
                 let mut buttons = row().flex_wrap()
                     .child(self.choice("Automatic updates", automatic, Action::Pref("autoUpdate", json!(!automatic))))
                     .child(self.button("Check now", Action::CheckUpdate));
@@ -500,11 +503,11 @@ impl Ui<'_, '_> {
                         "Quit Lichtsaal and open the verified installer? Playback and the remote will stop.", Action::InstallUpdate)));
                 }
                 let mut about = group("Lichtsaal").child(row().flex_wrap()
-                    .child(label(format!("Version {}",env!("CARGO_PKG_VERSION"))))
+                    .child(self.label(format!("Version {}",env!("CARGO_PKG_VERSION"))))
                     .child(self.button("Copy diagnostics",Action::Diagnostics))
                     .child(self.button("View releases ↗",Action::Visit("https://github.com/Krydix/Lichtsaal/releases"))))
                     .child(buttons)
-                    .child(label(if option_env!("LICHTSAAL_UPDATE_PUBLIC_KEY").is_some_and(|s| !s.is_empty()) {
+                    .child(self.label(if option_env!("LICHTSAAL_UPDATE_PUBLIC_KEY").is_some_and(|s| !s.is_empty()) {
                         "Check GitHub at startup and daily. Signed updates download in the background. You choose when to install."
                     } else {
                         "Check GitHub at startup and daily. This build only announces new releases."
@@ -520,7 +523,7 @@ impl Ui<'_, '_> {
                     } else {
                         "updates with the app".to_owned()
                     };
-                    let mut line = row().flex_wrap().child(label(format!("yt-dlp {active} · {detail}")));
+                    let mut line = row().flex_wrap().child(self.label(format!("yt-dlp {active} · {detail}")));
                     if yt["enabled"] == true {
                         line = line.child(self.button("Update yt-dlp now", Action::UpdateYtDlp));
                     }
@@ -528,12 +531,12 @@ impl Ui<'_, '_> {
                 }
                 let playback = self.d.diagnostics.snapshot();
                 if let (Some(w), Some(h)) = (playback["width"].as_i64(), playback["height"].as_i64()) {
-                    about = about.child(label(format!("Last playback   {w} × {h}   ·   {}   ·   {} output",
+                    about = about.child(self.label(format!("Last playback   {w} × {h}   ·   {}   ·   {} output",
                         playback["codec"].as_str().unwrap_or("Unknown codec"),
                         playback["output"].as_str().unwrap_or("Unknown"))));
                 }
                 let status = update.message();
-                if !status.is_empty() { about = about.child(label(status)); }
+                if !status.is_empty() { about = about.child(self.label(status)); }
                 body.child(self.tv_settings()).child(player).child(about)
             }
         }
@@ -542,7 +545,7 @@ impl Ui<'_, '_> {
     fn tv_settings(&self) -> Div {
         let on = self.d.tv_mode();
         group("TV mode")
-            .child(label(if on {
+            .child(self.label(if on {
                 "Lichtsaal opens on the projector with the pairing code, so phones and assistants can control the big screen. Turn this off to use it as a regular desktop app with remote control switched off."
             } else {
                 "Lichtsaal is a regular desktop app. Remote control is off: phones, browsers and assistants can’t reach it. Paired phones stay paired and work again once TV mode is back on."
@@ -564,19 +567,19 @@ impl Ui<'_, '_> {
     }
 
     pub(super) fn tracks(&self) -> Div {
-        let data = &self.d.data;
+        let data = &self.page.data;
         let option = |value| put("/api/player/options", value);
         // Side by side on wide windows, so every choice fits without scrolling.
         let panel = |name: &str| {
             column()
                 .flex_1()
-                .min_w(px(260.))
+                .min_w(unit(260.))
                 .p_5()
                 .gap_3()
-                .rounded(px(16.))
-                .bg(rgb(PANEL))
-                .border_1()
-                .border_color(rgba(0xffffff0e))
+                .rounded(unit(16.))
+                .bg(self.rgb(PANEL))
+                .border(unit(1.))
+                .border_color(self.rgba(0xffffff0e))
                 .child(title(name))
         };
         let mut speed = row().flex_wrap();
@@ -626,14 +629,14 @@ impl Ui<'_, '_> {
                     .child(
                         row()
                             .mt_2()
-                            .child(label(format!("Size  {scale:.1}×")).w(px(110.)))
+                            .child(self.label(format!("Size  {scale:.1}×")).w(unit(110.)))
                             .child(self.button("−", option(json!({"kind":"subtitlesize","scale":scale-0.1}))))
                             .child(self.button("+", option(json!({"kind":"subtitlesize","scale":scale+0.1})))),
                     )
                     .child(
                         row()
                             .flex_wrap()
-                            .child(label(format!("Delay  {delay:.2} s")).w(px(110.)))
+                            .child(self.label(format!("Delay  {delay:.2} s")).w(unit(110.)))
                             .child(self.button("−0.25", option(json!({"kind":"subtitledelay","seconds":delay-0.25}))))
                             .child(self.button("+0.25", option(json!({"kind":"subtitledelay","seconds":delay+0.25}))))
                             .child(self.button("Reset", option(json!({"kind":"subtitledelay","seconds":0})))),

@@ -93,7 +93,8 @@ impl Core {
             return Ok(());
         }
         self.runtime.lock().track_attempts = 0;
-        for change in crate::languages::select(&options, &self.languages(), &saved) {
+        let system = self.runtime.lock().system_audio.clone();
+        for change in crate::languages::select_with_system(&options, &self.languages(), &saved, &system) {
             self.send_option(change).await?;
             self.runtime.lock().options_revision += 1;
         }

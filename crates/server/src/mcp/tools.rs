@@ -126,7 +126,7 @@ const TOOLS: &[Tool] = &[
         || {
             json!({
                 "query": {"type": "string"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "description": "Preferred size for a final page. If there is a continuation, returns the full upstream page so no items are skipped."},
                 "offset": {"type": "integer", "minimum": 0, "description": "nextOffset of the previous answer, for more results."},
             })
         },
@@ -138,7 +138,7 @@ const TOOLS: &[Tool] = &[
         "The household's YouTube Home recommendations when an account is connected (personalized is true), otherwise popular videos.",
         || {
             json!({
-                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 12},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "description": "Preferred size for a final page. If there is a continuation, returns the full upstream page so no items are skipped."},
                 "page": {"type": "string", "description": "nextPage of the previous answer, for more recommendations."},
             })
         },
@@ -151,7 +151,7 @@ const TOOLS: &[Tool] = &[
         || {
             json!({
                 "channel": {"type": "string", "description": "channelId of a video or search result, or a handle such as @name."},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 12},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "description": "Preferred size for a final page. If there is a continuation, returns the full upstream page so no items are skipped."},
                 "offset": {"type": "integer", "minimum": 0, "description": "nextOffset of the previous answer, for older videos."},
             })
         },
@@ -164,7 +164,7 @@ const TOOLS: &[Tool] = &[
         || {
             json!({
                 "video_id": {"type": "string"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10, "description": "For the related videos and for the comments, each."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10, "description": "Maximum related videos and preferred final comment page size. If there is a comment continuation, returns the full upstream comment page."},
                 "comments_page": {"type": "string", "description": "nextCommentsPage of the previous answer: returns only more comments."},
             })
         },
@@ -396,6 +396,18 @@ fn library_item(item: &Value) -> Value {
     out
 }
 
+// The cursor belongs to the provider, so publishing it after cutting the page
+// would silently drop the remainder. Bound a complete page without skipping.
+fn youtube_page_size(items: &Value, preferred: usize, cursor: &Value) -> Result<usize> {
+    const MAX_UPSTREAM_PAGE: usize = 100;
+    let size = items.as_array().map_or(0, Vec::len);
+    if cursor.is_null() {
+        return Ok(preferred);
+    }
+    ensure!(size <= MAX_UPSTREAM_PAGE, "YouTube returned a continuation page larger than {MAX_UPSTREAM_PAGE} items.");
+    Ok(size)
+}
+
 fn videos(items: &Value, count: usize) -> Value {
     let keys = ["id", "title", "channelName", "channelId", "duration", "viewCount", "publishedText", "thumbnail"];
     items.as_array().map(Vec::as_slice).unwrap_or_default().iter().take(count).map(|video| pick(video, &keys)).collect()
@@ -542,7 +554,8 @@ impl Mcp {
     async fn search_youtube(&self, args: &Value) -> Result<Value> {
         let offset = args["offset"].as_u64().unwrap_or(0);
         let found = self.get(&format!("/api/catalog/search?q={}&offset={offset}", encode(text(args, "query")?))).await?;
-        let mut out = json!({"items": videos(&found["items"], limit(args, 10, 25))});
+        let count = youtube_page_size(&found["items"], limit(args, 10, 25), &found["nextOffset"])?;
+        let mut out = json!({"items": videos(&found["items"], count)});
         for key in ["channel", "nextOffset"] {
             if !found[key].is_null() {
                 out[key] = found[key].clone();
@@ -554,7 +567,8 @@ impl Mcp {
     async fn youtube_home(&self, args: &Value) -> Result<Value> {
         let page = args["page"].as_str().unwrap_or_default();
         let home = self.get(&format!("/api/catalog/home?continuation={}", encode(page))).await?;
-        let mut out = json!({"personalized": home["personalized"] == true, "items": videos(&home["items"], limit(args, 12, 25))});
+        let count = youtube_page_size(&home["items"], limit(args, 12, 25), &home["nextPageToken"])?;
+        let mut out = json!({"personalized": home["personalized"] == true, "items": videos(&home["items"], count)});
         if !home["nextPageToken"].is_null() {
             out["nextPage"] = home["nextPageToken"].clone();
         }
@@ -566,14 +580,16 @@ impl Mcp {
         let channel = self.get(&format!("/api/catalog/channel/{}?offset={offset}", encode(text(args, "channel")?))).await?;
         let mut out = pick(&channel, &["id", "title", "nextOffset"]);
         out["description"] = json!(clip(channel["description"].as_str().unwrap_or_default(), 400));
-        out["items"] = videos(&channel["items"], limit(args, 12, 25));
+        let count = youtube_page_size(&channel["items"], limit(args, 12, 25), &channel["nextOffset"])?;
+        out["items"] = videos(&channel["items"], count);
         Ok(out)
     }
 
     async fn youtube_video(&self, args: &Value) -> Result<Value> {
         let id = text(args, "video_id")?;
         let count = limit(args, 10, 25);
-        let comments = |page: &Value| {
+        let comments = |page: &Value| -> Result<Value> {
+            let count = youtube_page_size(&page["comments"], count, &page["nextPageToken"])?;
             let list = page["comments"].as_array().map(Vec::as_slice).unwrap_or_default();
             let mut out = json!({"comments": list.iter().take(count).map(|comment| {
                 let mut comment = pick(comment, &["author", "text", "publishedText", "likeCount", "replyCount"]);
@@ -583,14 +599,14 @@ impl Mcp {
             if !page["nextPageToken"].is_null() {
                 out["nextCommentsPage"] = page["nextPageToken"].clone();
             }
-            out
+            Ok(out)
         };
         if let Some(page) = args["comments_page"].as_str() {
             let path = format!("/api/catalog/watch/{}/continuation", encode(id));
-            return Ok(comments(&self.send("POST", &path, json!({"continuation": page})).await?));
+            return comments(&self.send("POST", &path, json!({"continuation": page})).await?);
         }
         let context = self.get(&format!("/api/catalog/watch/{}", encode(id))).await?;
-        let mut out = comments(&context);
+        let mut out = comments(&context)?;
         out["related"] = videos(&context["recommendations"], count);
         out["commentsDisabled"] = json!(context["commentsDisabled"] == true);
         Ok(out)

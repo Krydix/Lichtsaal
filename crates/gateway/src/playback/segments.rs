@@ -10,9 +10,15 @@ pub struct Segments {
     pub intro: Option<Span>,
     pub credits: Vec<Span>,
     pub(super) full_screen: bool,
+    pub(super) checked_next: bool,
+    pub(super) successor: Option<super::NextEpisode>,
 }
 
 impl Segments {
+    pub fn credit_next(&self, time: f64) -> Option<&super::NextEpisode> {
+        self.successor.as_ref().filter(|_| self.in_credits(time))
+    }
+
     pub fn in_credits(&self, time: f64) -> bool {
         !self.full_screen && self.credits.iter().any(|&(a, b)| (a..b).contains(&time))
     }
@@ -20,12 +26,21 @@ impl Segments {
 
 impl Core {
     pub(super) fn analyse(self: &Arc<Self>, item: &LibraryNowPlaying, duration: f64) {
-        let Some(s) = self.switch.as_ref().filter(|s| s.choice() == PlayerChoice::Builtin) else {
+        let Some(s) = self
+            .switch
+            .as_ref()
+            .filter(|s| s.choice() == PlayerChoice::Builtin)
+        else {
             return;
         };
         let Some(id) = item.id.as_i64() else { return };
         let mut rt = self.runtime.lock();
         if rt.analysis.is_some() || !duration.is_finite() || rt.stopped {
+            return;
+        }
+        // The player can report the outgoing duration for a poll after a
+        // replacement. Wait until it has loaded this exact library file.
+        if s.local().context().is_none() {
             return;
         }
         let episode = item.media_type == "episode";
@@ -44,35 +59,52 @@ impl Core {
             let Some((file, peer)) = local.analysis_files(episode, id).await else {
                 return;
             };
-            let publish = |result: &Segments| {
+            let meta = extract(
+                &bin,
+                &file,
+                &[],
+                &["-map_chapters", "0", "-f", "ffmetadata"],
+            )
+            .await;
+            let cues = chapters(&meta.map(|o| o.stdout).unwrap_or_default(), duration);
+            let publish = |update: &dyn Fn(&mut Segments)| {
                 let Some(core) = weak.upgrade() else { return };
                 let rt = core.runtime.lock();
                 if rt.play_generation == token && rt.analysis.is_some() {
-                    rt.segments.send_modify(|current| {
-                        current.token = token;
-                        current.intro = result.intro;
-                        current.credits.clone_from(&result.credits);
-                    });
+                    rt.segments.send_modify(update);
                 }
             };
-            let meta = extract(&bin, &file, &[], &["-map_chapters", "0", "-f", "ffmetadata"]).await;
-            let mut cues = chapters(&meta.map(|o| o.stdout).unwrap_or_default(), duration);
-            publish(&cues);
-            if cues.intro.is_none()
-                && let Some(peer) = peer
-            {
-                let limit = (duration * 0.25).min(300.);
-                if let Some(a) = audio(&bin, &file, limit).await
-                    && let Some(b) = audio(&bin, &peer, limit).await
+            if cues.intro.is_some() || !cues.credits.is_empty() {
+                publish(&|current| {
+                    current.intro = cues.intro;
+                    current.credits.clone_from(&cues.credits);
+                });
+            }
+            // Run independently. Seeking into the ending must not wait on two
+            // audio decodes and an alignment search at the start of the show.
+            let intros = async {
+                if cues.intro.is_none()
+                    && let Some(peer) = peer
                 {
-                    cues.intro = tokio::task::spawn_blocking(move || theme(&a, &b)).await.ok().flatten();
-                    publish(&cues);
+                    let limit = (duration * 0.35).min(480.);
+                    if let Some(a) = audio(&bin, &file, limit).await
+                        && let Some(b) = audio(&bin, &peer, limit).await
+                        && let Ok(Some(span)) =
+                            tokio::task::spawn_blocking(move || theme(&a, &b)).await
+                    {
+                        publish(&|current| current.intro = Some(span));
+                    }
                 }
-            }
-            if cues.credits.is_empty() {
-                cues.credits = scan_tail(&bin, &file, duration).await;
-                publish(&cues);
-            }
+            };
+            let endings = async {
+                if cues.credits.is_empty() {
+                    scan_tail(&bin, &file, duration, episode, |spans| {
+                        publish(&|current| current.credits = spans.clone());
+                    })
+                    .await;
+                }
+            };
+            tokio::join!(intros, endings);
         }));
     }
 
@@ -105,7 +137,12 @@ impl Core {
     }
 }
 
-async fn extract(bin: &str, file: &Path, before: &[&str], after: &[&str]) -> Option<std::process::Output> {
+async fn extract(
+    bin: &str,
+    file: &Path,
+    before: &[&str],
+    after: &[&str],
+) -> Option<std::process::Output> {
     let mut cmd = ytsession::media_command(bin);
     cmd.kill_on_drop(true)
         .args([
@@ -155,17 +192,35 @@ fn chapters(raw: &[u8], duration: f64) -> Segments {
         if !(a >= 0. && a < b && b <= duration + 2.) {
             continue;
         }
-        match get("title").to_lowercase().as_str() {
+        let title = get("title").to_lowercase();
+        let name = title.trim_start_matches(|c: char| {
+            c.is_ascii_digit() || c.is_whitespace() || ".:-–_".contains(c)
+        });
+        let words = name
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        match words.as_str() {
             "intro" | "opening" | "opening credits" | "main titles" | "vorspann" | "op"
+            | "opening titles" | "opening theme" | "title sequence"
                 if a < duration * 0.35 && b - a <= 180. =>
             {
                 cues.intro = Some((a, b))
             }
-            "credits" | "end credits" | "closing credits" | "outro" | "ending" | "abspann" | "ed"
+            "credits" | "end credits" | "closing credits" | "outro" | "ending" | "abspann"
+            | "ed" | "closing titles" | "end titles" | "ending credits" | "ending theme"
+            | "endcredits" | "schlusstitel"
                 if a > duration * 0.6 =>
             {
-                cues.credits
-                    .push((a, if b >= duration - 0.5 { duration + 1. } else { b }))
+                cues.credits.push((
+                    a,
+                    if b >= duration - 0.5 {
+                        duration + 1.
+                    } else {
+                        b
+                    },
+                ))
             }
             _ => {}
         }
@@ -173,8 +228,6 @@ fn chapters(raw: &[u8], duration: f64) -> Segments {
     cues
 }
 
-// Ten signatures per second. Split each 100ms of mono PCM into sixteen
-// wavelet bands and compare relative energy, independent of recording gain.
 async fn audio(bin: &str, path: &Path, limit: f64) -> Option<Vec<u8>> {
     let out = extract(
         bin,
@@ -199,37 +252,44 @@ async fn audio(bin: &str, path: &Path, limit: f64) -> Option<Vec<u8>> {
 
 fn theme(a: &[u8], b: &[u8]) -> Option<Span> {
     let a = fingerprint(a);
-    // The episode cuts may be between samples. Retry half a window later.
-    repeated(&a, &fingerprint(b)).or_else(|| repeated(&a, &fingerprint(b.get(512..)?)))
+    // Compare all four phases. Taking the first match can truncate a theme
+    // when the edit falls between two 100 ms analysis windows.
+    [0, 256, 512, 768]
+        .into_iter()
+        .filter_map(|offset| repeated(&a, &fingerprint(b.get(offset..)?)))
+        .max_by_key(|&(score, _)| score)
+        .map(|(_, span)| span)
 }
 
+// Ten signatures per second. Compare changes in normalized autocorrelation
+// at 32 short lags. This tracks changing pitch and timbre across encodes
+// without depending on gain, waveform phase or a particular sample value.
 fn fingerprint(bytes: &[u8]) -> Vec<u32> {
-    let mut last = [0.; 16];
+    let mut last = [0.; 32];
     bytes
         .chunks_exact(1024)
         .map(|block| {
-            let mut bands = [0f32; 16];
-            for chunk in block.chunks_exact(32) {
-                let mut x: [f32; 16] =
-                    std::array::from_fn(|i| i16::from_le_bytes([chunk[i * 2], chunk[i * 2 + 1]]) as f32);
-                for step in [1, 2, 4, 8] {
-                    for pair in x.chunks_exact_mut(2 * step) {
-                        for i in 0..step {
-                            let (a, b) = (pair[i], pair[i + step]);
-                            pair[i] = a + b;
-                            pair[i + step] = a - b;
-                        }
+            let x: [f32; 512] = std::array::from_fn(|i| {
+                i16::from_le_bytes([block[i * 2], block[i * 2 + 1]]) as f32
+            });
+            let mut bands = [0f32; 32];
+            for (i, p) in bands.iter_mut().enumerate() {
+                let mut sums = [0.; 8];
+                for j in (0..480).step_by(8) {
+                    for k in 0..8 {
+                        sums[k] += x[j + k] * x[j + k + i + 1];
                     }
                 }
-                for (sum, sample) in bands.iter_mut().zip(x) {
-                    *sum += sample * sample;
-                }
+                *p = sums.iter().sum();
             }
+            let energy = x.iter().map(|v| v * v).sum::<f32>();
             let mut sig = 0;
-            if bands.iter().sum::<f32>() > 2_000_000. {
-                for i in 0..16 {
-                    sig |= u32::from(bands[i] > bands[i ^ 8]) << i;
-                    sig |= u32::from(bands[i] > last[i]) << (16 + i);
+            if energy > 250_000. {
+                for i in 0..32 {
+                    bands[i] /= energy;
+                    // Retain some absolute pitch information on held notes,
+                    // where a pure first difference would be dominated by noise.
+                    sig |= u32::from(bands[i] > 0.80 * last[i]) << i;
                 }
             }
             last = bands;
@@ -240,7 +300,7 @@ fn fingerprint(bytes: &[u8]) -> Vec<u32> {
 
 // Search diagonals so different cold opens do not shift the match. Reward
 // near-identical audio, tolerate short glitches, reject silence and steady tones.
-fn repeated(a: &[u32], b: &[u32]) -> Option<Span> {
+fn repeated(a: &[u32], b: &[u32]) -> Option<(i32, Span)> {
     const MIN: usize = 150;
     let mut best = 0;
     let mut span = None;
@@ -271,80 +331,174 @@ fn repeated(a: &[u32], b: &[u32]) -> Option<Span> {
     }
     let (a0, a1) = span?;
     let distinct = a[a0..a1].iter().collect::<std::collections::HashSet<_>>();
-    (a1 - a0 <= 1500 && distinct.len() > 45).then_some((a0 as f64 / 10., a1 as f64 / 10.))
+    (a1 - a0 <= 1500 && distinct.len() > 45).then_some((best, (a0 as f64 / 10., a1 as f64 / 10.)))
 }
 
-const FRAME: usize = 160 * 90;
+const WIDTH: usize = 320;
+const FRAME: usize = WIDTH * 180;
 
-fn text_on_black(pixels: &[u8]) -> bool {
-    let dark = pixels.iter().filter(|&&v| v < 32).count();
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sample {
+    Text,
+    Blank,
+    Scene,
+}
+
+fn classify(pixels: &[u8]) -> Sample {
+    let dark = pixels.iter().filter(|&&v| v < 36).count();
     let light = pixels.iter().filter(|&&v| v > 95).count();
+    if dark >= FRAME * 999 / 1000 && light < 12 {
+        return Sample::Blank;
+    }
+    if dark < FRAME * 84 / 100 || !(30..FRAME / 8).contains(&light) {
+        return Sample::Scene;
+    }
+    // Count repeated thin strokes across multiple scanlines. Exclude the
+    // subtitle band and letterbox edges. Small credit type loses contrast
+    // after downsampling, especially white-on-black cards on Blu-ray.
     let rows = pixels
-        .chunks_exact(160)
-        .take(74)
-        .skip(8)
-        .filter(|row| row.windows(2).filter(|p| p[0].abs_diff(p[1]) > 50).count() >= 4)
+        .chunks_exact(WIDTH)
+        .take(148)
+        .skip(16)
+        .filter(|row| {
+            row.windows(2)
+                .filter(|p| p[0].abs_diff(p[1]) > 32)
+                .take(6)
+                .count()
+                == 6
+        })
+        .take(3)
         .count();
-    dark > FRAME * 86 / 100 && (18..FRAME / 10).contains(&light) && rows >= 4
+    if rows == 3 {
+        Sample::Text
+    } else {
+        Sample::Scene
+    }
 }
 
-async fn scan_tail(bin: &str, path: &Path, duration: f64) -> Vec<Span> {
-    let from = duration - (duration * 0.18).min(480.);
-    let Some(out) = extract(
-        bin,
-        path,
-        &["-ss", &from.to_string(), "-skip_frame", "nokey", "-loglevel", "info"],
-        &[
-            "-map",
-            "0:V:0",
-            "-vf",
-            "select='isnan(prev_selected_t)+gte(t-prev_selected_t,1)',scale=160:90,format=gray,showinfo",
-            "-fps_mode",
-            "passthrough",
-            "-frames:v",
-            "600",
-            "-f",
-            "rawvideo",
-        ],
-    )
-    .await
-    else {
-        return vec![];
-    };
-    let log = String::from_utf8_lossy(&out.stderr);
-    let times = log.lines().filter(|s| s.contains("Parsed_showinfo")).filter_map(|s| {
-        let t = s
-            .split_once("pts_time:")?
-            .1
-            .split_whitespace()
-            .next()?
-            .parse::<f64>()
-            .ok()?;
-        Some(from + t)
-    });
-    let mut result = vec![];
-    let mut run = None;
-    let mut count = 0;
-    for (t, frame) in times
-        .zip(out.stdout.chunks_exact(FRAME))
-        .chain(std::iter::once((duration + 1., &[][..])))
-    {
-        if text_on_black(frame) {
-            run.get_or_insert(t);
+// Each sample covers one second. A brief cut between cards is harmless,
+// but a sustained return to normal footage splits the roll at the first
+// non-credit frame, leaving any mid- or post-credit scene full size.
+fn credit_runs(samples: &[Sample], from: f64, duration: f64) -> Vec<Span> {
+    let mut spans = Vec::new();
+    let (mut begin, mut last, mut count) = (0, 0, 0);
+    for (i, sample) in samples.iter().copied().chain([Sample::Scene]).enumerate() {
+        if sample == Sample::Text {
+            if count == 0 {
+                begin = i;
+            }
+            last = i;
             count += 1;
-        } else if let Some(start) = run.take() {
-            if count >= 3 && t - start >= 10. {
-                result.push((start, t));
+        } else if count > 0 && (i == samples.len() || i - last > 2) {
+            let length = last + 1 - begin;
+            if count >= 7 && length >= 8 && count * 3 >= length * 2 {
+                let end = from + (last + 1) as f64;
+                let trailing_black = samples[last + 1..].iter().all(|s| *s == Sample::Blank);
+                let end = if trailing_black && duration - end <= 4.01 {
+                    duration + 1.
+                } else {
+                    end
+                };
+                spans.push((from + begin as f64, end));
             }
             count = 0;
         }
     }
-    result
+    spans
+}
+
+async fn scan_tail(
+    bin: &str,
+    path: &Path,
+    duration: f64,
+    episode: bool,
+    mut publish: impl FnMut(Vec<Span>),
+) {
+    // Random-access frames can be twenty seconds apart. Decode reference
+    // frames in bounded chunks, then resample by timestamp, including VFR.
+    // Analyse the last two minutes first, so a late resume gets cues quickly.
+    let limit = (duration * 0.25)
+        .min(if episode { 300. } else { 900. })
+        .ceil() as usize;
+    let mut samples = Vec::new();
+    let mut scanned = 0;
+    while scanned < limit {
+        let length = (limit - scanned).min(120);
+        let from = (duration - (scanned + length) as f64).max(0.);
+        let Some(out) = extract(
+            bin,
+            path,
+            &[
+                "-ss",
+                &from.to_string(),
+                "-skip_frame",
+                "noref",
+                "-threads",
+                "3",
+            ],
+            &[
+                "-map",
+                "0:V:0",
+                "-vf",
+                "fps=1:start_time=0,scale=320:180,format=gray",
+                "-frames:v",
+                &length.to_string(),
+                "-f",
+                "rawvideo",
+            ],
+        )
+        .await
+        else {
+            break;
+        };
+        let mut chunk = out
+            .stdout
+            .chunks_exact(FRAME)
+            .map(classify)
+            .collect::<Vec<_>>();
+        // Never extend a partial decode across an unread region.
+        if chunk.len() + 1 < length {
+            break;
+        }
+        chunk.resize(length, Sample::Scene);
+        chunk.append(&mut samples);
+        samples = chunk;
+        scanned += length;
+        let spans = credit_runs(&samples, from, duration);
+        let bounded = spans.first().is_some_and(|s| s.0 >= from + 15.);
+        if !spans.is_empty() {
+            publish(spans);
+        }
+        if bounded && episode {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cards_bridge_fades_but_never_swallow_a_scene() {
+        use Sample::*;
+        let mut frames = vec![Scene; 60];
+        frames[3..5].fill(Text); // isolated title
+        frames[10..31].fill(Text);
+        frames[16..18].fill(Blank);
+        frames[39..56].fill(Text);
+        frames[56..].fill(Blank);
+        assert_eq!(credit_runs(&frames, 940., 1000.), [(950., 971.), (979., 1001.)]);
+        frames[57..].fill(Scene);
+        assert_eq!(credit_runs(&frames, 940., 1000.), [(950., 971.), (979., 996.)]);
+    }
+
+    #[test]
+    fn chapter_titles_allow_numbers_and_separators_but_reject_post_credits() {
+        let cues = chapters(b"[CHAPTER]\nTIMEBASE=1/1\nSTART=45\nEND=105\ntitle=02 - Opening Theme\n[CHAPTER]\nTIMEBASE=1/1\nSTART=950\nEND=985\ntitle=09. END_TITLES\n[CHAPTER]\nTIMEBASE=1/1\nSTART=985\nEND=1000\ntitle=Post-Credits Scene", 1000.);
+        assert_eq!(cues.intro, Some((45., 105.)));
+        assert_eq!(cues.credits, [(950., 985.)]);
+    }
 
     #[test]
     fn named_chapters_stop_at_the_stinger() {
@@ -366,7 +520,9 @@ mod tests {
                 if (delay..delay + 5120 * 24).contains(&i) {
                     let t = (i - delay) as f32 / 5120.;
                     let note = (t * 5.).floor();
-                    v = (t * (560. + (note * 347.) % 2310.)).sin() + 0.4 * (t * (2470. + note * 27.)).cos() + v * 0.003;
+                    v = (t * (560. + (note * 347.) % 2310.)).sin()
+                        + 0.4 * (t * (2470. + note * 27.)).cos()
+                        + v * 0.003;
                 }
                 buf.extend_from_slice(&((v * gain) as i16).to_le_bytes());
             }
@@ -376,7 +532,10 @@ mod tests {
         for offset in [0, 80, 170, 250, 378] {
             let b = samples(5120 * 3 + offset, 6800., 24);
             let (start, end) = theme(&a, &b).unwrap_or_else(|| panic!("theme offset {offset}"));
-            assert!((start - 12.).abs() < 0.5 && (end - 36.).abs() < 0.5, "{start}..{end}");
+            assert!(
+                (start - 12.).abs() < 0.5 && (end - 36.).abs() < 0.5,
+                "{start}..{end}"
+            );
             assert_eq!(theme(&a[..130 * 1024], &b), None);
         }
         assert_eq!(repeated(&[0; 400], &[0; 400]), None);
@@ -387,18 +546,18 @@ mod tests {
     #[test]
     fn black_leader_and_subtitles_are_not_credits() {
         let mut frame = vec![0; FRAME];
-        assert!(!text_on_black(&frame));
-        for row in frame.chunks_mut(160).skip(76) {
+        assert!(classify(&frame) != Sample::Text);
+        for row in frame.chunks_mut(WIDTH).skip(150) {
             row[40..120].fill(200);
         }
-        assert!(!text_on_black(&frame));
+        assert!(classify(&frame) != Sample::Text);
         for y in (18..60).step_by(4) {
             for x in (45..115).step_by(3) {
-                frame[y * 160 + x] = 192;
+                frame[y * WIDTH + x] = 192;
             }
         }
-        assert!(text_on_black(&frame));
-        assert!(!text_on_black(&vec![128; FRAME]));
+        assert!(classify(&frame) == Sample::Text);
+        assert!(classify(&vec![128; FRAME]) != Sample::Text);
     }
 
     #[tokio::test]
@@ -423,18 +582,24 @@ mod tests {
                 "-i",
             ])
             .arg(&meta)
-            .args(["-map_chapters", "1", "-c:v", "mpeg4", "-g", "4"])
+            .args(["-map_chapters", "1", "-c:v", "mpeg4", "-g", "40"])
             .arg(&file)
             .status()
         else {
             return;
         };
         assert!(result.success());
-        let meta = extract("ffmpeg", &file, &[], &["-map_chapters", "0", "-f", "ffmetadata"])
-            .await
-            .unwrap();
+        let meta = extract(
+            "ffmpeg",
+            &file,
+            &[],
+            &["-map_chapters", "0", "-f", "ffmetadata"],
+        )
+        .await
+        .unwrap();
         assert_eq!(chapters(&meta.stdout, 120.).intro, Some((3., 21.)));
-        let spans = scan_tail("ffmpeg", &file, 120.).await;
+        let mut spans = vec![];
+        scan_tail("ffmpeg", &file, 120., false, |s| spans = s).await;
         assert_eq!(spans.len(), 1, "{spans:?}");
         assert!(
             (spans[0].0 - 100.).abs() < 2.1 && (spans[0].1 - 115.).abs() < 2.1,

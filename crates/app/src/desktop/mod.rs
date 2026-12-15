@@ -25,6 +25,7 @@ use tokio::{runtime::Handle, task::AbortHandle};
 pub struct Services {
     runtime: Handle,
     addr: std::net::SocketAddr,
+    owner_code: String,
     gateway: gateway::Gateway,
     api: DesktopApi,
     player: Arc<dyn gateway::Player>,
@@ -40,6 +41,7 @@ impl Services {
         Some(Self {
             runtime: runtime.handle().clone(),
             addr: server.addr,
+            owner_code: server.pairing.admin.clone(),
             gateway: server.playback_gateway(),
             api: server.desktop.clone()?,
             player: server.artwork_player(),
@@ -103,6 +105,7 @@ enum Action {
     Offset(usize),
     File,
     Setup(Option<&'static str>),
+    ToggleOwnerCode,
     Finish,
     Pref(&'static str, Value),
     Guide(usize),
@@ -174,18 +177,37 @@ struct VideoMenu {
     selected: Option<usize>,
 }
 
-pub struct Desktop {
+/// Asynchronous results that can change layout without a user action.
+/// A camera move uses one copy. Image pixels stay shared through Arc.
+#[derive(Clone, Default)]
+pub(crate) struct PageFrame {
     update_state: updates::State,
+    unavailable: HashSet<String>,
+    data: Value,
+    images: HashMap<String, Arc<RenderImage>>,
+    videos: VideoStatus,
+    found: Value,
+    looking: bool,
+    loading: bool,
+    busy: bool,
+    message: String,
+}
+
+pub struct Desktop {
+    live: PageFrame,
+    pending_art: HashSet<String>,
+    art_revision: u64,
+    preparing_art: bool,
     diagnostics: crate::frames::Diagnostics,
     services: Services,
     welcome: bool,
+    show_owner_code: bool,
     setup: Option<&'static str>,
     guide: Option<usize>,
     preferences: Value,
     focus: gpui::FocusHandle,
     location: Location,
     history: Vec<Location>,
-    data: Value,
     form: Option<Form>,
     form_scroll: Scroll,
     nav: nav::Nav,
@@ -194,14 +216,10 @@ pub struct Desktop {
     draft: String,
     selected: bool,
     cursor: usize,
-    loading: bool,
     polling: bool,
-    busy: bool,
     queue_pending: bool,
     queue_revision: u64,
-    videos: VideoStatus,
     menu: Option<VideoMenu>,
-    message: String,
     confirm: Option<(String, Action)>,
     pub playing: bool,
     paging: bool,
@@ -210,13 +228,9 @@ pub struct Desktop {
     generation: u64,
     request: Option<AbortHandle>,
     quality: &'static str,
-    images: HashMap<String, Arc<RenderImage>>,
     attempted: HashSet<String>,
     art_job: Option<AbortHandle>,
     http: Option<reqwest::Client>,
-    /// Media libraries found on this computer. Null until searched.
-    found: Value,
-    looking: bool,
 }
 
 impl Desktop {
@@ -228,16 +242,19 @@ impl Desktop {
         let welcome = preferences["welcomed"] != true;
         Self {
             diagnostics,
-            update_state: updates::State::Idle,
+            live: PageFrame::default(),
+            pending_art: HashSet::new(),
+            art_revision: 0,
+            preparing_art: false,
             preferences,
             welcome,
+            show_owner_code: false,
             setup: None,
             guide: None,
             services,
             focus,
             location: Location::new(Page::Main(if welcome { Section::Settings } else { Section::Library })),
             history: vec![],
-            data: Value::Null,
             form: None,
             form_scroll: Scroll::default(),
             nav: nav::Nav::default(),
@@ -246,14 +263,10 @@ impl Desktop {
             draft: String::new(),
             selected: false,
             cursor: 0,
-            loading: false,
             polling: false,
-            busy: false,
             queue_pending: false,
             queue_revision: 0,
-            videos: VideoStatus::default(),
             menu: None,
-            message: String::new(),
             confirm: None,
             playing: false,
             paging: false,
@@ -262,7 +275,6 @@ impl Desktop {
             generation: 0,
             request: None,
             quality: "1080p",
-            images: HashMap::new(),
             attempted: HashSet::new(),
             art_job: None,
             http: reqwest::Client::builder()
@@ -270,24 +282,22 @@ impl Desktop {
                 .timeout(Duration::from_secs(7))
                 .build()
                 .ok(),
-            found: Value::Null,
-            looking: false,
         }
     }
 
     // Search once per visit to Settings, and again after the folders change.
     fn discover(&mut self, cx: &mut Context<Self>) {
-        if self.looking || !self.found.is_null() {
+        if self.live.looking || !self.live.found.is_null() {
             return;
         }
-        self.looking = true;
+        self.live.looking = true;
         let api = self.services.api.clone();
         let task = self.services.runtime.spawn(async move { api.discover_folders().await });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |v, cx| {
-                v.looking = false;
-                v.found = match result {
+                v.live.looking = false;
+                v.live.found = match result {
                     Ok(Ok(found)) => found,
                     _ => json!({"items":[]}),
                 };
@@ -309,8 +319,8 @@ impl Desktop {
                 let _ = view.update(cx, |v, cx| {
                     if v.queue_revision == revision {
                         let next = VideoStatus::from_snapshot(&data);
-                        if next != v.videos {
-                            v.videos = next;
+                        if next != v.live.videos {
+                            v.live.videos = next;
                             cx.notify();
                         }
                     }
@@ -353,10 +363,10 @@ impl Desktop {
                         let result = task.await;
                         let _ = view.update(cx, |v, cx| {
                             if matches!(v.location.page, Page::Main(Section::Settings))
-                                && !v.data.is_null()
+                                && !v.live.data.is_null()
                                 && let Ok(Ok(status)) = result
                             {
-                                v.data["vpn"] = status;
+                                v.live.data["vpn"] = status;
                             }
                             cx.notify();
                         });
@@ -367,7 +377,7 @@ impl Desktop {
                 if !matches!(v.location.page, Page::Main(Section::Queue | Section::Activity)) {
                     return;
                 }
-                if !v.loading && !v.busy && v.confirm.is_none() {
+                if !v.live.loading && !v.live.busy && v.confirm.is_none() {
                     v.read_page(true, cx);
                 } else {
                     cx.notify();
@@ -390,9 +400,9 @@ impl Desktop {
         }
         self.generation += 1;
         let generation = self.generation;
-        self.loading = !quiet;
+        self.live.loading = !quiet;
         if !quiet {
-            self.message.clear();
+            self.live.message.clear();
         }
         if matches!(self.location.page, Page::Main(Section::Settings)) {
             self.discover(cx);
@@ -415,11 +425,11 @@ impl Desktop {
                 if v.generation != generation {
                     return;
                 }
-                v.loading = false;
+                v.live.loading = false;
                 match result {
-                    Ok(Ok(data)) => v.data = data,
-                    Ok(Err(err)) => v.message = err.to_string(),
-                    Err(err) => v.message = err.to_string(),
+                    Ok(Ok(data)) => v.live.data = data,
+                    Ok(Err(err)) => v.live.message = err.to_string(),
+                    Err(err) => v.live.message = err.to_string(),
                 }
                 cx.notify();
             });
@@ -438,15 +448,17 @@ impl Desktop {
         self.draft = to.query.clone();
         self.nav.reset();
         self.nav.restore.set(to.focused);
+        self.show_owner_code = false;
         self.location = to;
-        self.data = Value::Null;
+        self.live.data = Value::Null;
         self.more_failed = None;
         if !matches!(self.location.page, Page::Main(Section::Settings)) {
-            self.found = Value::Null;
+            self.live.found = Value::Null;
         }
         self.refresh(cx);
     }
     pub fn playback_changed(&mut self, playing: bool, cx: &mut Context<Self>) {
+        self.show_owner_code = false;
         self.playing = playing;
         self.menu = None;
         if self.location.page.section() == Section::Youtube {
@@ -462,12 +474,13 @@ impl Desktop {
     }
 
     pub fn browse(&mut self, cx: &mut Context<Self>) {
+        self.preparing_art = false;
         if self.location.page.section() == Section::Youtube {
             self.read_badges(cx);
         }
         if matches!(self.location.page, Page::Main(Section::Tracks)) {
             self.act(Action::Back, cx);
-        } else if self.data.is_null()
+        } else if self.live.data.is_null()
             || self.location.page.section().library()
             || matches!(
                 self.location.page,
@@ -505,16 +518,16 @@ impl Desktop {
 
     fn send(&mut self, method: &'static str, path: String, body: Value, after: After, cx: &mut Context<Self>) {
         let queue = matches!(after, After::Queued);
-        if self.busy || (queue && self.queue_pending) {
+        if self.live.busy || (queue && self.queue_pending) {
             return;
         }
         // Avoid inserting a loading row and shifting the grid under the pointer.
         if queue {
             self.queue_pending = true;
         } else {
-            self.busy = true;
+            self.live.busy = true;
         }
-        self.message.clear();
+        self.live.message.clear();
         let generation = self.generation;
         let api = self.services.api.clone();
         let task = self
@@ -527,12 +540,12 @@ impl Desktop {
                 if queue {
                     v.queue_pending = false;
                 } else {
-                    v.busy = false;
+                    v.live.busy = false;
                 }
                 match result {
                     Ok(Ok(data)) => match after {
                         After::Test => {
-                            v.message = if data["healthy"] == false {
+                            v.live.message = if data["healthy"] == false {
                                 format!("Test failed. {}", text(&data, "error"))
                             } else {
                                 "Connection successful".into()
@@ -545,9 +558,9 @@ impl Desktop {
                         After::Watch => cx.emit(Event::Watch),
                         After::Queued => {
                             v.queue_revision += 1;
-                            v.videos = VideoStatus::from_snapshot(&data);
+                            v.live.videos = VideoStatus::from_snapshot(&data);
                             if matches!(v.location.page, Page::Main(Section::Queue)) {
-                                v.data = data;
+                                v.live.data = data;
                             }
                         }
                         After::Activity if generation == v.generation => {
@@ -556,8 +569,8 @@ impl Desktop {
                         After::Refresh if generation == v.generation => v.refresh(cx),
                         _ => {}
                     },
-                    Ok(Err(e)) => v.message = e.to_string(),
-                    Err(e) => v.message = e.to_string(),
+                    Ok(Err(e)) => v.live.message = e.to_string(),
+                    Err(e) => v.live.message = e.to_string(),
                 }
                 cx.notify();
             });
@@ -572,17 +585,17 @@ impl Desktop {
 
     /// The token for the next page of a YouTube list, unless it already failed.
     fn next_page(&self) -> Option<String> {
-        let token = self.data["nextOffset"]
+        let token = self.live.data["nextOffset"]
             .as_u64()
             .map(|n| n.to_string())
-            .or_else(|| self.data["nextPageToken"].as_str().map(str::to_string))
+            .or_else(|| self.live.data["nextPageToken"].as_str().map(str::to_string))
             .filter(|t| !t.is_empty())?;
         (self.more_failed.as_deref() != Some(token.as_str())).then_some(token)
     }
 
     /// Append the next page of YouTube results in place, for endless scrolling.
     fn load_more(&mut self, cx: &mut Context<Self>) {
-        if self.paging || self.loading {
+        if self.paging || self.live.loading {
             return;
         }
         let Some(token) = self.next_page() else { return };
@@ -605,25 +618,25 @@ impl Desktop {
                 match result {
                     Ok(Ok(more)) => {
                         let mut seen: HashSet<String> =
-                            list(&v.data["items"]).iter().map(|i| i["id"].to_string()).collect();
+                            list(&v.live.data["items"]).iter().map(|i| i["id"].to_string()).collect();
                         let fresh: Vec<Value> = list(&more["items"])
                             .iter()
                             .filter(|i| seen.insert(i["id"].to_string()))
                             .cloned()
                             .collect();
-                        if let Some(items) = v.data["items"].as_array_mut() {
+                        if let Some(items) = v.live.data["items"].as_array_mut() {
                             items.extend(fresh);
                         }
-                        v.data["nextOffset"] = more["nextOffset"].clone();
-                        v.data["nextPageToken"] = more["nextPageToken"].clone();
+                        v.live.data["nextOffset"] = more["nextOffset"].clone();
+                        v.live.data["nextPageToken"] = more["nextPageToken"].clone();
                     }
                     Ok(Err(e)) => {
                         v.more_failed = Some(token);
-                        v.message = e.to_string();
+                        v.live.message = e.to_string();
                     }
                     Err(e) => {
                         v.more_failed = Some(token);
-                        v.message = e.to_string();
+                        v.live.message = e.to_string();
                     }
                 }
                 cx.notify();
@@ -642,7 +655,7 @@ impl Desktop {
         self.form = None;
         self.blur();
         self.draft = self.location.query.clone();
-        self.message.clear();
+        self.live.message.clear();
     }
     fn focus_field(&mut self, i: usize) {
         if let Some(form) = self.form.as_mut() {
@@ -657,7 +670,9 @@ impl Desktop {
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         self.menu = None;
         self.confirm = None;
+        self.show_owner_code = matches!(action, Action::ToggleOwnerCode) && !self.show_owner_code;
         match action {
+            Action::ToggleOwnerCode => {}
             Action::Open(page) => {
                 let mut old = std::mem::replace(&mut self.location, Location::new(page.clone()));
                 old.focused = self.nav.focused.get();
@@ -734,31 +749,31 @@ impl Desktop {
                                 }
                             }
                             Ok(Ok(None)) => {}
-                            _ => v.message = "Couldn’t open the folder picker.".into(),
+                            _ => v.live.message = "Couldn’t open the folder picker.".into(),
                         }
                         cx.notify();
                     });
                 }).detach();
             }
             Action::EditFolder(edit) => {
-                if self.busy {
+                if self.live.busy {
                     return;
                 }
-                self.busy = true;
-                self.message.clear();
+                self.live.busy = true;
+                self.live.message.clear();
                 let api = self.services.api.clone();
                 let task = self.services.runtime.spawn(async move { api.edit_folder(edit).await });
                 cx.spawn(async move |view, cx| {
                     let result = task.await;
                     let _ = view.update(cx, |v, cx| {
-                        v.busy = false;
+                        v.live.busy = false;
                         match result {
                             Ok(Ok(())) => {
-                                v.found = Value::Null;
+                                v.live.found = Value::Null;
                                 v.refresh(cx)
                             }
-                            Ok(Err(e)) => v.message = e.to_string(),
-                            Err(e) => v.message = e.to_string(),
+                            Ok(Err(e)) => v.live.message = e.to_string(),
+                            Err(e) => v.live.message = e.to_string(),
                         }
                         cx.notify();
                     });
@@ -781,17 +796,17 @@ impl Desktop {
             Action::InstallUpdate => self.install_update(cx),
             Action::UpdateYtDlp => {
                 let Some(updates) = self.services.api.yt_dlp_updates() else { return };
-                if self.busy {
+                if self.live.busy {
                     return;
                 }
-                self.busy = true;
-                self.message = "Checking for a newer yt-dlp…".into();
+                self.live.busy = true;
+                self.live.message = "Checking for a newer yt-dlp…".into();
                 let task = self.services.runtime.spawn(async move { updates.check().await });
                 cx.spawn(async move |view, cx| {
                     let result = task.await;
                     let _ = view.update(cx, |v, cx| {
-                        v.busy = false;
-                        v.message = match result {
+                        v.live.busy = false;
+                        v.live.message = match result {
                             Ok(Ok(version)) => format!("yt-dlp {version} is the latest tested version."),
                             Ok(Err(e)) => format!("{e:#}"),
                             Err(e) => e.to_string(),
@@ -806,24 +821,24 @@ impl Desktop {
                 let snapshot = json!({
                     "os":std::env::consts::OS, "lastPlayback": self.diagnostics.snapshot(),
                     "lichtsaal": env!("CARGO_PKG_VERSION"), "architecture":std::env::consts::ARCH,
-                    "ytDlp":self.data["ytDlp"]["active"],
-                    "player":self.data["player"],"vpn":self.data["vpn"]["phase"],
-                    "folders":list(&self.data["folders"]["sources"]).len(),
-                    "offlineFolders":list(&self.data["folders"]["sources"]).iter().filter(|s|s["online"]==false).count(),
-                    "managedOnline":self.data["folders"]["managedOnline"],
-                    "sourcesEnabled":list(&self.data["sources"]["items"]).iter().filter(|s|s["enabled"]==true).count()
+                    "ytDlp":self.live.data["ytDlp"]["active"],
+                    "player":self.live.data["player"],"vpn":self.live.data["vpn"]["phase"],
+                    "folders":list(&self.live.data["folders"]["sources"]).len(),
+                    "offlineFolders":list(&self.live.data["folders"]["sources"]).iter().filter(|s|s["online"]==false).count(),
+                    "managedOnline":self.live.data["folders"]["managedOnline"],
+                    "sourcesEnabled":list(&self.live.data["sources"]["items"]).iter().filter(|s|s["enabled"]==true).count()
                 });
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(snapshot.to_string()));
-                self.message = "Copied system and playback diagnostics without media titles or paths.".into();
+                self.live.message = "Copied system and playback diagnostics without media titles or paths.".into();
             }
             Action::Match(tag) => {
                 let Page::Match(movie, id) = self.location.page else {
                     return;
                 };
-                if self.busy {
+                if self.live.busy {
                     return;
                 }
-                self.busy = true;
+                self.live.busy = true;
                 let api = self.services.api.clone();
                 let generation = self.generation;
                 let task = self
@@ -833,12 +848,12 @@ impl Desktop {
                 cx.spawn(async move |view, cx| {
                     let result = task.await;
                     let _ = view.update(cx, |v, cx| {
-                        v.busy = false;
+                        v.live.busy = false;
                         if generation == v.generation {
                             match result {
                                 Ok(Ok(())) => v.act(Action::Back, cx),
-                                Ok(Err(e)) => v.message = e.to_string(),
-                                Err(e) => v.message = e.to_string(),
+                                Ok(Err(e)) => v.live.message = e.to_string(),
+                                Err(e) => v.live.message = e.to_string(),
                             }
                         }
                         cx.notify();
@@ -857,11 +872,11 @@ impl Desktop {
                         self.act(post("/api/kodi/scan", Value::Null), cx);
                     }
                 }
-                Err(e) => self.message = e.to_string(),
+                Err(e) => self.live.message = e.to_string(),
             },
             Action::Finish => {
                 if let Err(e) = self.services.api.preference("welcomed", json!(true)) {
-                    self.message = e.to_string();
+                    self.live.message = e.to_string();
                 } else {
                     self.welcome = false;
                     self.setup = None;
@@ -896,8 +911,8 @@ impl Desktop {
                         let _ = view.update(cx, |v, cx| {
                             match ready {
                                 Ok(Ok(_)) => cx.emit(Event::Open(file)),
-                                Ok(Err(e)) => v.message = e.to_string(),
-                                Err(e) => v.message = e.to_string(),
+                                Ok(Err(e)) => v.live.message = e.to_string(),
+                                Err(e) => v.live.message = e.to_string(),
                             }
                             cx.notify();
                         });
@@ -914,7 +929,7 @@ impl Desktop {
             }
             Action::Quality(q) => self.quality = q,
             Action::Confirm(label, action) => self.confirm = Some((label, *action)),
-            Action::Dismiss => self.message.clear(),
+            Action::Dismiss => self.live.message.clear(),
             Action::CopyLink(id) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("https://youtu.be/{id}")))
             }
@@ -922,7 +937,7 @@ impl Desktop {
             Action::Form(form) => {
                 self.form_scroll = Scroll::default();
                 self.form = Some(form);
-                self.message.clear();
+                self.live.message.clear();
                 self.focus_field(0);
             }
             Action::Field(i) => self.focus_field(i),
@@ -944,7 +959,7 @@ impl Desktop {
                 cx.spawn(async move |view, cx| {
                     let result = task.await;
                     let _ = view.update(cx, |v, cx| {
-                        v.message = if matches!(result, Ok(Ok(()))) {
+                        v.live.message = if matches!(result, Ok(Ok(()))) {
                             "All paired devices removed."
                         } else {
                             "Could not remove devices."
