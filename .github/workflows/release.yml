@@ -1,0 +1,202 @@
+name: Release
+
+# Push a tag such as v0.3.0 that matches the version in Cargo.toml. The workflow
+# builds the installers for macOS, Windows and Linux, signs Lichtsaal-updates.json
+# and creates a draft release. Publishing the draft is what installed apps see.
+# With the Apple secrets present it also signs and notarizes the Mac app, DMG and
+# PKG. Without them the Mac build is ad hoc signed, like local test builds.
+on:
+    push:
+        tags: ["v*"]
+
+permissions:
+    contents: read
+
+concurrency:
+    group: release-${{ github.ref }}
+    cancel-in-progress: false
+
+env:
+    LICHTSAAL_UPDATE_PUBLIC_KEY: ${{ vars.LICHTSAAL_UPDATE_PUBLIC_KEY }}
+
+jobs:
+    check:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v6
+            - name: Check the tag, version and update key
+              run: |
+                  version=$(awk -F '"' '/^version = "/ {print $2; exit}' Cargo.toml)
+                  if [[ "v$version" != "$GITHUB_REF_NAME" ]]; then
+                      echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+                      exit 1
+                  fi
+                  if [[ ! "$LICHTSAAL_UPDATE_PUBLIC_KEY" =~ ^[0-9a-f]{64}$ ]]; then
+                      echo "::error::Set the LICHTSAAL_UPDATE_PUBLIC_KEY repository variable to the 64-character hex key from packaging/sign-updates.py --public-only"
+                      exit 1
+                  fi
+
+    macos:
+        needs: check
+        runs-on: macos-latest
+        env:
+            HAS_APPLE_SECRETS: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+        steps:
+            - uses: actions/checkout@v6
+            - uses: pnpm/action-setup@v5
+              with:
+                  version: 10.13.1
+            - uses: actions/setup-node@v6
+              with:
+                  node-version: 22
+                  cache: pnpm
+            - run: pnpm install --frozen-lockfile
+            - run: brew install mpv ffmpeg yt-dlp
+            - run: rustup toolchain install stable --profile minimal
+            - name: Import the Developer ID certificates
+              id: apple
+              if: env.HAS_APPLE_SECRETS == 'true'
+              env:
+                  MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+                  MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+                  APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+                  APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+                  APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+              run: packaging/release/import-certificate.sh
+            - name: Build the app, DMG and PKG
+              run: |
+                  if [[ "$HAS_APPLE_SECRETS" != true ]]; then
+                      echo "::warning::No Apple secrets: this Mac build is not notarized. Users must allow it under System Settings → Privacy & Security on first open."
+                  fi
+                  make mac-installers CARGO="cargo +stable"
+            - name: Check Gatekeeper on what users download
+              if: env.HAS_APPLE_SECRETS == 'true'
+              run: |
+                  check=$(mktemp -d)
+                  ditto -x -k target/release/Lichtsaal-macOS.zip "$check"
+                  xcrun stapler validate "$check/Lichtsaal.app"
+                  spctl --assess --type execute --verbose "$check/Lichtsaal.app"
+                  for dmg in target/release/Lichtsaal-macOS-*.dmg; do
+                      spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+                  done
+                  for pkg in target/release/Lichtsaal-macOS-*.pkg; do
+                      spctl --assess --type install --verbose "$pkg"
+                  done
+            - name: Test the yt-dlp update path in the release app
+              run: |
+                  python3 -I packaging/release/yt-dlp-channel.py prepare "$RUNNER_TEMP/yt-dlp"
+                  python3 -I packaging/release/yt-dlp-channel.py test-mac "$RUNNER_TEMP/yt-dlp" target/release/Lichtsaal.app
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: macos
+                  path: |
+                      target/release/Lichtsaal-macOS.zip
+                      target/release/Lichtsaal-macOS-*.dmg
+                      target/release/Lichtsaal-macOS-*.pkg
+                  if-no-files-found: error
+            - name: Remove the signing keychain
+              if: always() && env.HAS_APPLE_SECRETS == 'true'
+              run: |
+                  security delete-keychain "$RUNNER_TEMP/lichtsaal-signing.keychain-db" 2>/dev/null || true
+                  rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+
+    desktop:
+        needs: check
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - os: windows-latest
+                      package: Lichtsaal-windows-x64-setup.exe
+                    - os: ubuntu-24.04
+                      package: Lichtsaal-linux-amd64.deb
+        runs-on: ${{ matrix.os }}
+        env:
+            CARGO_INCREMENTAL: "0"
+        steps:
+            - uses: actions/checkout@v6
+            - uses: pnpm/action-setup@v5
+              with:
+                  version: 10.13.1
+            - uses: actions/setup-node@v6
+              with:
+                  node-version: 22
+                  cache: pnpm
+            - uses: actions/setup-python@v6
+              with:
+                  python-version: "3.13"
+            - run: pnpm install --frozen-lockfile
+            - run: pnpm build
+            - run: rustup toolchain install stable --profile minimal
+            - name: Install Linux build and playback dependencies
+              if: runner.os == 'Linux'
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y build-essential pkg-config dpkg-dev libmpv-dev ffmpeg yt-dlp \
+                    libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libxkbcommon-x11-dev \
+                    libwayland-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libx11-dev \
+                    libvulkan-dev mesa-vulkan-drivers libssl-dev libasound2-dev libxkbfile-dev libzstd-dev
+            - name: Install Inno Setup
+              if: runner.os == 'Windows'
+              shell: pwsh
+              run: |
+                  if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+                      choco install innosetup -y --no-progress
+                      if ($LASTEXITCODE) { exit $LASTEXITCODE }
+                  }
+            - run: cargo +stable build --release --locked -p app
+            - if: runner.os == 'Windows'
+              run: python packaging/windows/package.py --installer
+            - if: runner.os == 'Linux'
+              run: bash packaging/linux/package.sh
+            - name: Decode a local clip in the unpacked app
+              if: runner.os == 'Linux'
+              run: python packaging/test-playback.py target/release/Lichtsaal-linux-amd64.deb
+            - name: Decode a local clip in the unpacked app
+              if: runner.os == 'Windows'
+              run: python packaging/test-playback.py target/release/Lichtsaal-windows-x64.zip
+            - name: Install, upgrade and remove the Windows app
+              if: runner.os == 'Windows'
+              run: python packaging/windows/test-installer.py
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: ${{ matrix.os }}
+                  path: |
+                      target/release/${{ matrix.package }}
+                      target/release/Lichtsaal-windows-x64.zip
+                  if-no-files-found: error
+
+    publish:
+        needs: [macos, desktop]
+        runs-on: ubuntu-latest
+        environment: release
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/checkout@v6
+            - uses: actions/download-artifact@v4
+              with:
+                  path: target/release
+                  merge-multiple: true
+            - name: Sign the update manifest
+              env:
+                  LICHTSAAL_UPDATE_PRIVATE_KEY: ${{ secrets.LICHTSAAL_UPDATE_PRIVATE_KEY }}
+              run: |
+                  if [[ -z "$LICHTSAAL_UPDATE_PRIVATE_KEY" ]]; then
+                      echo "::error::Add the LICHTSAAL_UPDATE_PRIVATE_KEY secret (the PEM private key for the update key)"
+                      exit 1
+                  fi
+                  umask 077
+                  key="$RUNNER_TEMP/update-key.pem"
+                  printf '%s\n' "$LICHTSAAL_UPDATE_PRIVATE_KEY" > "$key"
+                  python3 packaging/sign-updates.py --key "$key" --expected-public-key "$LICHTSAAL_UPDATE_PUBLIC_KEY"
+                  rm -f "$key"
+            - name: Create the draft release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  cd target/release
+                  sha256sum Lichtsaal-* > SHA256SUMS.txt
+                  gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+                      --title "Lichtsaal ${GITHUB_REF_NAME#v}" --notes-file "$GITHUB_WORKSPACE/packaging/release/notes.md" --generate-notes \
+                      Lichtsaal-* SHA256SUMS.txt

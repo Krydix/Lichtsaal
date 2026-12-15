@@ -12,6 +12,7 @@ use folders::LibrarySettings;
 pub mod pairing;
 pub mod screen;
 pub mod vpn;
+pub mod yt_dlp_updates;
 
 use std::{
     future::Future,
@@ -292,9 +293,15 @@ pub struct DesktopApi {
     routes: Router,
     pairing: pairing::Pairing,
     access: access::Access,
+    yt_dlp: Option<yt_dlp_updates::YtDlpUpdates>,
 }
 
 impl DesktopApi {
+    /// `None` when yt-dlp comes from `YT_DLP_BIN` or an unsupported install.
+    pub fn yt_dlp_updates(&self) -> Option<yt_dlp_updates::YtDlpUpdates> {
+        self.yt_dlp.clone()
+    }
+
     pub async fn forget_all(&self) -> Result<()> {
         self.pairing.forget_all().await
     }
@@ -441,6 +448,7 @@ impl Server {
         let token = pairing.local_agent(&config.data_dir.join("agent-token"))?;
         mcp::announce(&config.data_dir, SocketAddr::new(internal, addr.port()), &token)?;
         let assistant = mcp::router(mcp::Mcp::new(routes.clone(), config.output.as_ref().map(|_| pairing.screen.clone())).await, access.clone());
+        let yt_dlp = config.output.as_ref().and_then(|_| yt_dlp_updates::YtDlpUpdates::new(&config.data_dir));
         // Never mount the desktop handle on a listener. All incoming requests
         // still pass through pairing.protect below.
         let desktop = config.output.as_ref().map(|_| DesktopApi {
@@ -454,6 +462,7 @@ impl Server {
             routes: routes.clone(),
             pairing: pairing.clone(),
             access: access.clone(),
+            yt_dlp: yt_dlp.clone(),
         });
         routes = routes.merge(assistant);
         if config.output.is_some() {
@@ -475,6 +484,9 @@ impl Server {
         ];
         if config.output.is_some() {
             tasks.push(tokio::spawn(pairing.screen.clone().run()));
+        }
+        if let Some(updates) = yt_dlp {
+            tasks.push(tokio::spawn(updates.run()));
         }
         Ok(Self {
             _instance: instance,
@@ -579,6 +591,7 @@ mod desktop_tests {
             routes: gateway.router(),
             pairing: pairing.clone(),
             access: access::Access::new(SocketAddr::from(([127, 0, 0, 1], 0)), true, false),
+            yt_dlp: None,
         };
         let remote = pairing.protect(api.routes.clone());
         let quality = "/api/settings/quality";

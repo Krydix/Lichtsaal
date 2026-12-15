@@ -34,7 +34,7 @@ mod tracking;
 use std::sync::Arc;
 
 use config::Settings;
-pub use config::{YtSessionConfig, default_browser_profile_dir, media_command, media_tool};
+pub use config::{YtSessionConfig, default_browser_profile_dir, media_command, media_tool, set_yt_dlp_update, YtDlpUpdate, PYTHON_YT_DLP, SYSTEM_PYTHON};
 use service::Service;
 
 /// Handle to the session service. Cheap to clone.
