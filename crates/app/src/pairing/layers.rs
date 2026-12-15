@@ -154,7 +154,7 @@ fn sprite(art: &Arc<RenderImage>, plane: Plane, x: f32, y: f32) -> impl IntoElem
 }
 
 impl Shot {
-    pub fn compose(self, content: Div, card: Option<&Card>) -> Div {
+    pub fn compose(self, content: Div, card: Option<&Card>, live_exchange: Option<f32>) -> Div {
         let l = &*LAYERS;
         let room = self.room;
         let booth = self.booth;
@@ -250,7 +250,7 @@ impl Shot {
                 .when(self.plate > 0., |d| {
                     d.child(img(LIT.clone()).absolute().size_full().opacity(self.plate))
                 });
-            let foreground = if let Some(elapsed) = card.and_then(Card::exchange_time) {
+            let foreground = if let Some(elapsed) = live_exchange.or_else(|| card.and_then(Card::exchange_time)) {
                 layout.exchange(foreground, elapsed)
             } else {
                 layout.transport(foreground, true)

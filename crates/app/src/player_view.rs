@@ -123,14 +123,12 @@ pub struct PlayerView {
     desktop: Option<gpui::Entity<Desktop>>,
     desktop_mode: bool,
     leaving_desktop: bool,
+    preparing_desktop: Option<Instant>,
+    desktop_frame: Option<Rc<crate::desktop::PageFrame>>,
     awake: Option<Awake>,
     browsing: bool,
     player: Option<Player>,
     error: Option<String>,
-    /// Where the remote and library are reachable from a browser or phone.
-    address: Option<String>,
-    codes: Option<(String, String)>,
-    show_admin: bool,
     projector: pairing::Projector,
     camera: Camera,
     projecting: Arc<AtomicBool>,
@@ -141,7 +139,7 @@ pub struct PlayerView {
     last_share: Option<Arc<crate::browse::Scene>>,
     return_gray: Option<Arc<RenderImage>>,
     painted_art: Vec<Arc<RenderImage>>,
-    /// QR code of `address`, for opening the remote on a phone.
+    /// Guest QR code, for opening the remote on a phone.
     code: Option<Arc<RenderImage>>,
     latest: Update,
     painted: Option<Arc<RenderImage>>,
@@ -174,14 +172,14 @@ pub struct PlayerView {
     pub focus: FocusHandle,
 }
 
-/// Renders `text` as a QR code: dark modules on a light surface, with a quiet border.
+/// Renders `text` as a QR code: black ink on a transparent four-module quiet zone.
 fn qr_image(text: &str) -> Option<Arc<RenderImage>> {
     const SCALE: usize = 8;
     const BORDER: usize = 4;
     let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
     let modules = code.width();
     let side = (modules + BORDER * 2) * SCALE;
-    let mut pixels: Vec<u8> = [0xFF, 0xFF, 0xFF, 0xFF].repeat(side * side);
+    let mut pixels = vec![0u8; side * side * 4];
     for (index, colour) in code.to_colors().into_iter().enumerate() {
         if colour != qrcode::Color::Dark {
             continue;
@@ -190,7 +188,7 @@ fn qr_image(text: &str) -> Option<Arc<RenderImage>> {
         for y in row..row + SCALE {
             for x in column..column + SCALE {
                 let offset = (y * side + x) * 4;
-                pixels[offset..offset + 3].fill(0);
+                pixels[offset + 3] = 255;
             }
         }
     }
@@ -210,8 +208,7 @@ impl PlayerView {
     pub fn new(
         player: Option<Player>,
         error: Option<String>,
-        address: Option<String>,
-        codes: Option<(String, String)>,
+        pairing_url: Option<String>,
         scene: Option<tokio::sync::watch::Receiver<crate::browse::Scene>>,
         services: Option<Services>,
         cx: &mut Context<Self>,
@@ -257,7 +254,7 @@ impl PlayerView {
             .detach();
             desktop
         });
-        let code = address.as_ref().zip(codes.as_ref()).and_then(|(url, (remote, _))| qr_image(&format!("{url}/#pair={remote}")));
+        let code = pairing_url.as_deref().and_then(qr_image);
         if let Some(mut updates) = scene {
             cx.spawn(async move |view, cx| {
                 while updates.changed().await.is_ok() {
@@ -317,13 +314,12 @@ impl PlayerView {
             desktop,
             desktop_mode,
             leaving_desktop: false,
+            preparing_desktop: None,
+            desktop_frame: None,
             awake: None,
             browsing: false,
             player,
             error,
-            address,
-            codes,
-            show_admin: false,
             projector: Default::default(),
             camera: if desktop_mode { Camera::Inside } else { Camera::Home },
             projecting,
@@ -454,7 +450,12 @@ impl PlayerView {
             set_pointer_hidden(false);
             self.projector.skip_intro();
             self.drag_from = None;
-            if !self.desktop_mode { desktop.read(cx).remember_mode(true); }
+            if !self.desktop_mode {
+                desktop.read(cx).remember_mode(true);
+                if matches!(self.camera, Camera::Home) {
+                    self.preparing_desktop = Some(Instant::now());
+                }
+            }
             self.leaving_desktop = false;
             self.desktop_mode = true;
             self.browsing = self.latest.state.active;
@@ -485,6 +486,11 @@ impl PlayerView {
         if self.desktop_visible()
             && let Some(desktop) = &self.desktop
         {
+            if (self.preparing_desktop.is_some() || self.desktop_frame.is_some())
+                && event.keystroke.key != "t"
+            {
+                return;
+            }
             if event.keystroke.modifiers.platform && event.keystroke.key == "f" {
                 window.focus(&self.focus, cx);
             }
@@ -498,7 +504,7 @@ impl PlayerView {
         }
         self.wake(cx);
         let key = event.keystroke.key.as_str();
-        if !self.latest.state.active && self.scene.next.is_some() && matches!(key, "enter" | "space" | "escape") {
+        if self.scene.next.is_some() && (matches!(key, "enter" | "escape") || key == "space" && !self.latest.state.active) {
             self.scene.respond(key != "escape");
             return;
         }
@@ -507,15 +513,10 @@ impl PlayerView {
             return;
         }
         match key {
-            "enter" if !self.latest.state.active && !self.show_admin && self.scene.display.page.is_none() => {
+            "enter" if !self.latest.state.active && self.scene.display.page.is_none() => {
                 return self.show_desktop(false, cx);
             }
             "escape" if self.desktop_mode && self.latest.state.active && !window.is_fullscreen() => return self.show_desktop(false, cx),
-            "p" if !self.latest.state.active => {
-                self.show_admin = !self.show_admin;
-                cx.notify();
-                return;
-            }
             "s" if self.desktop_mode && self.latest.state.active => {
                 if let Some(d) = &self.desktop {
                     d.update(cx, |d, cx| d.stop(cx));
@@ -716,6 +717,14 @@ impl PlayerView {
                     .rounded_full()
                     .bg(rgba(0xffffff26))
                     .child(div().h_full().rounded_full().bg(rgb(0xff334f)).w(gpui::relative(progress)))
+                    .children(self.scene.segments.intro.iter().chain(&self.scene.segments.credits)
+                        .filter_map(|&(start, end)| {
+                            let a = (start / state.duration).clamp(0., 1.) as f32;
+                            let b = (end / state.duration).clamp(0., 1.) as f32;
+                            (state.duration > 0. && a < b).then(|| div().absolute().top_0().h_full()
+                                .left(gpui::relative(a)).w(gpui::relative(b - a))
+                                .bg(rgba(0x999da878)))
+                        }))
                     // A handle under the pointer, so the position reads as something to drag.
                     .when(rich || scrubbing, |line| {
                         let knob = if scrubbing { 16. } else { 12. };
@@ -895,9 +904,6 @@ impl Render for PlayerView {
         let state = self.latest.state.clone();
         let loading = self.scene.loading_title.as_deref();
         let waiting = waiting_card(&state, loading);
-        if waiting.is_some() {
-            self.show_admin = false;
-        }
         // A drag, or a seek the player has not reported yet, wins over the polled position.
         if self.seek_set.is_some_and(|(target, _)| (state.position - target).abs() < 1.5) {
             self.seek_set = None;
@@ -913,28 +919,58 @@ impl Render for PlayerView {
         };
 
         let display = &self.scene.display;
-        let sharing = waiting.is_none() && !self.show_admin && self.scene.next.is_none()
+        let sharing = waiting.is_none() && self.scene.next.is_none()
             && (display.phones > 0 || display.assistant) && display.page.is_some();
         // Desktop playback is already inside the theatre, even while mpv buffers.
-        let desktop_visible = self.desktop_visible();
+        let size = window.viewport_size();
+        let (w, h) = (f32::from(size.width), f32::from(size.height));
+        let desktop_requested = self.desktop_visible();
+        let preparing = desktop_requested && !state.active && pairing::has_room(w, h)
+            && self.preparing_desktop.is_some_and(|start| start.elapsed() < Duration::from_millis(400))
+            && !cx.reduce_motion() && !pairing::reduce_motion()
+            && self.desktop.as_ref().is_some_and(|d| !d.update(cx, |d, cx| d.prepare_projection(window, cx)));
+        if preparing {
+            window.request_animation_frame();
+        } else {
+            self.preparing_desktop = None;
+        }
+        let desktop_visible = desktop_requested && !preparing;
         let sharing = sharing && (!self.desktop_mode || self.assistant_page());
         // Keep the desktop inside during buffering, but wait for a frame after a reel change.
         let buffering_inside = self.desktop_mode && state.active && matches!(self.camera, Camera::Inside);
-        let live = self.latest.picture.is_some() || sharing || desktop_visible || buffering_inside;
+        // libmpv may clear its surface before the gateway receives EOF.
+        // Bridge that gap on the paper, without ever reusing the still while
+        // new frames are arriving or after the playback generation changes.
+        let holding = matches!(self.camera, Camera::Projected)
+            && self.latest.picture.is_none() && self.last_picture.is_some()
+            && self.scene.segments.token != 0 && !desktop_visible && !sharing
+            && (!state.active || state.buffering || state.width == 0);
+        let live = self.latest.picture.is_some() || sharing || desktop_visible || buffering_inside || holding;
         let cues = &self.scene.segments;
-        let size = window.viewport_size();
-        let (w, h) = (f32::from(size.width), f32::from(size.height));
         let reduced =
             cx.reduce_motion() || ((!live || !matches!(self.camera, Camera::Inside) || cues.in_credits(state.position))
                 && pairing::reduce_motion());
         let credits = !reduced && pairing::has_room(w, h) && !desktop_visible
-            && self.latest.picture.is_some() && cues.in_credits(state.position);
+            && (holding || self.latest.picture.is_some() && cues.in_credits(state.position));
+        let preview = self.scene.next.as_ref().filter(|n| n.during_credits && n.token == cues.token);
+        let exchange = preview.filter(|_| credits).map(|_| {
+            if holding { 10. } else { (10. - (state.duration - state.position)).clamp(0., 10.) as f32 }
+        });
+        if exchange.is_some() {
+            self.painted_art = self.scene.images.values().cloned().collect();
+            self.projector.card = Some(Card::Next(self.scene.clone()));
+        } else if credits && loading.is_none() && matches!(self.projector.card, Some(Card::Next(_))) {
+            self.projector.card = None;
+        } else if matches!(self.camera, Camera::Projected) && !live && loading.is_some() {
+            // The new item is opening. Keep the projector up until its first frame.
+            self.camera = Camera::Home;
+        }
         // Presence alone stays at home. A stream needs a picture, regardless of duration.
         let view = if credits {
             pairing::View::Credits
         } else if live {
             pairing::View::Live
-        } else if self.scene.next.is_none() && (waiting.is_some() || self.show_admin) {
+        } else if self.scene.next.is_none() && waiting.is_some() {
             pairing::View::Hold
         } else {
             pairing::View::Home
@@ -949,13 +985,16 @@ impl Render for PlayerView {
         let shot = self.camera.update(view, Instant::now(), w, h, reduced);
         let returning = self.camera.returning() && !credits;
         self.leaving_desktop &= returning;
+        if shot.is_none() || !(desktop_visible || self.leaving_desktop) {
+            self.desktop_frame = None;
+        }
         if matches!(self.camera, Camera::Inside) && matches!(self.projector.card, Some(Card::Next(_))) {
             self.projector.card = None;
         }
         if !returning {
             // libmpv can clear the surface one event before it goes idle.
             // Keep the frame through that gap without painting it over loading UI.
-            if self.latest.picture.is_some() || !state.active {
+            if !holding && (self.latest.picture.is_some() || !state.active) {
                 self.last_picture = self.latest.picture.clone();
             }
             self.last_share = sharing.then(|| self.scene.clone());
@@ -964,10 +1003,12 @@ impl Render for PlayerView {
             }
         }
         #[cfg(target_os = "macos")]
-        if returning && !was_returning && let Some(Picture::Metal(frame)) = &self.last_picture {
+        if (returning && !was_returning || shot.is_some_and(|s| s.mono > 0.) && !returning)
+            && let Some(Picture::Metal(frame)) = &self.last_picture
+        {
             self.return_gray = frame.monochrome().map(|pixels| Arc::new(RenderImage::new(smallvec![Frame::new(pixels)])));
         }
-        let picture = if returning { self.last_picture.as_ref() } else { self.latest.picture.as_ref() };
+        let picture = if returning || holding { self.last_picture.as_ref() } else { self.latest.picture.as_ref() };
         let scene = self.last_share.as_deref().unwrap_or(&self.scene);
         let shared = self.last_share.as_ref().and_then(|s| s.display.page.as_ref());
         // Retire textures only after the final frame of the retreat.
@@ -993,7 +1034,7 @@ impl Render for PlayerView {
             window.request_animation_frame();
         }
         let (width, height, mono) = shot.map_or((w, h, 0.), |s| (s.width, s.height, s.mono));
-        if waiting.is_some() || self.scene.next.is_some() || self.show_admin || display.phones > 0 || display.invite || display.assistant {
+        if waiting.is_some() || self.scene.next.is_some() || display.phones > 0 || display.invite || display.assistant {
             self.projector.skip_intro();
         }
         // Loading, metadata updates and the camera move are not requests for
@@ -1033,27 +1074,25 @@ impl Render for PlayerView {
             if display.phones > 0 && !display.invite {
                 Some(Card::Connected(display.phones))
             } else {
-                let (remote, _) = self.codes.as_ref()?;
-                Some(Card::Pair {
-                    code: self.code.clone()?,
-                    remote: remote.clone(),
-                    address: self.address.clone()?,
-                })
+                self.code.clone().map(Card::Pair)
             }
         };
         if returning && shot.is_some_and(|s| s.ink > 0.) {
             self.projector.card = home_card();
         }
         let project = |content| match shot {
-            Some(s) => s.compose(content, self.projector.card.as_ref()),
+            Some(s) => s.compose(content, self.projector.card.as_ref(), exchange),
             None => content,
         };
         let stage = match (picture, &self.error, shared) {
             _ if (desktop_visible && !overlay) || self.leaving_desktop => {
-                // Keep the desktop at its final layout size throughout the aperture reveal.
-                let desktop = div().absolute().left(px((width - w) * 0.5)).top(px((height - h) * 0.5))
-                    .w(px(w)).h(px(h)).children(self.desktop.clone());
-                project(div().relative().size_full().overflow_hidden().child(desktop))
+                match (shot, self.desktop.clone()) {
+                    (Some(_), Some(desktop)) => {
+                        let frame = self.desktop_frame.get_or_insert_with(|| Rc::new(desktop.read(cx).frame()));
+                        project(Desktop::projection(desktop, frame.clone(), width / w, mono))
+                    }
+                    _ => div().size_full().children(self.desktop.clone()),
+                }
             }
             (Some(picture), _, _) => stage.child(project(video(picture, mono, self.return_gray.as_ref()))),
             (_, Some(error), _) => stage.child(div().text_color(rgb(0xff8a80)).child(error.clone())),
@@ -1072,7 +1111,7 @@ impl Render for PlayerView {
                 if matches!(self.camera, Camera::Home) && let Some(Card::Next(scene)) = &self.projector.card {
                     let mut starting = scene.as_ref().clone();
                     if let Some(next) = &mut starting.next { next.seconds = 0; }
-                    if starting.next_started.is_some_and(|at| at.elapsed().as_secs_f32() < 8.35) {
+                    if starting.next.as_ref().is_some_and(|n| n.during_credits) || starting.next_started.is_some_and(|at| at.elapsed().as_secs_f32() < 8.35) {
                         // Explicit Play now skips the remainder of the exchange.
                         starting.next_started = None;
                     }
@@ -1085,27 +1124,10 @@ impl Render for PlayerView {
                         .child(div().text_color(rgb(0x8a8f98)).child(status)))
                 }
             }
-            _ if !self.show_admin && let Some(card) = home_card() => {
+            _ if let Some(card) = home_card() => {
                 stage.child(self.projector.render(window, card, reduced))
             }
-            _ => stage.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_3xl().text_color(rgb(0xe6e8ec)).child("Lichtsaal"))
-                    .child(div().text_color(rgb(0x8a8f98)).child("Scan to browse and control from your phone"))
-                    .children(self.code.clone().map(|code| div().mt_4().rounded_xl().overflow_hidden().child(img(code).size(px(220.0)))))
-                    .children(self.codes.as_ref().map(|(remote, admin)| {
-                        div().text_color(rgb(0xd0d5dd)).child(if self.show_admin {
-                            format!("Admin code {admin} · P to hide")
-                        } else {
-                            format!("Pair with {remote} · P for admin code")
-                        })
-                    }))
-                    .children(self.address.clone().map(|address| div().mt_3().text_sm().text_color(rgb(0x6b727c)).child(address))),
-            ),
+            _ => stage.child(div().text_color(rgb(0xeeeeee)).child("No remote address available")),
         };
 
         let target = (!self.desktop_mode
@@ -1113,7 +1135,6 @@ impl Render for PlayerView {
             && self.error.is_none()
             && !state.active
             && !sharing
-            && !self.show_admin
             && self.scene.next.is_none()
             && shot.is_none())
         .then(|| {
@@ -1134,21 +1155,38 @@ impl Render for PlayerView {
                 .on_click(cx.listener(|v, _, _, cx| v.show_desktop(false, cx)))
         });
 
-        let cue = if !desktop_visible && has_video && matches!(self.camera, Camera::Projected) {
+        // A connected remote owns the credit actions until someone uses the mouse.
+        let local_controls = self.desktop_mode || display.phones == 0
+            || self.pointer_at.is_some_and(|at| at.elapsed() < BAR_LINGER);
+        let cue = if desktop_visible || !has_video {
+            None
+        } else if local_controls && cues.in_credits(state.position) {
             Some(("Watch credits full screen", None))
-        } else if !desktop_visible && has_video && shot.is_none() {
+        } else if shot.is_none() {
             cues.intro.filter(|&(start,end)| (start..end).contains(&state.position))
                 .map(|(_,end)| ("Skip intro", Some(end)))
         } else { None };
         let cue = cue.map(|(label, end)| {
             let token = cues.token;
-            div().id("playback-cue").absolute().right_6().bottom(px(BAR_HEIGHT + 16.))
-                .bg(rgba(0xeeeeeeef)).text_color(rgb(0x141414)).rounded_md().px_4().py_2()
-                .cursor_pointer().hover(|d| d.bg(rgb(0xffffff))).child(label)
-                .on_click(cx.listener(move |v, _, _, _| {
-                    if v.scene.segments.token != token { return; }
-                    v.scene.respond_to_cue(token, end);
+            let button = |id: &'static str, text: String, primary: bool| {
+                div().id(id).rounded_md().px_3().py_2().cursor_pointer()
+                    .bg(if primary { rgb(0xeeeeee) } else { rgb(0x363636) })
+                    .text_color(if primary { rgb(0x141414) } else { rgb(0xeeeeee) })
+                    .hover(|s| s.opacity(0.82)).child(text)
+            };
+            let next = cues.credit_next(state.position).is_some();
+            div().absolute().right_6().bottom(px(if self.bar_visible { BAR_HEIGHT + 12. } else { 22. }))
+                .max_w(px((w - 48.).max(1.))).rounded_lg().bg(rgba(0x111111ee))
+                .flex().flex_wrap().items_center().gap_2().p_2().text_sm()
+                .child(button("playback-cue", label.into(), !next)
+                    .on_click(cx.listener(move |v, _, _, _| v.scene.respond_to_cue(token, end))))
+                .children(preview.map(|offer| {
+                    let scene = self.scene.clone();
+                    button("cancel-successor", format!("Cancel  ·  {}s", offer.seconds), false)
+                        .on_click(move |_, _, _| scene.respond(false))
                 }))
+                .when(next, |row| row.child(button("play-successor", "Next episode".into(), true)
+                    .on_click(cx.listener(move |v, _, _, _| v.scene.play_successor(token)))))
         });
 
         // Laid over the picture, so showing and hiding it never resizes the video.
@@ -1208,7 +1246,7 @@ impl Render for PlayerView {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .children(self.code.clone().map(|code| img(code).size(px(200.0))))
+                    .children(self.code.clone().map(|code| div().bg(rgb(0xeeeeee)).child(img(code).size(px(200.0)))))
                     .child(div().text_color(rgb(0xffffff)).child("Scan to join"))
             }))
     }
@@ -1285,7 +1323,7 @@ mod tests {
     }
 
     #[test]
-    fn pairing_qr_keeps_every_module_and_a_four_module_white_border() {
+    fn pairing_qr_keeps_every_module_and_a_transparent_four_module_quiet_zone() {
         let url = "http://192.0.2.10:8095/#pair=01234567";
         let code = qrcode::QrCode::new(url).unwrap();
         let qr = qr_image(url).unwrap();
@@ -1296,9 +1334,9 @@ mod tests {
             for x in 0..side {
                 let inside = 4..side - 4;
                 let dark = inside.contains(&x) && inside.contains(&y) && code[(x - 4, y - 4)] == qrcode::Color::Dark;
-                let value = if dark { 0 } else { 255 };
+                let alpha = if dark { 255 } else { 0 };
                 let offset = ((y * 8 + 4) * side * 8 + x * 8 + 4) * 4;
-                assert_eq!(pixels[offset..offset + 4], [value, value, value, 255]);
+                assert_eq!(pixels[offset..offset + 4], [0, 0, 0, alpha]);
             }
         }
     }

@@ -33,10 +33,10 @@ impl Desktop {
         window.focus(&self.focus, cx);
         let id = text(item, "id");
         let mut items = vec![];
-        if self.videos.playing != id && !self.videos.queued.contains(id) {
+        if self.live.videos.playing != id && !self.live.videos.queued.contains(id) {
             items.push(("Add to queue", queue(item, false)));
         }
-        if self.videos.can_play_next(id) {
+        if self.live.videos.can_play_next(id) {
             items.push(("Play next", queue(item, true)));
         }
         items.push(("Details", Action::Open(Page::Video(item.clone()))));
@@ -54,7 +54,7 @@ impl Desktop {
 impl Ui<'_, '_> {
     pub(super) fn video_card(&self, item: &Value, width: f32, height: f32) -> Div {
         let id = text(item, "id");
-        let status = &self.d.videos;
+        let status = &self.page.videos;
         let (glyph, help) = if status.playing == id {
             (PLAY, "Now playing")
         } else if status.queued.contains(id) {
@@ -64,7 +64,7 @@ impl Ui<'_, '_> {
         };
         // A separate hit target keeps a click on the badge from also starting playback.
         let badge = if glyph == ADD {
-            self.quiet_click(queue(item, false)).hover(|s| s.bg(rgb(RAISED)))
+            self.quiet_click(queue(item, false)).hover(|s| s.bg(self.rgb(RAISED)))
         } else {
             // Reserve the same control id when a queue update arrives mid-click.
             self.quiet()
@@ -72,52 +72,52 @@ impl Ui<'_, '_> {
         .absolute()
         .top_2()
         .left_2()
-        .size(px(32.))
+        .size(unit(32.))
         .rounded_full()
-        .bg(rgba(0x0b0c10d9))
-        .border_1()
-        .border_color(rgba(0xffffff38))
+        .bg(self.rgba(0x0b0c10d9))
+        .border(unit(1.))
+        .border_color(self.rgba(0xffffff38))
         .flex()
         .justify_center()
         .items_center()
         .block_mouse_except_scroll()
         .tooltip(move |_, cx| cx.new(|_| Hint(help)).into())
-        .child(icon(glyph));
+        .child(self.icon(glyph));
 
         let video = item.clone();
         let more = self
             .quiet()
             .cursor_pointer()
             .flex_none()
-            .size(px(30.))
+            .size(unit(30.))
             .rounded_full()
             .flex()
             .items_center()
             .justify_center()
-            .hover(|s| s.bg(rgb(RAISED)))
+            .hover(|s| s.bg(self.rgb(RAISED)))
             .active(|s| s.opacity(0.65))
             .tooltip(|_, cx| cx.new(|_| Hint("More actions")).into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(self.cx.listener(move |v, e: &ClickEvent, window, cx| {
                 v.open_menu(&video, e.position(), e.mouse_position().is_none(), window, cx);
             }))
-            .child(icon(MORE));
+            .child(self.icon(MORE));
         let channel = text(item, "channelName");
         let channel_id = text(item, "channelId");
         let byline = if channel_id.is_empty() || channel.is_empty() {
-            label(channel).truncate().into_any_element()
+            self.label(channel).truncate().into_any_element()
         } else {
             self.quiet_click(Action::Open(Page::Channel(channel_id.into())))
-                .text_size(px(13.))
-                .text_color(rgb(DIM))
+                .text_size(unit(13.))
+                .text_color(self.rgb(DIM))
                 .truncate()
-                .hover(|s| s.text_color(rgb(TEXT)).underline())
+                .hover(|s| s.text_color(self.rgb(TEXT)).underline())
                 .child(channel.to_owned())
                 .into_any_element()
         };
         let video = item.clone();
         column()
-            .w(px(width))
+            .w(unit(width))
             .gap_1()
             .mb_2()
             .on_mouse_down(
@@ -129,11 +129,11 @@ impl Ui<'_, '_> {
             .child(
                 div()
                     .relative()
-                    .w(px(width))
-                    .h(px(height))
+                    .w(unit(width))
+                    .h(unit(height))
                     .child(
                         self.card(item, youtube(item))
-                            .rounded(px(17.))
+                            .rounded(unit(17.))
                             .hover(|s| s.opacity(0.85))
                             .child(self.picture(item, width - 4., height - 4.)),
                     )
@@ -165,13 +165,13 @@ impl Ui<'_, '_> {
     pub(super) fn video_menu(&self, menu: &VideoMenu) -> Div {
         let mut list = column()
             .gap_1()
-            .w(px(186.))
+            .w(unit(186.))
             .p_1()
             .rounded_lg()
             .shadow_lg()
-            .border_1()
-            .border_color(rgba(LINE))
-            .bg(rgb(SURFACE))
+            .border(unit(1.))
+            .border_color(self.rgba(LINE))
+            .bg(self.rgb(SURFACE))
             .occlude();
         for (i, (name, action)) in menu.items.iter().enumerate() {
             list = list.child(
@@ -179,8 +179,8 @@ impl Ui<'_, '_> {
                     .rounded_md()
                     .px_3()
                     .py_2()
-                    .when(menu.selected == Some(i), |s| s.bg(rgb(RAISED)))
-                    .hover(|s| s.bg(rgb(RAISED)))
+                    .when(menu.selected == Some(i), |s| s.bg(self.rgb(RAISED)))
+                    .hover(|s| s.bg(self.rgb(RAISED)))
                     .child(*name),
             );
         }
@@ -204,7 +204,7 @@ impl Ui<'_, '_> {
             .child(
                 anchored()
                     .position(menu.position)
-                    .snap_to_window_with_margin(px(8.))
+                    .snap_to_window_with_margin(gpui::px(8.))
                     .child(list),
             )
     }

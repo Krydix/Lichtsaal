@@ -170,13 +170,13 @@ The app checks the VPN exit against the normal IP with ipify, icanhazip or ifcon
 
 ### From a phone
 
-Use a trusted local network. The remote uses HTTP. **Settings → Pair phone** lists addresses. Lichtsaal advertises its service via mDNS and tries a different port if the default `8095` is occupied. Explicit port overrides are honored.
+Use a trusted local network. The remote uses HTTP. The phone’s **Settings** shows the remote address for devices without a camera. Desktop **Settings → Pair phone** lists addresses and pairing codes. Lichtsaal advertises its service via mDNS and tries a different port if the default `8095` is occupied. Explicit port overrides are honored.
 
 | Access    | How to connect                                                           | Permissions                                                                 |
 | --------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
 | Guest     | Scan the TV QR code or enter eight digits                                | Browse, play, queue and request until restart or 12 hours                   |
 | Household | Enter the nine-digit code from desktop settings                          | Also find releases, approve downloads or cancel requests for 90 days        |
-| Owner     | Press **P** on the idle TV screen and enter ten digits in phone settings | Also change player preferences, rescan and revoke other devices for 90 days |
+| Owner     | Desktop **Settings → Pair phone → Show owner code**, then phone Settings | Also change player preferences, rescan and revoke other devices for 90 days |
 
 After upgrading, pair previous non-owner remotes again. Account, Kodi connection, VPN, source and folder setup stays on the computer running the desktop app. The standalone server prints all three codes and retains web administration.
 
@@ -189,21 +189,25 @@ After upgrading, pair previous non-owner remotes again. Account, Kodi connection
 - The built-in player starts with **Original** audio and **Automatic** English subtitles. Automatic prefers full subtitles when the audio is in another language and forced translations when the languages match. Always requests a full track when available. Off hides subtitles. Original uses catalog or track information when available and falls back to the file’s default or selected audio.
 - On **Remote**, use the audio and subtitle menus for both the built-in player and Kodi. Only selectable tracks appear. An admin’s language and subtitle choices for an episode carry over to that series. A guest’s changes apply to the current video. Changing a household preference clears earlier series choices for that preference.
 - With the built-in player, open an active subtitle track’s menu to change size or adjust timing in quarter-second steps. Tap the timing readout to reset it. These adjustments apply to the current video. Some image-based subtitles have a fixed size.
-- In the library, a partly watched movie or episode offers **Resume** and **Start over**. When an episode ends naturally in the built-in player, the TV and phones offer **Play now** and **Cancel** for ten seconds if the next consecutive episode is available. Enter plays it and Escape cancels. Stop never starts the next episode.
+- In the library, a partly watched movie or episode offers **Resume** and **Start over**. If the next consecutive episode is available, the built-in player offers **Play now** and **Cancel** on the TV and phones during the reel change. Enter plays it and Escape cancels. Stop never starts the next episode.
 - External Kodi keeps its own defaults until you save preferences or a series choice here. Kodi manages its own episode transitions and subtitle styling.
 - The built-in library uses watch progress and file timestamps for Continue watching, Next episode and Recently added. Kodi shelves depend on the metadata Kodi returns.
 
 ### Watch together
 
-Click the projection to zoom into the desktop library. Returning to TV mode reverses the camera. Between consecutive episodes the upper arm exchanges the supply reel while a smaller arm grips the film leader and threads it onto the new reel. The screen shows a still from the next episode. The still comes from episode artwork or a frame from the local file.
+Click the projection to zoom into the desktop library. The entire desktop appears on the screen in black and white. It fills the window and fades into color as the camera moves in. Returning to TV mode reverses the move.
 
-During built-in library playback, Lichtsaal reads named chapters and uses local FFmpeg analysis when markers are missing. For **Skip intro** it compares up to the first five minutes of two episodes in the same season, allowing different cold opens. For credits it looks for sustained light text on dark backgrounds near the end. Analysis runs in the background when a title plays. It can miss short intros, remixes or stylized credits.
+During built-in library playback, Lichtsaal reads named chapters first. When markers are missing, it uses FFmpeg locally in the background. **Skip intro** compares the audio from up to eight minutes of two episodes in the same season, allowing different cold opens. The credits detector looks for sustained text on dark backgrounds once per second near the end. Short intros, remixes and stylized credits can still go undetected.
 
-Credits keep playing on the projector. Choose **Watch credits full screen** on the phone or in the player to stay zoomed in for the rest of the title. Scenes outside detected credit ranges return to full size automatically. Only the natural end starts the ten-second countdown.
+The camera pulls back when credits begin. Video and sound continue uninterrupted. **Watch credits full screen** keeps the rest of the title at full size. The camera moves back in for detected mid- or post-credit scenes.
+
+When a consecutive episode is available, the two arms change the reel over the final ten seconds of detected credits. Pausing pauses the exchange. **Cancel** keeps the current episode playing and disables autoplay for that viewing. Automatic playback waits until the file ends, then the camera zooms in on the next episode’s first frames. If the ending is unknown, contains a final scene, or you choose full screen, the reel change takes place after playback with a still of the next episode.
 
 In TV mode the projector is the home screen. A silent countdown plays once at startup, then the QR code appears. Pairing replaces it with “What should we watch?” and a live count of connected remotes. Everyone can browse privately.
 
 To share, tap the screen icon on the phone and choose **Show on TV**. Sharing or starting a video from home brings the live picture onto the cinema screen in black and white. The camera moves through the theatre as color returns. The camera waits for the first video frame and keeps the progress bar hidden throughout the move. Reduce Motion skips the animation.
+
+When credits start, the remote offers **Watch credits full screen** and, if the next episode is available, **Next episode**. Move the mouse to show the same choices on the TV.
 
 Stopping playback or ending a share pulls the camera back to the projector. If someone is still sharing when playback stops, their shared page stays on screen.
 

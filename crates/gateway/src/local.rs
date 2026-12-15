@@ -1145,6 +1145,12 @@ impl LocalPlayer {
         *self.inner.metadata_source.write() = Some(source);
     }
 
+    pub(crate) fn preview_file(&self) -> Option<PathBuf> {
+        let current = self.inner.current.lock();
+        let item = current.as_ref()?;
+        (item.settled && self.inner.output.as_ref()?.loaded(&item.file)).then(|| item.file.clone())
+    }
+
     pub fn context(&self) -> Option<(Option<String>, String)> {
         let guard = self.inner.current.lock();
         let current = guard.as_ref()?;

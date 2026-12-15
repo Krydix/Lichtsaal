@@ -4,12 +4,17 @@ use crate::player_view::clock;
 use Section::*;
 use gpui::{
     Div, FontWeight, Hsla, ObjectFit, Stateful, Window, canvas, div, img, linear_color_stop, linear_gradient, prelude::*,
-    px, relative, rgb, rgba, svg,
+    StyledImage, relative, rgb, rgba, svg,
 };
 use std::cell::{Cell, RefCell};
 
 mod settings;
 mod videos;
+
+// All desktop measurements scale with the same rem as GPUI's spacing utilities.
+fn unit(pixels: f32) -> gpui::Rems {
+    gpui::rems(pixels / 16.)
+}
 
 // The phone remote's palette: charcoal with a cool glow, one red accent.
 const BG: u32 = 0x0b0d10;
@@ -32,21 +37,11 @@ fn row() -> Div {
 fn column() -> Div {
     div().flex().flex_col().gap_3().flex_none()
 }
-fn label(s: impl Into<String>) -> Div {
-    div().text_size(px(13.)).text_color(rgb(DIM)).child(s.into())
-}
 fn title(s: impl Into<String>) -> Div {
     div()
-        .text_size(px(20.))
+        .text_size(unit(20.))
         .font_weight(FontWeight::BOLD)
         .child(s.into())
-}
-fn eyebrow(s: impl Into<String>) -> Div {
-    div()
-        .text_size(px(11.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(DIM))
-        .child(s.into().to_uppercase())
 }
 // A shelf heading with a hairline that runs to the edge, as on the phone.
 fn shelf(s: impl Into<String>) -> Div {
@@ -54,30 +49,17 @@ fn shelf(s: impl Into<String>) -> Div {
         .gap_3()
         .mt_2()
         .child(title(s))
-        .child(div().flex_1().h(px(1.)).bg(linear_gradient(
+        .child(div().flex_1().h(unit(1.)).bg(linear_gradient(
             90.,
             linear_color_stop(rgba(0xffffff26), 0.),
             linear_color_stop(rgba(0xffffff00), 1.),
         )))
-}
-fn shade(angle: f32, from: u32, to: u32) -> gpui::Background {
-    linear_gradient(angle, linear_color_stop(rgba(from), 0.), linear_color_stop(rgba(to), 1.))
 }
 fn transparent() -> Hsla {
     gpui::transparent_black()
 }
 fn spacer() -> Div {
     div().flex_1()
-}
-fn icon(path: &str) -> gpui::Svg {
-    tinted(path, TEXT)
-}
-// An SVG takes its colour from its own style, not from the parent's text colour.
-fn tinted(path: &str, color: u32) -> gpui::Svg {
-    let source = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="white" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
-    );
-    svg().data(source.as_bytes()).size(px(18.)).flex_none().text_color(rgb(color))
 }
 fn play(item: &Value, resume: bool) -> Action {
     Action::Send(
@@ -125,16 +107,77 @@ fn progress(item: &Value) -> f64 {
     item["progress"].as_f64().unwrap_or_default().clamp(0., 1.)
 }
 
+fn grid_metrics(width: f32, video: bool) -> (usize, f32) {
+    let columns = ((width + 18.) / if video { 300. } else { 186. }).floor().max(1.);
+    let card = ((width + 18.) / columns - 18.).floor().clamp(110., if video { 460. } else { 250. });
+    (columns as usize, card)
+}
+
 struct Ui<'a, 'b> {
     d: &'a Desktop,
+    page: &'a PageFrame,
+    projected: bool,
     window: &'a Window,
     cx: &'a Context<'b, Desktop>,
     width: f32,
+    mono: f32,
     id: Cell<usize>,
     zone: Cell<Zone>,
     artwork: RefCell<Vec<String>>,
 }
 impl Ui<'_, '_> {
+    fn backdrop(&self, src: &str) -> Option<Arc<gpui::RenderImage>> {
+        // The selected title is built after the grid. Decode it first.
+        if src.is_empty() {
+            return None;
+        }
+        self.artwork.borrow_mut().insert(0, src.to_owned());
+        self.page.images.get(src).cloned()
+    }
+
+    fn rgb(&self, value: u32) -> gpui::Rgba {
+        rgb(crate::browse::tint(value, self.mono))
+    }
+
+    fn rgba(&self, value: u32) -> gpui::Rgba {
+        rgba((crate::browse::tint(value >> 8, self.mono) << 8) | (value & 255))
+    }
+
+    fn artwork_layer(&self, image: Arc<gpui::RenderImage>, radius: f32) -> Div {
+        // Both exposures use the exact same crop. Neither image participates
+        // in flex sizing, even when the second layer fades in or out.
+        let layer = || img(image.clone()).absolute().top_0().left_0()
+            .size_full().rounded(unit(radius)).object_fit(ObjectFit::Cover);
+        div().relative().size_full().flex_none().overflow_hidden()
+            .child(layer().grayscale(self.mono == 1.))
+            .when(self.mono > 0. && self.mono < 1., |d| {
+                d.child(layer().grayscale(true).opacity(self.mono))
+            })
+    }
+
+    fn label(&self, s: impl Into<String>) -> Div {
+        div().text_size(unit(13.)).text_color(self.rgb(DIM)).child(s.into())
+    }
+    fn eyebrow(&self, s: impl Into<String>) -> Div {
+        div()
+            .text_size(unit(11.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(self.rgb(DIM))
+            .child(s.into().to_uppercase())
+    }
+    fn shade(&self, angle: f32, from: u32, to: u32) -> gpui::Background {
+        linear_gradient(angle, linear_color_stop(self.rgba(from), 0.), linear_color_stop(self.rgba(to), 1.))
+    }
+    fn icon(&self, path: &str) -> gpui::Svg {
+        self.tinted(path, TEXT)
+    }
+    // An SVG takes its colour from its own style, not from the parent's text colour.
+    fn tinted(&self, path: &str, color: u32) -> gpui::Svg {
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="white" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+        );
+        svg().data(source.as_bytes()).size(unit(18.)).flex_none().text_color(self.rgb(color))
+    }
     fn next_id(&self) -> usize {
         let id = self.id.get();
         self.id.set(id + 1);
@@ -150,7 +193,7 @@ impl Ui<'_, '_> {
         let handle = nav.handle(id, self.cx);
         if handle.is_focused(self.window) {
             nav.focused.set(Some(id));
-            if let Some(item) = item {
+            if !self.projected && let Some(item) = item {
                 *nav.spotlight.borrow_mut() = item.clone();
             }
         }
@@ -164,9 +207,9 @@ impl Ui<'_, '_> {
             .id(("desktop", id))
             .track_focus(&handle)
             .tab_index(id as isize + 1)
-            .border_2()
+            .border(unit(2.))
             .border_color(transparent())
-            .focus_visible(|s| s.border_color(rgb(TEXT)))
+            .focus_visible(|s| s.border_color(self.rgb(TEXT)))
             .child(
                 canvas(
                     move |bounds, _, _| {
@@ -250,25 +293,25 @@ impl Ui<'_, '_> {
                 }
             }))
             .when(self.d.form.is_none(), |s| {
-                s.child(icon("M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6"))
+                s.child(self.icon("M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6"))
             })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .when(selected, |s| s.bg(rgba(0xff334f55)))
+                    .when(selected, |s| s.bg(self.rgba(0xff334f55)))
                     .child(text),
             )
     }
 
     fn button(&self, s: impl Into<String>, action: Action) -> Stateful<Div> {
         self.styled_button(s, action, SURFACE, RAISED)
-            .border_color(rgba(LINE))
+            .border_color(self.rgba(LINE))
     }
     fn primary(&self, s: impl Into<String>, action: Action) -> Stateful<Div> {
         self.styled_button(s, action, ACCENT, ACCENT_HOVER)
-            .text_color(rgb(0xffffff))
+            .text_color(self.rgb(0xffffff))
             .font_weight(FontWeight::BOLD)
     }
     // GPUI allows one hover style per element, so the colours come in together.
@@ -279,13 +322,13 @@ impl Ui<'_, '_> {
             .items_center()
             .justify_center()
             .gap_2()
-            .text_size(px(13.))
+            .text_size(unit(13.))
             .font_weight(FontWeight::SEMIBOLD)
-            .h(px(38.))
+            .h(unit(38.))
             .px_4()
-            .rounded(px(12.))
-            .bg(rgb(bg))
-            .hover(move |s| s.bg(rgb(hover)))
+            .rounded(unit(12.))
+            .bg(self.rgb(bg))
+            .hover(move |s| s.bg(self.rgb(hover)))
             .child(s.into())
     }
     fn image(&self, src: &str) -> Option<Arc<gpui::RenderImage>> {
@@ -293,7 +336,7 @@ impl Ui<'_, '_> {
             return None;
         }
         self.artwork.borrow_mut().push(src.to_owned());
-        self.d.images.get(src).cloned()
+        self.page.images.get(src).cloned()
     }
 
     /// The phone's section tabs, laid out across the top for a big screen.
@@ -306,25 +349,25 @@ impl Ui<'_, '_> {
                 .flex_none()
                 .items_center()
                 .gap_2()
-                .px(px(if compact && !active { 10. } else { 14. }))
-                .h(px(38.))
-                .rounded(px(10.))
-                .text_size(px(13.))
+                .px(unit(if compact && !active { 10. } else { 14. }))
+                .h(unit(38.))
+                .rounded(unit(10.))
+                .text_size(unit(13.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if active { TEXT } else { DIM }))
-                .when(active, |d| d.bg(rgba(0xffffff1a)))
-                .hover(|s| s.text_color(rgb(TEXT)))
-                .child(tinted(path, if active { 0xff6b7e } else { DIM }))
+                .text_color(self.rgb(if active { TEXT } else { DIM }))
+                .when(active, |d| d.bg(self.rgba(0xffffff1a)))
+                .hover(|s| s.text_color(self.rgb(TEXT)))
+                .child(self.tinted(path, if active { 0xff6b7e } else { DIM }))
                 .when(!compact || active, |d| d.child(s.title()))
         };
         let group = |items: &[(Section, &str)]| {
             let mut g = row()
-                .gap(px(2.))
-                .p(px(3.))
-                .rounded(px(13.))
-                .border_1()
-                .border_color(rgba(LINE))
-                .bg(rgba(0xffffff08));
+                .gap(unit(2.))
+                .p(unit(3.))
+                .rounded(unit(13.))
+                .border(unit(1.))
+                .border_color(self.rgba(LINE))
+                .bg(self.rgba(0xffffff08));
             for &(s, path) in items {
                 g = g.child(tab(s, path));
             }
@@ -332,25 +375,25 @@ impl Ui<'_, '_> {
         };
         let round = |path: &str, action: Action, active: bool| {
             self.click(action)
-                .size(px(42.))
+                .size(unit(42.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(12.))
-                .bg(rgb(if active { RAISED } else { SURFACE }))
-                .border_color(rgba(LINE))
-                .text_color(rgb(if active { TEXT } else { DIM }))
-                .hover(|s| s.bg(rgb(RAISED)).text_color(rgb(TEXT)))
-                .child(tinted(path, if active { TEXT } else { DIM }))
+                .rounded(unit(12.))
+                .bg(self.rgb(if active { RAISED } else { SURFACE }))
+                .border_color(self.rgba(LINE))
+                .text_color(self.rgb(if active { TEXT } else { DIM }))
+                .hover(|s| s.bg(self.rgb(RAISED)).text_color(self.rgb(TEXT)))
+                .child(self.tinted(path, if active { TEXT } else { DIM }))
         };
         let mut bar = row()
             .gap_3()
             .px_6()
-            .h(px(72.))
+            .h(unit(72.))
             .flex_none()
             .child(
                 div()
-                    .text_size(px(22.))
+                    .text_size(unit(22.))
                     .font_weight(FontWeight::EXTRA_BOLD)
                     .mr_2()
                     .child("Lichtsaal"),
@@ -375,15 +418,15 @@ impl Ui<'_, '_> {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .h(px(42.))
+                    .h(unit(42.))
                     .px_4()
-                    .rounded(px(12.))
-                    .bg(rgba(0xff334f1f))
-                    .text_color(rgb(0xff8494))
-                    .text_size(px(13.))
+                    .rounded(unit(12.))
+                    .bg(self.rgba(0xff334f1f))
+                    .text_color(self.rgb(0xff8494))
+                    .text_size(unit(13.))
                     .font_weight(FontWeight::BOLD)
-                    .hover(|s| s.bg(rgba(0xff334f33)))
-                    .child(tinted("M7 4l12 8-12 8z", 0xff8494))
+                    .hover(|s| s.bg(self.rgba(0xff334f33)))
+                    .child(self.tinted("M7 4l12 8-12 8z", 0xff8494))
                     .when(!compact, |d| d.child("Now playing")),
             );
         }
@@ -403,32 +446,32 @@ impl Ui<'_, '_> {
                 active_section == Settings,
             )
             // An update is waiting in Settings.
-            .when(matches!(self.d.update_state, updates::State::Available(_) | updates::State::Ready(_)),
-                |button| button.border_2().border_color(rgb(0xff6b7e))))
+            .when(matches!(self.page.update_state, updates::State::Available(_) | updates::State::Ready(_)),
+                |button| button.border(unit(2.)).border_color(self.rgb(0xff6b7e))))
     }
 
     fn picture(&self, item: &Value, w: f32, h: f32) -> Div {
         let mut tile = div()
             .flex_none()
             .relative()
-            .w(px(w))
-            .h(px(h))
-            .rounded(px(14.))
+            .w(unit(w))
+            .h(unit(h))
+            .rounded(unit(14.))
             .overflow_hidden()
-            .bg(rgb(SURFACE))
+            .bg(self.rgb(SURFACE))
             .flex()
             .justify_center()
             .items_center();
         tile = if let Some(image) = self.image(art(item)) {
-            tile.child(img(image).size_full().rounded(px(14.)).object_fit(ObjectFit::Cover))
+            tile.child(self.artwork_layer(image, 14.))
         } else {
             tile.child(
                 div()
                     .px_3()
                     .text_center()
                     .font_weight(FontWeight::BOLD)
-                    .text_size(px(17.))
-                    .text_color(rgb(FAINT))
+                    .text_size(unit(17.))
+                    .text_color(self.rgb(FAINT))
                     .child(text(item, "title").chars().take(50).collect::<String>()),
             )
         };
@@ -440,13 +483,13 @@ impl Ui<'_, '_> {
                     .absolute()
                     .top_2()
                     .right_2()
-                    .size(px(24.))
+                    .size(unit(24.))
                     .rounded_full()
-                    .bg(rgb(GOOD))
+                    .bg(self.rgb(GOOD))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(tinted("M4 12l5 5L20 6", 0x0d2518).size(px(14.))),
+                    .child(self.tinted("M4 12l5 5L20 6", 0x0d2518).size(unit(14.))),
             );
         }
         if item["offline"] == true || duration > 0. {
@@ -455,9 +498,9 @@ impl Ui<'_, '_> {
                     .absolute()
                     .bottom_2()
                     .right_2()
-                    .px(px(6.))
-                    .rounded(px(6.))
-                    .bg(rgba(0x0b0d10d9))
+                    .px(unit(6.))
+                    .rounded(unit(6.))
+                    .bg(self.rgba(0x0b0d10d9))
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if item["offline"] == true {
@@ -479,23 +522,27 @@ impl Ui<'_, '_> {
                     .bottom_0()
                     .left_0()
                     .w_full()
-                    .h(px(4.))
-                    .bg(rgba(0x00000099))
-                    .child(div().h_full().bg(rgb(ACCENT)).w(relative(progress(target) as f32))),
+                    .h(unit(4.))
+                    .bg(self.rgba(0x00000099))
+                    .child(div().h_full().bg(self.rgb(ACCENT)).w(relative(progress(target) as f32))),
             )
         })
     }
 
     fn grid(&self, items: &[&Value], video: bool) -> Div {
-        let columns = ((self.width + 18.) / if video { 300. } else { 186. }).floor().max(1.);
-        let width = ((self.width + 18.) / columns - 18.)
-            .floor()
-            .clamp(110., if video { 460. } else { 250. });
+        let (columns, width) = grid_metrics(self.width, video);
         let section = self.d.location.page.section();
-        let mut grid = div().flex().flex_wrap().gap(px(18.)).flex_none();
-        for &item in items {
+        // Flex wrap would recompute the last card in a row at every zoom tick
+        // as gaps and card widths round to physical pixels independently.
+        let mut grid = column().gap(unit(18.));
+        let mut line = row().items_stretch().gap(unit(18.));
+        for (index, &item) in items.iter().enumerate() {
+            if index != 0 && index % columns == 0 {
+                grid = grid.child(line);
+                line = row().items_stretch().gap(unit(18.));
+            }
             if video {
-                grid = grid.child(self.video_card(item, width, width * 0.5625));
+                line = line.child(self.video_card(item, width, width * 0.5625));
                 continue;
             }
             // One stop per title, so each arrow press moves exactly one poster.
@@ -510,30 +557,31 @@ impl Ui<'_, '_> {
                 .filter(|y| *y > 0)
                 .map(|y| format!("  ·  {y}"))
                 .unwrap_or_default();
-            grid = grid.child(
+            line = line.child(
                 self.card(item, Action::Open(details(section, item)))
-                    .w(px(width))
-                    .p(px(3.))
-                    .rounded(px(18.))
+                    .flex_none()
+                    .w(unit(width))
+                    .p(unit(3.))
+                    .rounded(unit(18.))
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .hover(|s| s.bg(rgba(0xffffff0a)))
-                    .focus_visible(|s| s.border_color(rgb(TEXT)).bg(rgba(0xffffff0d)))
+                    .hover(|s| s.bg(self.rgba(0xffffff0a)))
+                    .focus_visible(|s| s.border_color(self.rgb(TEXT)).bg(self.rgba(0xffffff0d)))
                     .child(self.picture(item, inner, inner * 1.5))
                     .child(
                         div()
                             .mt_2()
                             .px_1()
-                            .text_size(px(14.))
+                            .text_size(unit(14.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .truncate()
                             .child(text(item, "title").to_owned()),
                     )
-                    .child(label(format!("{kind}{year}")).px_1().pb_1().text_size(px(12.)).text_color(rgb(0x7d8691))),
+                    .child(self.label(format!("{kind}{year}")).px_1().pb_1().text_size(unit(12.)).text_color(self.rgb(0x7d8691))),
             );
         }
-        grid
+        grid.when(!items.is_empty(), |g| g.child(line))
     }
 
     /// A wide card with the title over the artwork, like the phone's shelves.
@@ -545,13 +593,13 @@ impl Ui<'_, '_> {
             .unwrap_or_default();
         let mut art = div()
             .relative()
-            .w(px(w))
-            .h(px(h))
-            .rounded(px(13.))
+            .w(unit(w))
+            .h(unit(h))
+            .rounded(unit(13.))
             .overflow_hidden()
-            .bg(rgb(SURFACE));
+            .bg(self.rgb(SURFACE));
         if let Some(image) = self.image(backdrop) {
-            art = art.child(img(image).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover));
+            art = art.child(self.artwork_layer(image, 13.));
         }
         let target = if item["nextEpisode"].is_object() {
             &item["nextEpisode"]
@@ -559,7 +607,7 @@ impl Ui<'_, '_> {
             item
         };
         art = art
-            .child(div().absolute().top_0().left_0().size_full().bg(shade(180., 0x0b0d1000, 0x0b0d10f0)))
+            .child(div().absolute().top_0().left_0().size_full().bg(self.shade(180., 0x0b0d1000, 0x0b0d10f0)))
             .child(
                 column()
                     .absolute()
@@ -570,13 +618,13 @@ impl Ui<'_, '_> {
                     .p_4()
                     .child(
                         div()
-                            .text_size(px(21.))
+                            .text_size(unit(21.))
                             .font_weight(FontWeight::EXTRA_BOLD)
-                            .line_height(px(23.))
+                            .line_height(unit(23.))
                             .truncate()
                             .child(heading.to_owned()),
                     )
-                    .child(div().text_size(px(12.)).text_color(rgb(0xe3e6ea)).truncate().child(subtitle)),
+                    .child(div().text_size(unit(12.)).text_color(self.rgb(0xe3e6ea)).truncate().child(subtitle)),
             )
             .when(progress(target) > 0., |d| {
                 d.child(
@@ -585,15 +633,15 @@ impl Ui<'_, '_> {
                         .bottom_0()
                         .left_0()
                         .w_full()
-                        .h(px(3.))
-                        .bg(rgba(0xffffff26))
-                        .child(div().h_full().bg(rgb(ACCENT)).w(relative(progress(target) as f32))),
+                        .h(unit(3.))
+                        .bg(self.rgba(0xffffff26))
+                        .child(div().h_full().bg(self.rgb(ACCENT)).w(relative(progress(target) as f32))),
                 )
             });
         self.card(item, action)
             .flex_none()
-            .rounded(px(16.))
-            .p(px(2.))
+            .rounded(unit(16.))
+            .p(unit(2.))
             .hover(|s| s.opacity(0.85))
             .child(art)
     }
@@ -608,41 +656,38 @@ impl Ui<'_, '_> {
         let mut hero = div()
             .relative()
             .w_full()
-            .h(px(height))
+            .h(unit(height))
             .flex_none()
-            .rounded(px(20.))
+            .rounded(unit(20.))
             .overflow_hidden()
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgba(0xffffff0e));
-        if let Some(image) = self.image(backdrop) {
+            .bg(self.rgb(PANEL))
+            .border(unit(1.))
+            .border_color(self.rgba(0xffffff0e));
+        if let Some(image) = self.backdrop(backdrop) {
             hero = hero.child(
-                img(image)
+                self.artwork_layer(image, 20.)
                     .absolute()
                     .top_0()
                     .left_0()
-                    .size_full()
-                    .rounded(px(20.))
-                    .object_fit(ObjectFit::Cover),
+                    .size_full(),
             );
-        } else if let Some(image) = self.image(art(item)) {
+        } else if self.page.use_poster(backdrop)
+            && let Some(image) = self.image(art(item)) {
             hero = hero.child(
-                img(image)
+                self.artwork_layer(image, 14.)
                     .absolute()
-                    .top(px(24.))
-                    .right(px(28.))
-                    .h(px(height - 48.))
-                    .w(px((height - 48.) / 1.5))
-                    .rounded(px(14.))
-                    .object_fit(ObjectFit::Cover),
+                    .top(unit(24.))
+                    .right(unit(28.))
+                    .h(unit(height - 48.))
+                    .w(unit((height - 48.) / 1.5)),
             );
         }
         let plot = [text(item, "plot"), text(item, "overview")]
             .into_iter()
             .find(|s| !s.is_empty())
             .unwrap_or_default();
-        hero.child(div().absolute().top_0().left_0().size_full().bg(shade(90., 0x0b0d10f7, 0x0b0d1033)))
-            .child(div().absolute().top_0().left_0().size_full().bg(shade(180., 0x0b0d1000, 0x0b0d10b3)))
+        hero.child(div().absolute().top_0().left_0().size_full().bg(self.shade(90., 0x0b0d10f7, 0x0b0d1033)))
+            .child(div().absolute().top_0().left_0().size_full().bg(self.shade(180., 0x0b0d1000, 0x0b0d10b3)))
             .child(
                 column()
                     .absolute()
@@ -651,23 +696,23 @@ impl Ui<'_, '_> {
                     .p_8()
                     .gap_2()
                     .w(relative(0.6))
-                    .min_w(px(320.))
-                    .child(eyebrow(eyebrow_text).text_color(rgb(0xff8494)))
+                    .min_w(unit(320.))
+                    .child(self.eyebrow(eyebrow_text).text_color(self.rgb(0xff8494)))
                     .child(
                         div()
-                            .text_size(px(42.))
-                            .line_height(px(44.))
+                            .text_size(unit(42.))
+                            .line_height(unit(44.))
                             .font_weight(FontWeight::EXTRA_BOLD)
                             .line_clamp(2)
                             .child(text(item, "title").to_owned()),
                     )
-                    .when(!meta(item).is_empty(), |d| d.child(label(meta(item)).text_color(rgb(0xbcc2c9))))
+                    .when(!meta(item).is_empty(), |d| d.child(self.label(meta(item)).text_color(self.rgb(0xbcc2c9))))
                     .when(!plot.is_empty(), |d| {
                         d.child(
                             div()
-                                .text_size(px(14.))
-                                .line_height(px(21.))
-                                .text_color(rgb(0xd2d5da))
+                                .text_size(unit(14.))
+                                .line_height(unit(21.))
+                                .text_color(self.rgb(0xd2d5da))
                                 .line_clamp(2)
                                 .child(plot.to_owned()),
                         )
@@ -678,10 +723,10 @@ impl Ui<'_, '_> {
 
     fn library(&self) -> Div {
         let loc = &self.d.location;
-        let data = list(&self.d.data["items"]);
+        let data = list(&self.page.data["items"]);
         let items = library_items(data, &loc.query, loc.unwatched);
         let body = column().gap_5();
-        if items.is_empty() && !self.d.loading {
+        if items.is_empty() && !self.page.loading {
             return body.child(
                 column()
                     .pt_12()
@@ -692,7 +737,7 @@ impl Ui<'_, '_> {
                     } else {
                         "Your library is empty"
                     }))
-                    .child(label(
+                    .child(self.label(
                         "Open a video from this computer or scan your Movies and TV Shows folders.",
                     ))
                     .child(
@@ -717,7 +762,7 @@ impl Ui<'_, '_> {
         if home && !active.is_empty() {
             self.zone.set(Zone::Rail);
             let card = 300.;
-            let mut strip = row().gap(px(14.)).w(px(active.len().min(10) as f32 * (card + 18.) - 14.));
+            let mut strip = row().gap(unit(14.)).w(unit(active.len().min(10) as f32 * (card + 18.) - 14.));
             for item in active.iter().copied().take(10) {
                 let episode = &item["nextEpisode"];
                 let target = if episode.is_object() { episode } else { item };
@@ -738,7 +783,7 @@ impl Ui<'_, '_> {
                 ));
             }
             self.zone.set(Zone::Content);
-            rail = Some(loc.rail.pane("continue", true, strip.pb_1(), self.window, self.cx).flex_none());
+            rail = Some(loc.rail.pane("continue", true, strip.pb_1(), self.window, self.cx, self.projected).flex_none());
         }
         let start = loc.offset.min(items.len().saturating_sub(1) / PAGE * PAGE);
         let end = (start + PAGE).min(items.len());
@@ -748,7 +793,7 @@ impl Ui<'_, '_> {
                 .when(start > 0, |r| {
                     r.child(self.button("‹  Previous", Action::Offset(start.saturating_sub(PAGE))))
                 })
-                .child(label(format!("{}–{} of {}", start + 1, end, items.len())).px_2())
+                .child(self.label(format!("{}–{} of {}", start + 1, end, items.len())).px_2())
                 .when(end < items.len(), |r| r.child(self.button("Next  ›", Action::Offset(end))))
         });
 
@@ -819,7 +864,7 @@ impl Ui<'_, '_> {
 
     fn library_buttons(&self, item: &Value) -> Div {
         if item["offline"] == true {
-            return row().child(label("Offline · Reconnect the drive and scan the library."));
+            return row().child(self.label("Offline · Reconnect the drive and scan the library."));
         }
         let started = progress(item) > 0.;
         let watched = item["watched"] == true;
@@ -847,13 +892,13 @@ impl Ui<'_, '_> {
     }
 
     fn detail(&self, section: Section) -> Div {
-        let item = &self.d.data;
+        let item = &self.page.data;
         let plot = text(item, if section.library() { "plot" } else { "overview" });
         let mut summary = column()
             .flex_1()
             .min_w_0()
             .gap_2()
-            .child(eyebrow(
+            .child(self.eyebrow(
                 if item["type"] == "movies" || section == Films {
                     "Movie"
                 } else {
@@ -862,20 +907,20 @@ impl Ui<'_, '_> {
             ))
             .child(
                 div()
-                    .text_size(px(if self.width > 700. { 46. } else { 32. }))
-                    .line_height(px(if self.width > 700. { 48. } else { 34. }))
+                    .text_size(unit(if self.width > 700. { 46. } else { 32. }))
+                    .line_height(unit(if self.width > 700. { 48. } else { 34. }))
                     .font_weight(FontWeight::EXTRA_BOLD)
                     .child(text(item, "title").to_owned()),
             );
         if !meta(item).is_empty() {
-            summary = summary.child(label(meta(item)).text_size(px(14.)).text_color(rgb(0xbcc2c9)));
+            summary = summary.child(self.label(meta(item)).text_size(unit(14.)).text_color(self.rgb(0xbcc2c9)));
         }
         if !plot.is_empty() {
             summary = summary.child(
                 div()
-                    .max_w(px(680.))
-                    .text_color(rgb(0xd2d5da))
-                    .line_height(px(23.))
+                    .max_w(unit(680.))
+                    .text_color(self.rgb(0xd2d5da))
+                    .line_height(unit(23.))
                     .child(plot.to_owned()),
             );
         }
@@ -900,22 +945,20 @@ impl Ui<'_, '_> {
             .relative()
             .w_full()
             .flex_none()
-            .rounded(px(20.))
+            .rounded(unit(20.))
             .overflow_hidden()
-            .bg(rgb(PANEL));
-        if let Some(image) = self.image(backdrop) {
+            .bg(self.rgb(PANEL));
+        if let Some(image) = self.backdrop(backdrop) {
             hero = hero
                 .child(
-                    img(image)
+                    self.artwork_layer(image, 20.)
                         .absolute()
                         .top_0()
                         .left_0()
-                        .size_full()
-                        .rounded(px(20.))
-                        .object_fit(ObjectFit::Cover),
+                        .size_full(),
                 )
-                .child(div().absolute().top_0().left_0().size_full().bg(shade(90., 0x0b0d10f5, 0x0b0d1066)))
-                .child(div().absolute().top_0().left_0().size_full().bg(shade(180., 0x0b0d1000, 0x0b0d10e6)));
+                .child(div().absolute().top_0().left_0().size_full().bg(self.shade(90., 0x0b0d10f5, 0x0b0d1066)))
+                .child(div().absolute().top_0().left_0().size_full().bg(self.shade(180., 0x0b0d1000, 0x0b0d10e6)));
         }
         let poster = if self.width > 560. { 210. } else { 0. };
         let mut body = column().gap_4().child(
@@ -925,7 +968,7 @@ impl Ui<'_, '_> {
                     .items_end()
                     .gap_8()
                     .p_8()
-                    .pt(px(80.))
+                    .pt(unit(80.))
                     .when(poster > 0., |r| r.child(self.picture(item, poster, poster * 1.5).shadow_lg()))
                     .child(summary),
             ),
@@ -942,14 +985,14 @@ impl Ui<'_, '_> {
                     .gap_4()
                     .px_4()
                     .py_3()
-                    .rounded(px(13.))
-                    .bg(rgb(PANEL))
-                    .border_1()
-                    .border_color(rgba(0xffffff0e))
+                    .rounded(unit(13.))
+                    .bg(self.rgb(PANEL))
+                    .border(unit(1.))
+                    .border_color(self.rgba(0xffffff0e))
                     .child(
                         div()
-                            .w(px(44.))
-                            .text_color(rgb(DIM))
+                            .w(unit(44.))
+                            .text_color(self.rgb(DIM))
                             .font_weight(FontWeight::BOLD)
                             .child(format!("E{}", episode["episode"])),
                     )
@@ -957,7 +1000,7 @@ impl Ui<'_, '_> {
                         column()
                             .gap_1()
                             .flex_1()
-                            .min_w(px(140.))
+                            .min_w(unit(140.))
                             .child(
                                 div()
                                     .truncate()
@@ -967,15 +1010,15 @@ impl Ui<'_, '_> {
                             .when(progress(episode) > 0., |c| {
                                 c.child(
                                     div()
-                                        .w(px(140.))
-                                        .h(px(3.))
+                                        .w(unit(140.))
+                                        .h(unit(3.))
                                         .rounded_full()
-                                        .bg(rgba(0xffffff1a))
-                                        .child(div().h_full().rounded_full().bg(rgb(ACCENT)).w(relative(progress(episode) as f32))),
+                                        .bg(self.rgba(0xffffff1a))
+                                        .child(div().h_full().rounded_full().bg(self.rgb(ACCENT)).w(relative(progress(episode) as f32))),
                                 )
                             }),
                     )
-                    .when(episode["watched"] == true, |r| r.child(tinted("M4 12l5 5L20 6", GOOD)))
+                    .when(episode["watched"] == true, |r| r.child(self.tinted("M4 12l5 5L20 6", GOOD)))
                     .child(self.library_buttons(episode)),
             );
         }
@@ -986,10 +1029,10 @@ impl Ui<'_, '_> {
                     .flex_wrap()
                     .px_4()
                     .py_3()
-                    .rounded(px(13.))
-                    .bg(rgb(PANEL))
-                    .border_1()
-                    .border_color(rgba(0xffffff0e))
+                    .rounded(unit(13.))
+                    .bg(self.rgb(PANEL))
+                    .border(unit(1.))
+                    .border_color(self.rgba(0xffffff0e))
                     .child(self.button(
                         format!("Season {number}   ›"),
                         Action::Open(Page::Season(item.clone(), number)),
@@ -1006,14 +1049,14 @@ impl Ui<'_, '_> {
             row()
                 .flex_wrap()
                 .child(self.primary("Play", youtube(item)))
-                .when(self.d.videos.playing != text(item, "id"), |r| {
-                    if self.d.videos.queued.contains(text(item, "id")) {
-                        r.child(label("✓ Queued"))
+                .when(self.page.videos.playing != text(item, "id"), |r| {
+                    if self.page.videos.queued.contains(text(item, "id")) {
+                        r.child(self.label("✓ Queued"))
                     } else {
                         r.child(self.button("Add to queue", queue(item, false)))
                     }
                 })
-                .when(self.d.videos.can_play_next(text(item, "id")), |r| {
+                .when(self.page.videos.can_play_next(text(item, "id")), |r| {
                     r.child(self.button("Play next", queue(item, true)))
                 })
                 .when(!text(item, "channelId").is_empty(), |r| {
@@ -1023,15 +1066,15 @@ impl Ui<'_, '_> {
                     ))
                 }),
         );
-        let related: Vec<_> = list(&self.d.data["recommendations"]).iter().take(12).collect();
+        let related: Vec<_> = list(&self.page.data["recommendations"]).iter().take(12).collect();
         if !related.is_empty() {
             body = body.child(title("Up next")).child(self.grid(&related, true));
         }
-        for comment in list(&self.d.data["comments"]) {
+        for comment in list(&self.page.data["comments"]) {
             body = body.child(
                 column()
                     .gap_1()
-                    .child(label(text(comment, "author")))
+                    .child(self.label(text(comment, "author")))
                     .child(text(comment, "text").to_owned()),
             );
         }
@@ -1040,20 +1083,20 @@ impl Ui<'_, '_> {
 
     fn queue(&self) -> Div {
         let mut body = column();
-        let items = list(&self.d.data["queue"]);
+        let items = list(&self.page.data["queue"]);
         if items.is_empty() {
-            return body.child(label("Add a video from YouTube to play it next."));
+            return body.child(self.label("Add a video from YouTube to play it next."));
         }
         for (i, item) in items.iter().enumerate() {
             let path = format!("/api/queue/{}", encode(text(item, "queueId")));
             body = body.child(
                 row()
                     .flex_wrap()
-                    .child(label(format!("{:02}", i + 1)))
+                    .child(self.label(format!("{:02}", i + 1)))
                     .child(
                         self.click(youtube(item))
                             .flex_1()
-                            .min_w(px(110.))
+                            .min_w(unit(110.))
                             .truncate()
                             .hover(|s| s.underline())
                             .child(text(item, "title").to_owned()),
@@ -1075,10 +1118,10 @@ impl Ui<'_, '_> {
 impl Ui<'_, '_> {
     fn request(&self, item: &Value, target: &Value, scope: Value) -> Div {
         if target["inLibrary"] == true {
-            return label("In library");
+            return self.label("In library");
         }
         if !text(target, "requestId").is_empty() {
-            return label("Requested");
+            return self.label("Requested");
         }
         let body = json!({"media":item["media"],"title":item["title"],"scope":scope,"qualityProfile":self.d.quality,"requestedBy":"user:local"});
         row().child(self.primary(
@@ -1088,9 +1131,9 @@ impl Ui<'_, '_> {
     }
     fn activity(&self) -> Div {
         let mut body = column();
-        let requests = list(&self.d.data["requests"]);
+        let requests = list(&self.page.data["requests"]);
         if requests.is_empty() {
-            return body.child(label("No requests yet."));
+            return body.child(self.label("No requests yet."));
         }
         for item in requests {
             let id = text(item, "id");
@@ -1105,16 +1148,16 @@ impl Ui<'_, '_> {
             let mut line = row().flex_wrap().child(
                 column()
                     .flex_1()
-                    .min_w(px(130.))
+                    .min_w(unit(130.))
                     .gap_1()
                     .child(text(item, "title").to_owned())
-                    .child(label(format!("{subtitle}   ·   {}", status.replace('_', " ")))),
+                    .child(self.label(format!("{subtitle}   ·   {}", status.replace('_', " ")))),
             );
-            if let Some(download) = list(&self.d.data["downloads"])
+            if let Some(download) = list(&self.page.data["downloads"])
                 .iter()
                 .find(|row| row["requestId"] == id)
             {
-                line = line.child(label(format!("{:.0}%", 100. * progress(download))));
+                line = line.child(self.label(format!("{:.0}%", 100. * progress(download))));
             }
             if matches!(status, "requested" | "searching") && scope["kind"] != "show" {
                 line = line
@@ -1134,7 +1177,7 @@ impl Ui<'_, '_> {
 
     fn content(&self) -> Div {
         let loc = &self.d.location;
-        let data = &self.d.data;
+        let data = &self.page.data;
         if data.is_null() && !matches!(loc.page, Page::Video(_)) {
             return column();
         }
@@ -1143,7 +1186,7 @@ impl Ui<'_, '_> {
             Page::Main(Queue) => self.queue(),
             Page::Match(_, _) => {
                 let mut body = column()
-                    .child(label(
+                    .child(self.label(
                         "Search the online catalog by title. The original files stay untouched.",
                     ))
                     .child(row().child(self.button("Use original tags", Action::Match(None))));
@@ -1161,7 +1204,7 @@ impl Ui<'_, '_> {
                     );
                 }
                 body.when(!loc.query.is_empty() && list(&data["items"]).is_empty(), |r| {
-                    r.child(label("No matches found."))
+                    r.child(self.label("No matches found."))
                 })
             }
             Page::Devices => {
@@ -1173,7 +1216,7 @@ impl Ui<'_, '_> {
                     )));
                 }
                 body.when(list(&data["devices"]).is_empty(), |d| {
-                    d.child(label("No devices found."))
+                    d.child(self.label("No devices found."))
                 })
             }
             Page::Main(Settings) => self.settings(),
@@ -1224,7 +1267,7 @@ impl Ui<'_, '_> {
                     ));
                 }
                 body.when(!found, |b| {
-                    b.child(label(if cfg!(target_os = "macos") {
+                    b.child(self.label(if cfg!(target_os = "macos") {
                         "No matching releases yet. Press ⌘R to check again once the search finishes."
                     } else {
                         "No matching releases yet. Press Ctrl+R to check again once the search finishes."
@@ -1244,13 +1287,13 @@ impl Ui<'_, '_> {
                 }
                 let items: Vec<_> = list(&data["items"]).iter().collect();
                 if items.is_empty() {
-                    return body.child(label("No results."));
+                    return body.child(self.label("No results."));
                 }
                 body = body.child(self.grid(&items, loc.page.section() == Youtube));
                 // More results load on their own near the end. The button only
                 // returns when the last attempt failed.
                 if self.d.paging {
-                    body = body.child(row().justify_center().py_4().child(label("Loading more…")));
+                    body = body.child(row().justify_center().py_4().child(self.label("Loading more…")));
                 } else if self.d.next_page().is_none() && self.d.more_failed.is_some() {
                     body = body.child(row().child(self.button("Try again   ›", Action::More)));
                 }
@@ -1277,14 +1320,14 @@ impl Ui<'_, '_> {
             header = header.child(
                 self.button("‹  Back", Action::Back)
                     .rounded_full()
-                    .bg(rgba(0xffffff0b)),
+                    .bg(self.rgba(0xffffff0b)),
             );
         }
         if !hero_page {
             header = header.child(
                 div()
-                    .text_size(px(34.))
-                    .line_height(px(38.))
+                    .text_size(unit(34.))
+                    .line_height(unit(38.))
                     .font_weight(FontWeight::EXTRA_BOLD)
                     .child(heading),
             );
@@ -1296,7 +1339,7 @@ impl Ui<'_, '_> {
             .flex_1()
             .min_h_0()
             .w_full()
-            .max_w(px(1680.))
+            .max_w(unit(1680.))
             .mx_auto()
             .px_6()
             .pt_2()
@@ -1319,17 +1362,17 @@ impl Ui<'_, '_> {
             let input = self
                 .field(Action::Search, display, caret, false)
                 .flex_1()
-                .min_w(px(160.))
-                .max_w(px(560.))
-                .h(px(42.))
+                .min_w(unit(160.))
+                .max_w(unit(560.))
+                .h(unit(42.))
                 .flex()
                 .gap_2()
                 .items_center()
                 .px_3()
-                .rounded(px(12.))
-                .bg(rgb(FIELD))
-                .border_color(rgba(if d.editing { 0xff6074ff } else { LINE }))
-                .when(d.draft.is_empty() && !d.editing, |s| s.text_color(rgb(DIM)));
+                .rounded(unit(12.))
+                .bg(self.rgb(FIELD))
+                .border_color(self.rgba(if d.editing { 0xff6074ff } else { LINE }))
+                .when(d.draft.is_empty() && !d.editing, |s| s.text_color(self.rgb(DIM)));
             let mut search = row().flex_wrap().child(input);
             if !d.draft.is_empty() || !loc.query.is_empty() {
                 search = search.child(self.button("Clear", Action::Clear));
@@ -1340,7 +1383,7 @@ impl Ui<'_, '_> {
                     .child(spacer())
                     .child(
                         self.button(if loc.unwatched { "✓  Unwatched" } else { "Unwatched" }, Action::Filter)
-                            .when(loc.unwatched, |s| s.bg(rgba(0xffffff1a))),
+                            .when(loc.unwatched, |s| s.bg(self.rgba(0xffffff1a))),
                     )
                     .child(self.button("Scan", post("/api/kodi/scan", Value::Null)));
             }
@@ -1348,61 +1391,61 @@ impl Ui<'_, '_> {
         }
         if matches!(section, Films | Series) {
             let mut nav = row()
-                .gap(px(2.))
-                .p(px(3.))
-                .rounded(px(13.))
-                .border_1()
-                .border_color(rgba(LINE))
-                .bg(rgba(0xffffff08));
+                .gap(unit(2.))
+                .p(unit(3.))
+                .rounded(unit(13.))
+                .border(unit(1.))
+                .border_color(self.rgba(LINE))
+                .bg(self.rgba(0xffffff08));
             for q in ["1080p", "4k", "any"] {
                 nav = nav.child(
                     self.click(Action::Quality(q))
-                        .h(px(34.))
+                        .h(unit(34.))
                         .px_4()
                         .flex()
                         .items_center()
-                        .rounded(px(10.))
-                        .text_size(px(13.))
+                        .rounded(unit(10.))
+                        .text_size(unit(13.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if d.quality == q { TEXT } else { DIM }))
-                        .when(d.quality == q, |s| s.bg(rgba(0xffffff1a)))
+                        .text_color(self.rgb(if d.quality == q { TEXT } else { DIM }))
+                        .when(d.quality == q, |s| s.bg(self.rgba(0xffffff1a)))
                         .child(q),
                 );
             }
-            main = main.child(row().child(eyebrow("Quality").mr_2()).child(nav));
+            main = main.child(row().child(self.eyebrow("Quality").mr_2()).child(nav));
         }
-        let notice = || row().gap_3().px_4().py_3().rounded(px(12.)).border_1();
+        let notice = || row().gap_3().px_4().py_3().rounded(unit(12.)).border(unit(1.));
         if let Some((question, action)) = &d.confirm {
             main = main.child(
                 notice()
-                    .border_color(rgba(LINE))
-                    .bg(rgb(PANEL))
+                    .border_color(self.rgba(LINE))
+                    .bg(self.rgb(PANEL))
                     .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(question.clone()))
                     .child(self.button("Cancel", Action::Dismiss))
                     .child(self.primary("Confirm", action.clone())),
             );
-        } else if d.busy || d.loading {
-            main = main.child(label(if d.busy { "Working…" } else { "Loading…" }));
-        } else if !d.message.is_empty() {
+        } else if self.page.busy || (self.page.loading && self.page.data.is_null()) {
+            main = main.child(self.label(if self.page.busy { "Working…" } else { "Loading…" }));
+        } else if !self.page.message.is_empty() {
             main = main.child(
                 notice()
-                    .border_color(rgba(0xffc65c30))
-                    .bg(rgba(0xffc65c0c))
-                    .child(div().flex_1().text_size(px(14.)).text_color(rgb(0xd5bd8e)).child(d.message.clone()))
+                    .border_color(self.rgba(0xffc65c30))
+                    .bg(self.rgba(0xffc65c0c))
+                    .child(div().flex_1().text_size(unit(14.)).text_color(self.rgb(0xd5bd8e)).child(self.page.message.clone()))
                     .child(self.button("Dismiss", Action::Dismiss)),
             );
         }
         // An empty loading frame would clamp a restored Back position to zero.
-        if d.loading && d.data.is_null() && d.form.is_none() && !matches!(loc.page, Page::Video(_)) {
+        if self.page.loading && self.page.data.is_null() && d.form.is_none() && !matches!(loc.page, Page::Video(_)) {
             return main;
         }
         self.zone.set(Zone::Content);
         let pane = if let Some(form) = &d.form {
             d.form_scroll
-                .pane("form-scroll", false, self.form(form), self.window, self.cx)
+                .pane("form-scroll", false, self.form(form), self.window, self.cx, self.projected)
         } else {
             loc.scroll
-                .pane("desktop-scroll", false, self.content().pb_6(), self.window, self.cx)
+                .pane("desktop-scroll", false, self.content().pb_6(), self.window, self.cx, self.projected)
         };
         self.zone.set(Zone::Chrome);
         main.child(pane.flex_1().min_h_0())
@@ -1416,22 +1459,22 @@ impl Ui<'_, '_> {
                 .gap_2()
                 .child(
                     div()
-                        .px(px(7.))
-                        .h(px(22.))
+                        .px(unit(7.))
+                        .h(unit(22.))
                         .flex()
                         .items_center()
-                        .rounded(px(6.))
-                        .bg(rgb(SURFACE))
-                        .border_1()
-                        .border_color(rgba(LINE))
-                        .text_size(px(11.))
+                        .rounded(unit(6.))
+                        .bg(self.rgb(SURFACE))
+                        .border(unit(1.))
+                        .border_color(self.rgba(LINE))
+                        .text_size(unit(11.))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(TEXT))
+                        .text_color(self.rgb(TEXT))
                         .child(k.to_owned()),
                 )
-                .child(div().text_size(px(12.)).text_color(rgb(DIM)).child(what.to_owned()))
+                .child(div().text_size(unit(12.)).text_color(self.rgb(DIM)).child(what.to_owned()))
         };
-        let mut bar = row().gap_5().px_6().h(px(46.)).flex_none().border_t_1().border_color(rgba(0xffffff0e));
+        let mut bar = row().gap_5().px_6().h(unit(46.)).flex_none().border_t(unit(1.)).border_color(self.rgba(0xffffff0e));
         if d.editing {
             bar = bar
                 .child(key("⏎", "Search"))
@@ -1463,30 +1506,52 @@ impl Ui<'_, '_> {
     }
 }
 
+impl PageFrame {
+    fn use_poster(&self, backdrop: &str) -> bool {
+        // A slow backdrop is still the selected source. Only a missing or
+        // failed backdrop gets the narrow poster composition.
+        backdrop.is_empty() || self.unavailable.contains(backdrop)
+    }
+}
+
+fn artwork_requests(mut wanted: Vec<String>) -> Vec<String> {
+    let mut unique = HashSet::new();
+    wanted.retain(|url| unique.insert(url.clone()));
+    wanted.truncate(48);
+    wanted
+}
+
 impl Desktop {
     // Limit both concurrent downloads and texture lifetime to the visible page.
-    fn artwork(&mut self, mut wanted: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        wanted.truncate(48);
+    fn artwork(&mut self, wanted: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut wanted = artwork_requests(wanted);
         let set: HashSet<_> = wanted.iter().cloned().collect();
         if self.attempted == set {
             return;
         }
         self.attempted = set;
+        self.art_revision += 1;
+        let revision = self.art_revision;
+        self.live.unavailable.retain(|url| self.attempted.contains(url));
         if let Some(task) = self.art_job.take() {
             task.abort();
         }
-        self.images.retain(|url, image| {
+        self.live.images.retain(|url, image| {
             if self.attempted.contains(url) {
                 return true;
             }
             cx.drop_image(image.clone(), Some(window));
             false
         });
+        self.pending_art.clear();
         let Some(http) = self.http.clone() else { return };
         let player = self.services.player.clone();
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-        let mut unique = HashSet::new();
-        wanted.retain(|s| !self.images.contains_key(s) && unique.insert(s.clone()));
+        wanted.retain(|s| !self.live.images.contains_key(s) && !self.live.unavailable.contains(s));
+        if wanted.is_empty() {
+            return;
+        }
+        self.pending_art.extend(wanted.iter().cloned());
         self.art_job = Some(
             self.services
                 .runtime
@@ -1498,14 +1563,12 @@ impl Desktop {
                         }
                         let (http, player, tx) = (http.clone(), player.clone(), tx.clone());
                         tasks.spawn(async move {
-                            if let Ok(Some(image)) = tokio::time::timeout(
+                            let image = tokio::time::timeout(
                                 Duration::from_secs(8),
                                 crate::browse::fetch(&url, &http, player.as_ref()),
                             )
-                            .await
-                            {
-                                let _ = tx.send((url, image)).await;
-                            }
+                            .await.ok().flatten();
+                            let _ = tx.send((url, image)).await;
                         });
                     }
                     while tasks.join_next().await.is_some() {}
@@ -1516,8 +1579,12 @@ impl Desktop {
             while let Some((url, image)) = rx.recv().await {
                 if view
                     .update(cx, |v, cx| {
-                        if v.attempted.contains(&url) && !v.images.contains_key(&url) {
-                            v.images.insert(url, image);
+                        if revision == v.art_revision && v.pending_art.remove(&url) {
+                            if let Some(image) = image {
+                                v.live.images.insert(url, image);
+                            } else {
+                                v.live.unavailable.insert(url);
+                            }
                             cx.notify();
                         }
                     })
@@ -1533,19 +1600,76 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.poll(cx);
-        let w = f32::from(window.viewport_size().width);
+        self.panel(window, cx, 0., None)
+    }
+}
+
+impl Desktop {
+    pub fn frame(&self) -> PageFrame {
+        self.live.clone()
+    }
+
+    pub fn prepare_projection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.live.loading || (self.preparing_art && !self.pending_art.is_empty()) {
+            return false;
+        }
+        self.preparing_art = true;
+        // Discover the actual page's artwork while the projector still covers it.
+        // No prepaint, input handlers, or scroll offsets are installed here.
         self.nav.begin();
-        let overlay = self.overlay();
-        let ui = Ui {
+        let ui = self.ui(window, cx, 0., None);
+        // Preserve the focus IDs used to pick the library spotlight.
+        let _ = ui.topbar(f32::from(window.viewport_size().width) < 1240.);
+        let _ = ui.main();
+        self.artwork(ui.artwork.into_inner(), window, cx);
+        self.pending_art.is_empty()
+    }
+
+    pub fn projection(view: gpui::Entity<Self>, page: std::rc::Rc<PageFrame>, scale: f32, mono: f32) -> Div {
+        use gpui::{AvailableSpace, canvas, px};
+        let rem = px(16. * scale);
+        // Keep the full window width for breakpoints and column counts. Give
+        // the scaled layout its own origin, clipping and text metrics.
+        div().relative().size_full().child(canvas(
+            move |bounds, window, cx| {
+                window.with_rem_size(Some(rem), |window| {
+                    let mut panel = div().child(view.update(cx, |d, cx| d.panel(window, cx, mono, Some(&page))))
+                        .w(bounds.size.width).h(bounds.size.height).into_any_element();
+                    panel.prepaint_as_root(bounds.origin, bounds.size.map(AvailableSpace::Definite), window, cx);
+                    panel
+                })
+            },
+            move |_, mut panel, window, cx| {
+                window.with_rem_size(Some(rem), |window| panel.paint(window, cx));
+            },
+        ).size_full())
+        .child(div().absolute().inset_0().occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation()))
+    }
+
+    fn ui<'a, 'b>(&'a self, window: &'a Window, cx: &'a Context<'b, Self>, mono: f32, page: Option<&'a PageFrame>) -> Ui<'a, 'b> {
+        let w = f32::from(window.viewport_size().width);
+        Ui {
             d: self,
+            page: page.unwrap_or(&self.live),
+            projected: page.is_some(),
+            mono,
             window,
             cx,
             width: (w.min(1680.) - 48. - 4.).max(110.),
             id: Cell::new(0),
             zone: Cell::new(Zone::Chrome),
             artwork: RefCell::new(vec![]),
-        };
+        }
+    }
+
+    fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>, mono: f32, page: Option<&PageFrame>) -> gpui::AnyElement {
+        if page.is_none() { self.poll(cx); }
+        let w = f32::from(window.viewport_size().width);
+        self.nav.begin();
+        let overlay = self.overlay();
+        let ui = self.ui(window, cx, mono, page);
         // Playback options float over the running film, so changes to speed,
         // audio and subtitles show while they are made.
         if overlay {
@@ -1560,7 +1684,7 @@ impl Render for Desktop {
                 .justify_end()
                 .p_4()
                 .text_color(rgb(TEXT))
-                .text_size(px(14.))
+                .text_size(unit(14.))
                 // A click on the picture above the panel returns to the film.
                 .on_mouse_down(
                     gpui::MouseButton::Left,
@@ -1575,9 +1699,9 @@ impl Render for Desktop {
                         .max_h(gpui::relative(0.7))
                         .overflow_y_scroll()
                         .p_4()
-                        .rounded(px(20.))
+                        .rounded(unit(20.))
                         .bg(rgba(0x0b0d10d9))
-                        .border_1()
+                        .border(unit(1.))
                         .border_color(rgba(0xffffff14))
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
@@ -1586,7 +1710,7 @@ impl Render for Desktop {
                                 .items_center()
                                 .justify_between()
                                 .mb_3()
-                                .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).child("Playback"))
+                                .child(div().text_size(unit(20.)).font_weight(FontWeight::BOLD).child("Playback"))
                                 .child(done),
                         )
                         .child(body),
@@ -1601,9 +1725,9 @@ impl Render for Desktop {
             .relative()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .text_size(px(14.))
+            .bg(ui.rgb(BG))
+            .text_color(ui.rgb(TEXT))
+            .text_size(unit(14.))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|v, event: &gpui::MouseDownEvent, window, cx| {
@@ -1646,13 +1770,16 @@ impl Render for Desktop {
                     .top_0()
                     .left_0()
                     .w_full()
-                    .h(px(520.))
-                    .bg(shade(180., 0x1c2834d9, 0x0b0d1000)),
+                    .h(unit(520.))
+                    .bg(ui.shade(180., 0x1c2834d9, 0x0b0d1000)),
             )
             .child(topbar.relative())
             .child(main.relative())
             .child(hints.relative())
             .children(self.menu.as_ref().map(|menu| ui.video_menu(menu)));
+        // The live page may already contain new results. Defer pagination,
+        // image eviction and focus restoration until the camera lands.
+        if page.is_some() { return root.into_any_element(); }
         let wanted = ui.artwork.into_inner();
         self.artwork(wanted, window, cx);
         // Endless YouTube lists: fetch the next page before the end comes into view.
@@ -1663,13 +1790,62 @@ impl Render for Desktop {
             self.load_more(cx);
         }
         // After Back, return focus to the card that opened the page.
-        if !self.loading
-            && !self.data.is_null()
+        if !self.live.loading
+            && !self.live.data.is_null()
             && let Some(id) = self.nav.restore.take()
             && let Some(handle) = self.nav.get(id)
         {
             cx.defer_in(window, move |_, window, cx| window.focus(&handle, cx));
         }
         root.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_backdrop_does_not_replace_a_poster_mid_zoom() {
+        let mut live = PageFrame {
+            data: json!({"items":[{"id":7,"title":"Arcane"}]}),
+            ..Default::default()
+        };
+        let entering = live.clone();
+        assert!(entering.use_poster(""));
+        assert!(!entering.use_poster("wide.jpg"));
+        live.unavailable.insert("wide.jpg".into());
+        live.data["items"][0]["title"] = json!("Another show");
+        live.videos.queued.insert("new".into());
+        assert!(live.use_poster("wide.jpg"));
+        assert!(!entering.use_poster("wide.jpg"));
+        assert_eq!(entering.data["items"][0]["title"], "Arcane");
+        assert!(entering.videos.queued.is_empty());
+    }
+
+    #[test]
+    fn repeated_shelf_artwork_only_uses_one_decode_slot() {
+        let mut requests = vec!["wide.jpg".to_owned(); 50];
+        requests.extend((0..60).map(|i| format!("poster-{i}")));
+        let selected = artwork_requests(requests);
+        assert_eq!(selected.len(), 48);
+        assert_eq!(selected[0], "wide.jpg");
+        assert_eq!(selected[47], "poster-46");
+    }
+
+    #[test]
+    fn rows_use_desktop_columns_even_when_rounded_widths_would_wrap() {
+        for (width, video, columns) in [(1098., false, 6), (1182., true, 4), (1628., false, 8)] {
+            let (count, card) = grid_metrics(width, video);
+            assert_eq!(count, columns);
+            let mut would_wrap = false;
+            for step in 40..=100 {
+                let scale = step as f32 / 100.;
+                let occupied = (card * scale).round() * count as f32
+                    + (18. * scale).round() * (count - 1) as f32;
+                would_wrap |= occupied > (width * scale).round();
+            }
+            assert!(would_wrap);
+        }
     }
 }

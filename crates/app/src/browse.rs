@@ -147,6 +147,12 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
         let mut attempted = HashSet::new();
         let mut pending = HashMap::<String, tokio::task::AbortHandle>::new();
         loop {
+            let offer = next.borrow_and_update().clone();
+            if offer.as_ref().map(|n| n.token) != scene.next.as_ref().map(|n| n.token) {
+                scene.next_started = offer.as_ref().map(|_| Instant::now());
+            }
+            scene.next = offer;
+            scene.loading_title = loading_title.borrow_and_update().clone();
             let art: Vec<String> = match (&scene.next, &scene.display.page) {
                 (Some(next), _) => vec![format!("next:{}", next.token)],
                 (None, Some(Page::Titles(page))) => page.cards.iter().map(|c| c.art.clone()).collect(),
@@ -203,20 +209,9 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
                 break;
             }
             tokio::select! {
-                result = loading_title.changed() => {
-                    if result.is_err() { break; }
-                    scene.loading_title = loading_title.borrow_and_update().clone();
-                },
-                result=next.changed()=>{
-                    if result.is_err(){break;}
-                    let offer = next.borrow_and_update().clone();
-                    if offer.as_ref().map(|n| n.token) != scene.next.as_ref().map(|n| n.token) {
-                        scene.next_started = offer.as_ref().map(|_| Instant::now());
-                    }
-                    scene.next = offer;
-                    scene.loading_title = loading_title.borrow_and_update().clone();
-                },
-                result=segments.changed() => {
+                result = loading_title.changed() => if result.is_err() { break; },
+                result = next.changed() => if result.is_err() { break; },
+                result = segments.changed() => {
                     if result.is_err() { break; }
                     scene.segments = segments.borrow_and_update().clone();
                 },
@@ -258,7 +253,7 @@ fn label(text: impl Into<String>, size: f32, color: u32) -> Div {
 }
 
 // Restore the TV palette as the camera passes through the screen.
-fn tint(color: u32, mono: f32) -> u32 {
+pub(crate) fn tint(color: u32, mono: f32) -> u32 {
     if mono == 0. { return color; }
     let [_, r, g, b] = color.to_be_bytes();
     let grey = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
@@ -277,6 +272,12 @@ impl Scene {
     pub fn respond_to_cue(&self, token: u64, end: Option<f64>) {
         if let Some(answer) = &self.answer {
             let _ = answer.try_send(Response::Cue(token, end));
+        }
+    }
+
+    pub fn play_successor(&self, token: u64) {
+        if let Some(answer) = &self.answer {
+            let _ = answer.try_send(Response::Episode(token, true));
         }
     }
 

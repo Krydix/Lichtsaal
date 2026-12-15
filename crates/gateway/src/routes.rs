@@ -78,6 +78,7 @@ pub(crate) fn router(core: Arc<Core>) -> Router {
         .route("/api/queue/{id}/move", api(post(queue_move).delete(queue_remove)))
         .route("/api/playback/silent.wav", api(get(silent_audio).head(silent_audio)))
         .route("/api/playback/play", api(post(playback_play)))
+        .route("/api/playback/preview", api(get(playback_preview)))
         .route("/api/playback/control", api(post(playback_control)))
         .route("/api/kodi/image", api(get(kodi_image)))
         .route("/api/settings/library", api(get(library_status)))
@@ -337,6 +338,19 @@ async fn playback_play(State(core): Shared, body: Body) -> ApiResult {
     let video = read_json(body).await?;
     let started = core.play_video(video).await?;
     Ok(ok_json(&started))
+}
+
+async fn playback_preview(State(core): Shared, uri: Uri) -> ApiResult {
+    let token = query_param(&uri, "token").and_then(|v| v.parse::<u64>().ok());
+    let seconds = query_param(&uri, "seconds").and_then(|v| v.parse::<u32>().ok());
+    let Some((token, seconds)) = token.zip(seconds) else { return Ok(not_found()) };
+    let Some(bytes) = core.preview(token, seconds).await else { return Ok(not_found()) };
+    let mut response = Response::new(Body::from(bytes));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    Ok(response)
 }
 
 async fn playback_control(State(core): Shared, body: Body) -> ApiResult {

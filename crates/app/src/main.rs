@@ -68,6 +68,7 @@ fn main() {
         Err(_) => file,
     });
     let player = Player::new().and_then(|player| {
+        let _ = player.prefer_audio(&platform::system_language());
         player.enable_video(|| {})?;
         Ok(player)
     });
@@ -76,13 +77,14 @@ fn main() {
         Err(problem) => (None, Some(format!("The player could not start: {problem}"))),
     };
     let mut backend = None;
-    let mut address = None;
-    let mut codes = None;
+    let mut pairing_url = None;
     if let Some(player) = &player {
         match start_backend(player.clone()) {
             Ok((runtime, server)) => {
-                address = lichtsaal_server::network::addresses(server.addr).into_iter().next();
-                codes = Some((server.pairing.remote.clone(), server.pairing.admin.clone()));
+                pairing_url = lichtsaal_server::network::addresses(server.addr)
+                    .into_iter()
+                    .next()
+                    .map(|url| format!("{url}/#pair={}", server.pairing.remote));
                 backend = Some((runtime, server));
             }
             Err(problem) => notice = Some(format!("{problem:#}")),
@@ -103,12 +105,12 @@ fn main() {
         set_dock_icon();
         board::fonts(cx);
         let bounds = Bounds::centered(None, size(px(1120.0), px(680.0)), cx);
-        let (player, notice, address) = (player.clone(), notice.clone(), address.clone());
+        let (player, notice, pairing_url) = (player.clone(), notice.clone(), pairing_url.clone());
         cx.open_window(
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
             move |window, cx| {
                 window.set_window_title("Lichtsaal");
-                let view = cx.new(|cx| player_view::PlayerView::new(player, notice, address, codes, scene, desktop, cx));
+                let view = cx.new(|cx| player_view::PlayerView::new(player, notice, pairing_url, scene, desktop, cx));
                 window.focus(&view.read(cx).focus.clone(), cx);
                 view
             },

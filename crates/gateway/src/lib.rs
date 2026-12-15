@@ -136,8 +136,12 @@ impl Gateway {
         if !rt.app.extra.contains_key("maxHeight") {
             let _ = self.core.ytdlp.set_max_height(0);
         }
-        let code = locale.split(['-', '_']).next().unwrap_or("");
-        if !rt.app.extra.contains_key("languages") && languages::codes().any(|c|c==code) {
+        let code = languages::language(locale);
+        if !languages::codes().any(|c| c == code) { return; }
+        // Keep this fallback independent of the subtitle setting, even when
+        // an older installation already saved "Original" as its preference.
+        rt.system_audio = code.clone();
+        if !rt.app.extra.contains_key("languages") {
             let prefs = languages::Languages { subtitle_language:code.to_owned(), ..Default::default() };
             rt.app.extra.insert("languages".into(), serde_json::json!(prefs));
         }

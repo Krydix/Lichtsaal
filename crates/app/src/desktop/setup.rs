@@ -89,7 +89,7 @@ impl Desktop {
                 }
                 match result {
                     Ok(body) => v.send("PUT", "/api/vpn/config".into(), body, After::Refresh, cx),
-                    Err(e) => v.message = e.to_string(),
+                    Err(e) => v.live.message = e.to_string(),
                 }
                 cx.notify();
             });
@@ -131,7 +131,7 @@ impl Desktop {
                 .spawn(async move { api.progress_backup(path, restore).await })
                 .await;
             let _ = view.update(cx, |v, cx| {
-                v.message = match result {
+                v.live.message = match result {
                     Ok(Ok(n)) if restore => format!("Merged {n} progress entries."),
                     Ok(Ok(n)) => format!("Backed up {n} progress entries."),
                     Ok(Err(e)) => e.to_string(),

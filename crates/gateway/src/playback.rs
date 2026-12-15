@@ -32,14 +32,18 @@ pub(crate) const COOKIES_FILE: &str = "youtube-cookies.txt";
 
 mod episodes;
 mod progress;
+mod preview;
 mod segments;
 pub use segments::Segments;
 mod tracks;
 pub use episodes::NextEpisode;
 
 pub(crate) struct Runtime {
+    pub(crate) system_audio: String,
+    preview_proxy: Option<String>,
     analysis: Option<tokio::task::JoinHandle<()>>,
     pub(crate) segments: tokio::sync::watch::Sender<Segments>,
+    next_cancelled: bool,
     next: tokio::sync::watch::Sender<Option<NextEpisode>>,
     pub(crate) loading_title: tokio::sync::watch::Sender<Option<String>>,
     pub app: AppState,
@@ -87,9 +91,11 @@ impl Runtime {
             timer.abort()
         }
         self.set_loading_title(loading_title);
+        self.next_cancelled = false;
         self.next.send_if_modified(|item| item.take().is_some());
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
+        self.preview_proxy = None;
         self.play_generation += 1;
         self.youtube_started = false;
         self.track_attempts = 4;
@@ -109,6 +115,7 @@ pub(crate) struct Core {
     // Serialize output transitions, never network resolution.
     commands: tokio::sync::Mutex<()>,
     observing: tokio::sync::Mutex<()>,
+    previews: tokio::sync::Mutex<preview::Cache>,
     pub config: GatewayConfig,
     pub settings: Settings,
     pub http: reqwest::Client,
@@ -186,6 +193,7 @@ impl Core {
             let _ = ytdlp.set_max_height(height as u32);
         }
         Arc::new(Self {
+            previews: Default::default(),
             ytdlp,
             sponsorblock: SponsorBlock::new(http.clone(), settings.sponsorblock_api_url.clone()),
             streams: Arc::new(crate::stream_proxy::StreamProxy::new()),
@@ -196,7 +204,10 @@ impl Core {
                 settings.browser_executable.clone(),
             ),
             runtime: Mutex::new(Runtime {
+                system_audio: String::new(),
+                preview_proxy: None,
                 app,
+                next_cancelled: false,
                 next: tokio::sync::watch::channel(None).0,
                 analysis: None,
                 segments: tokio::sync::watch::channel(Segments::default()).0,
@@ -319,6 +330,13 @@ impl Core {
             playback["nextEpisode"] = json!(*rt.next.borrow());
             let cues = rt.segments.borrow();
             playback["intro"] = json!(cues.intro.map(|(start,end)| json!({"start":start,"end":end,"token":cues.token})));
+            playback["credits"] = json!(cues.credits);
+            playback["playToken"] = json!(rt.play_generation);
+            let preview = self.player_choice() == PlayerChoice::Builtin
+                && rt.app.now_playing.is_some() && rt.app.playback.duration > 0.
+                && (rt.preview_proxy.is_some() || cues.token != 0 && cues.token == rt.play_generation);
+            playback["previewToken"] = json!(preview.then_some(rt.play_generation));
+            playback["creditNext"] = json!(cues.credit_next(rt.app.playback.current_time));
             playback["creditsToken"] = json!(cues.in_credits(rt.app.playback.current_time).then_some(cues.token));
         }
         if rt.options_revision > 0 {
@@ -546,7 +564,9 @@ impl Core {
                 // pieces and so gets far ahead of playback.
                 let local = |url: &str| format!("{}{}", self.config.public_base_url, self.streams.register(url));
                 let audio = audio_url.as_deref().map(local);
-                self.player.play_stream(&local(&stream_url), audio.as_deref(), start, name).await?;
+                let video = local(&stream_url);
+                self.player.play_stream(&video, audio.as_deref(), start, name).await?;
+                self.runtime.lock().preview_proxy = Some(video);
             } else {
                 self.player.play_stream(&stream_url, audio_url.as_deref(), start, name).await?;
             }
@@ -740,8 +760,9 @@ impl Core {
                     .filter(|v| v["mediaType"] == "episode")
                     .and_then(|v| v["libraryId"].as_i64())
             };
-            if let Some(id) = episode {
-                self.offer_next(id).await;
+            if let Some(id) = episode && self.finish_episode(id).await? {
+                // Starting the successor superseded the old generation.
+                return Ok(());
             }
             let state_changed = {
                 let mut runtime = self.runtime.lock();
@@ -764,6 +785,9 @@ impl Core {
 
         if let Some(item) = &active.library_item && active.duration > 0. {
             self.analyse(item, active.duration);
+            if item.media_type == "episode" && let Some(id) = item.id.as_i64() {
+                self.preview_next(id, active.position, active.duration).await;
+            }
         }
         let (media_changed, skip_to) = {
             let mut runtime = self.runtime.lock();
