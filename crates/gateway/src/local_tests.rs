@@ -1045,6 +1045,10 @@ impl Server {
     }
 
     async fn with_binary(data_dir: &Path, local: Option<LocalConfig>, yt_dlp_bin: String) -> Self {
+        Self::with_tools(data_dir, local, yt_dlp_bin, "/nonexistent/ffmpeg".into()).await
+    }
+
+    async fn with_tools(data_dir: &Path, local: Option<LocalConfig>, yt_dlp_bin: String, ffmpeg_bin: String) -> Self {
         let config = GatewayConfig {
             data_dir: data_dir.to_path_buf(),
             yt_sync_base_url: "http://127.0.0.1:1".into(),
@@ -1053,7 +1057,7 @@ impl Server {
         };
         let settings = Settings {
             yt_dlp_bin,
-            ffmpeg_bin: "/nonexistent/ffmpeg".into(),
+            ffmpeg_bin,
             resolve_timeout: Duration::from_secs(2),
             kodi_timeout: Duration::from_secs(2),
             sponsorblock_api_url: "http://127.0.0.1:1".into(),
@@ -1386,6 +1390,57 @@ async fn series_choices_are_durable_but_guest_changes_are_transient() {
 }
 
 #[tokio::test]
+async fn library_cues_still_and_handoff_follow_one_playback() {
+    let fixture = Fixture::standard();
+    let meta = fixture.root.join("segments.ffmeta");
+    std::fs::write(&meta, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=3000\nEND=20000\ntitle=Intro\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=100000\nEND=120000\ntitle=Credits\n").unwrap();
+    let Ok(result) = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=2:d=120", "-i"])
+        .arg(&meta).args(["-map_chapters","1","-c:v","mpeg4"]).arg(fixture.abs(SOUTH_PARK_3)).status()
+    else { return };
+    assert!(result.success());
+    std::fs::copy(fixture.abs(SOUTH_PARK_3), fixture.abs(SOUTH_PARK_4)).unwrap();
+    let server = Server::with_tools(&fixture.data, Some(fixture.config(true, None)), "/nonexistent/yt-dlp".into(), "ffmpeg".into()).await;
+    let gateway = &server.gateway;
+    let core = &gateway.core;
+    let local = gateway.local_player().unwrap();
+    let (_, episodes) = show(&local).await;
+    let first = episodes[0]["id"].as_i64().unwrap();
+    let last = episodes[2]["id"].as_i64().unwrap();
+    let (_, peer) = local.analysis_files(true, first).await.unwrap();
+    assert_eq!(peer.unwrap(), fixture.library.join(SOUTH_PARK_4));
+    assert!(local.analysis_files(true, last).await.unwrap().1.is_none());
+    let cues = gateway.segments();
+    core.play_library(LibraryKind::Episodes, first, false).await.unwrap();
+    fixture.output.set(true, 5., 120.);
+    core.poll().await;
+    eventually(async || cues.borrow().intro.is_some()).await;
+    let token = cues.borrow().token;
+    assert_eq!(core.snapshot()["playback"]["intro"], json!({"start":3.0,"end":20.0,"token":token}));
+    gateway.respond_to_cue(token, Some(20.)).await.unwrap();
+    assert_eq!(fixture.output.state().position, 20.);
+    age(&local,60);
+    fixture.output.set(true, 103., 120.);
+    core.poll().await;
+    assert_eq!(core.snapshot()["playback"]["creditsToken"],token);
+    assert!(gateway.upcoming().borrow().is_none());
+    gateway.respond_to_cue(token,None).await.unwrap();
+    assert!(!cues.borrow().in_credits(103.));
+    assert_eq!(fixture.output.state().position,103.);
+    fixture.output.finished.store(true, Ordering::Release);
+    fixture.output.set(false,0.,0.);
+    core.poll().await;
+    assert!(cues.borrow().intro.is_none());
+    assert!(gateway.next_still(token).await.unwrap().starts_with(&[0xff,0xd8]));
+    gateway.answer_next(token,true).await.unwrap();
+    assert!(gateway.next_still(token).await.is_none());
+    gateway.respond_to_cue(token,Some(20.)).await.unwrap();
+    assert_eq!(fixture.output.state().position,0.);
+    core.stop().await.unwrap();
+    assert_eq!(cues.borrow().token,0);
+}
+
+#[tokio::test]
 async fn only_natural_episode_end_offers_a_single_shared_countdown() {
     let fixture = Fixture::standard();
     let server = Server::start(&fixture.data, Some(fixture.config(true, None))).await;
@@ -1635,4 +1690,58 @@ async fn progress_backups_merge_newer_entries_only() {
     std::fs::write(&backup,b"{}").unwrap();
     assert!(player.progress_backup(backup,true).await.is_err());
     assert_eq!(player.inner.watch.lock().items["a"],entry(2));
+}
+
+// --- offline artwork -----------------------------------------------------------
+
+#[test]
+fn artwork_copies_are_sniffed_named_by_url_and_pruned_only_when_old() {
+    let fixture = Fixture::empty();
+    let dir = artcache::folder(&fixture.data);
+    let (poster, still) = ("https://image.tmdb.org/t/p/w500/a.jpg", "https://image.tmdb.org/t/p/w500/b.png");
+    assert!(artcache::store(&dir, poster, b"<html>").is_err());
+    artcache::store(&dir, poster, &[0xff, 0xd8, 0xff, 0xe0, 1, 2]).unwrap();
+    artcache::store(&dir, still, b"\x89PNG\r\n\x1a\nrest").unwrap();
+    let image = artcache::read(&dir, poster).unwrap();
+    assert_eq!((image.content_type.as_str(), image.bytes.len()), ("image/jpeg", 6));
+    assert_eq!(artcache::read(&dir, still).unwrap().content_type, "image/png");
+    assert!(artcache::read(&dir, "https://image.tmdb.org/t/p/w500/c.jpg").is_none());
+
+    // A foreign file in the folder is never touched.
+    std::fs::write(dir.join("notes.txt"), "keep").unwrap();
+    let wanted: HashSet<String> = [poster.to_string()].into();
+    artcache::prune(&dir, &wanted, Duration::from_secs(3600));
+    assert!(artcache::read(&dir, still).is_some(), "too recent to prune");
+    artcache::prune(&dir, &wanted, Duration::ZERO);
+    assert!(artcache::read(&dir, still).is_none());
+    assert!(artcache::read(&dir, poster).is_some());
+    assert!(dir.join("notes.txt").exists());
+}
+
+#[tokio::test]
+async fn library_artwork_is_kept_on_disk_and_served_offline() {
+    let fixture = Fixture::standard();
+    let player = fixture.player_with_metadata(Arc::new(FakeMetadata::default()));
+    eventually(async || player.library_movies().await.unwrap()[0]["poster"] != "").await;
+    let (show_id, _) = show(&player).await;
+    eventually(async || player.tvshow_details(show_id).await.unwrap()["episodes"][0]["title"] == "Medicinal Fried Chicken").await;
+    let library = player.inner.library().await.unwrap();
+    let wanted = player.inner.view(|view| artcache::wanted(&library, view));
+    let expected: HashSet<String> = [
+        "https://img.example/matrix-poster.jpg",
+        "https://img.example/matrix-backdrop.jpg",
+        "https://img.example/sp-poster.jpg",
+        "https://img.example/sp-backdrop.jpg",
+        "https://img.example/sp-14-3.jpg",
+    ]
+    .map(String::from)
+    .into();
+    assert_eq!(wanted, expected);
+
+    // img.example cannot be reached: a stored copy is what fetch_image serves.
+    let url = "https://img.example/matrix-poster.jpg";
+    assert!(player.fetch_image(url).await.is_err());
+    artcache::store(&artcache::folder(&fixture.data), url, &[0xff, 0xd8, 0xff, 0xdb]).unwrap();
+    let image = player.fetch_image(url).await.unwrap();
+    assert_eq!((image.content_type.as_str(), &image.bytes[..]), ("image/jpeg", &[0xff, 0xd8, 0xff, 0xdb][..]));
 }

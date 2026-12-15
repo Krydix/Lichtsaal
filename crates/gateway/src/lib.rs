@@ -47,7 +47,7 @@ use state::PlayerChoice;
 use config::Settings;
 use local::SwitchPlayer;
 use playback::Core;
-pub use playback::NextEpisode;
+pub use playback::{NextEpisode, Segments};
 
 /// Makes stream lookups run as an account that is already connected: writes
 /// the lookup cookie file from the stored session unless one exists.
@@ -169,6 +169,22 @@ impl Gateway {
     /// but the remote supplied only a video ID.
     pub fn loading_title(&self) -> tokio::sync::watch::Receiver<Option<String>> {
         self.core.runtime.lock().loading_title.subscribe()
+    }
+
+    pub fn segments(&self) -> tokio::sync::watch::Receiver<Segments> {
+        self.core.runtime.lock().segments.subscribe()
+    }
+
+    pub async fn respond_to_cue(&self, token: u64, intro_end: Option<f64>) -> anyhow::Result<()> {
+        let command = match intro_end {
+            Some(end) => serde_json::json!({"action":"seek","seconds":end,"startToken":token}),
+            None => serde_json::json!({"action":"watchCredits","token":token}),
+        };
+        self.core.control(&command).await
+    }
+
+    pub async fn next_still(&self, token: u64) -> Option<Vec<u8>> {
+        self.core.next_still(token).await
     }
 
     /// Live countdown for the native player window.

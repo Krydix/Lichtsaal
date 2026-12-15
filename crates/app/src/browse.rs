@@ -1,5 +1,5 @@
 //! Native, widescreen companion to the phone's media browser.
-use gpui::{StyledImage, Div, FontWeight, ObjectFit, RenderImage, Window, div, img, prelude::*, px, rgb};
+use gpui::{StyledImage, Div, FontWeight, ObjectFit, RenderImage, div, img, prelude::*, px, rgb};
 use lichtsaal_server::{
     Server,
     screen::{Browse, Card, Display},
@@ -7,18 +7,25 @@ use lichtsaal_server::{
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{sync::watch, task::JoinSet};
 
 type Artwork = Arc<RenderImage>;
+
+enum Response {
+    Episode(u64, bool),
+    Cue(u64, Option<f64>),
+}
 
 #[derive(Clone, Default)]
 pub struct Scene {
     pub display: Display,
     pub loading_title: Option<String>,
     pub next: Option<gateway::NextEpisode>,
-    answer: Option<tokio::sync::mpsc::Sender<(u64, bool)>>,
+    pub next_started: Option<Instant>,
+    pub segments: gateway::Segments,
+    answer: Option<tokio::sync::mpsc::Sender<Response>>,
     screen: Option<lichtsaal_server::screen::Screen>,
     pub images: HashMap<String, Artwork>,
 }
@@ -53,6 +60,12 @@ pub(crate) async fn fetch(source: &str, http: &reqwest::Client, player: &dyn gat
     let source = local.as_deref().unwrap_or(source);
     let bytes = if local.is_some() && (source.starts_with("image://") || source.starts_with("lichtsaal-art:")) {
         player.fetch_image(source).await.ok()?.bytes.to_vec()
+    } else if let Some(image) = match (local.is_some(), public_art(source)) {
+        // Library artwork: the built-in player keeps an offline copy.
+        (true, Some(url)) => player.fetch_image(url.as_str()).await.ok(),
+        _ => None,
+    } {
+        image.bytes.to_vec()
     } else {
         let mut response = http.get(public_art(source)?).send().await.ok()?.error_for_status().ok()?;
         let mut bytes = Vec::new();
@@ -100,13 +113,17 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
     let player = server.artwork_player();
     let gateway = server.playback_gateway();
     let mut next = gateway.upcoming();
+    let mut segments = gateway.segments();
+    let stills = gateway.clone();
     let mut loading_title = gateway.loading_title();
     let (answer, mut commands) = tokio::sync::mpsc::channel(2);
     runtime.spawn(async move {
-        while let Some((token, play)) = commands.recv().await {
-            if let Err(e) = gateway.answer_next(token, play).await {
-                eprintln!("Next episode: {e}");
-            }
+        while let Some(response) = commands.recv().await {
+            let result = match response {
+                Response::Episode(token, play) => gateway.answer_next(token, play).await,
+                Response::Cue(token, end) => gateway.respond_to_cue(token, end).await,
+            };
+            if let Err(e) = result { eprintln!("Playback: {e}"); }
         }
     });
     let (tx, rx) = watch::channel(Scene::default());
@@ -120,6 +137,8 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
             display: display.borrow_and_update().clone(),
             loading_title: loading_title.borrow_and_update().clone(),
             next: next.borrow_and_update().clone(),
+            next_started: Some(Instant::now()),
+            segments: segments.borrow_and_update().clone(),
             answer: Some(answer),
             screen: Some(screen),
             ..Default::default()
@@ -128,7 +147,10 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
         let mut attempted = HashSet::new();
         let mut pending = HashMap::<String, tokio::task::AbortHandle>::new();
         loop {
-            let upcoming = scene.next.as_ref().map(next_card);
+            let upcoming = scene.next.as_ref().map(|n| Card {
+                art: format!("next:{}", n.token),
+                ..Default::default()
+            });
             let cards = if let Some(card) = upcoming.as_ref() {
                 std::slice::from_ref(card)
             } else {
@@ -153,7 +175,20 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
                         continue;
                     }
                     let (url, http, player) = (card.art.clone(), http.clone(), player.clone());
+                    let offer = scene.next.clone();
+                    let stills = stills.clone();
                     let job = jobs.spawn(async move {
+                        if let Some(n) = offer {
+                            // Prefer episode artwork. A library without metadata still
+                            // gets an actual frame from the upcoming local file.
+                            let image = tokio::time::timeout(Duration::from_secs(2), fetch(&n.art, &http, player.as_ref()))
+                                .await.ok().flatten();
+                            if image.is_some() { return (url, image); }
+                            let image = if let Some(bytes) = stills.next_still(n.token).await {
+                                tokio::task::spawn_blocking(move || decode(&bytes)).await.ok().flatten()
+                            } else { None };
+                            return (url, image);
+                        }
                         let image = tokio::time::timeout(Duration::from_secs(7), fetch(&url, &http, player.as_ref()))
                             .await
                             .ok()
@@ -173,7 +208,16 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
                 },
                 result=next.changed()=>{
                     if result.is_err(){break;}
-                    scene.next=next.borrow_and_update().clone();
+                    let offer = next.borrow_and_update().clone();
+                    if offer.as_ref().map(|n| n.token) != scene.next.as_ref().map(|n| n.token) {
+                        scene.next_started = offer.as_ref().map(|_| Instant::now());
+                    }
+                    scene.next = offer;
+                    scene.loading_title = loading_title.borrow_and_update().clone();
+                },
+                result=segments.changed() => {
+                    if result.is_err() { break; }
+                    scene.segments = segments.borrow_and_update().clone();
                 },
                 result = display.changed() => {
                     if result.is_err() {break;}
@@ -201,10 +245,6 @@ fn label(text: impl Into<String>, size: f32, color: u32) -> Div {
         .child(text.into())
 }
 
-fn next_card(next: &gateway::NextEpisode) -> Card {
-    Card { title: next.title.clone(), meta: next.meta.clone(), art: next.art.clone(), ..Default::default() }
-}
-
 // Restore the TV palette as the camera passes through the screen.
 fn tint(color: u32, mono: f32) -> u32 {
     if mono == 0. { return color; }
@@ -221,59 +261,18 @@ impl Scene {
             screen.dismiss();
         }
     }
-    pub fn respond(&self, play: bool) {
-        if let (Some(next), Some(answer)) = (&self.next, &self.answer) {
-            let _ = answer.try_send((next.token, play));
+
+    pub fn respond_to_cue(&self, token: u64, end: Option<f64>) {
+        if let Some(answer) = &self.answer {
+            let _ = answer.try_send(Response::Cue(token, end));
         }
     }
-    pub fn render_next(&self, next: &gateway::NextEpisode, window: &Window) -> Div {
-        let u = (f32::from(window.viewport_size().width) / 900.)
-            .min(f32::from(window.viewport_size().height) / 540.)
-            .clamp(0.55, 2.);
-        let button = |play: bool| {
-            let tx = self.answer.clone();
-            let token = next.token;
-            div()
-                .px_5()
-                .py_3()
-                .rounded_lg()
-                .cursor_pointer()
-                .bg(rgb(if play { 0xff334f } else { 0x303641 }))
-                .child(
-                    label(if play { "Play now" } else { "Cancel" }, 18. * u, PAPER).font_weight(FontWeight::SEMIBOLD),
-                )
-                .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(tx) = &tx {
-                        let _ = tx.try_send((token, play));
-                    }
-                })
-        };
-        div().size_full().flex().items_center().justify_center().bg(rgb(0x0b0d10)).child(
-            div()
-                .flex()
-                .items_center()
-                .p_6()
-                .gap_6()
-                .rounded_xl()
-                .bg(rgb(0x171b20))
-                .child(self.art(&next_card(next), 288. * u, 162. * u, 0.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .w(px(380. * u))
-                        .child(
-                            label(format!("UP NEXT IN {}s", next.seconds), 15. * u, RED).font_weight(FontWeight::BOLD),
-                        )
-                        .child(label(next.title.clone(), 29. * u, PAPER).truncate().font_weight(FontWeight::BOLD))
-                        .child(label(next.meta.clone(), 18. * u, SOFT).truncate())
-                        .child(div().mt_3().flex().gap_3().child(button(true)).child(button(false))),
-                ),
-        )
-    }
 
+    pub fn respond(&self, play: bool) {
+        if let (Some(next), Some(answer)) = (&self.next, &self.answer) {
+            let _ = answer.try_send(Response::Episode(next.token, play));
+        }
+    }
     fn art(&self, card: &Card, w: f32, h: f32, mono: f32) -> Div {
         let mut panel = div()
             .flex_none()

@@ -888,6 +888,9 @@
             <i class="mini-progress" :style="{ width: progress + '%' }" />
         </div>
 
+        <button v-if="playbackCue" class="button primary playback-cue" @click="control(playbackCue.command)">
+            {{ playbackCue.label }}
+        </button>
         <aside v-if="upNext" class="up-next" aria-label="Next episode">
             <img v-if="upNext.art" :src="upNext.art" alt="" />
             <div class="next-copy">
@@ -1050,6 +1053,17 @@ const status = ref(null);
 const offline = useConnection(applyState, refreshStatus);
 const { state, progress, activeSource, scrubberPosition, scrubbing, volumePosition, adjustingVolume, merge } =
     usePlayback();
+const playbackCue = computed(() => {
+    if (offline.value || !state.value.nowPlaying) return null;
+    const { intro, currentTime, creditsToken } = state.value.playback;
+    if (intro && currentTime >= intro.start && currentTime < intro.end) {
+        return { label: "Skip intro", command: { action: "seek", seconds: intro.end, startToken: intro.token } };
+    }
+    if (creditsToken != null) {
+        return { label: "Watch credits full screen", command: { action: "watchCredits", token: creditsToken } };
+    }
+    return null;
+});
 const upNext = computed(() => (offline.value || state.value.nowPlaying ? null : state.value.playback.nextEpisode));
 const { enqueue, remove, move, moveTo } = useQueue(applyState, showToast);
 const playerInfo = ref({ player: "builtin", builtinAvailable: true, screenAttached: false });

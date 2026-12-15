@@ -32,10 +32,14 @@ pub(crate) const COOKIES_FILE: &str = "youtube-cookies.txt";
 
 mod episodes;
 mod progress;
+mod segments;
+pub use segments::Segments;
 mod tracks;
 pub use episodes::NextEpisode;
 
 pub(crate) struct Runtime {
+    analysis: Option<tokio::task::JoinHandle<()>>,
+    pub(crate) segments: tokio::sync::watch::Sender<Segments>,
     next: tokio::sync::watch::Sender<Option<NextEpisode>>,
     pub(crate) loading_title: tokio::sync::watch::Sender<Option<String>>,
     pub app: AppState,
@@ -70,12 +74,20 @@ impl Runtime {
         });
     }
 
+    fn clear_segments(&mut self) {
+        if let Some(task) = self.analysis.take() {
+            task.abort();
+            self.segments.send_replace(Segments::default());
+        }
+    }
+
     fn supersede(&mut self, loading_title: Option<&str>) {
+        self.clear_segments();
         if let Some(timer) = self.skip_timer.take() {
             timer.abort()
         }
-        self.next.send_if_modified(|item| item.take().is_some());
         self.set_loading_title(loading_title);
+        self.next.send_if_modified(|item| item.take().is_some());
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
         self.play_generation += 1;
@@ -186,6 +198,8 @@ impl Core {
             runtime: Mutex::new(Runtime {
                 app,
                 next: tokio::sync::watch::channel(None).0,
+                analysis: None,
+                segments: tokio::sync::watch::channel(Segments::default()).0,
                 loading_title: tokio::sync::watch::channel(None).0,
                 tracking: Tracking::default(),
                 skipped_segments: HashSet::new(),
@@ -303,6 +317,9 @@ impl Core {
         let rt = self.runtime.lock();
         if self.switch.is_some() {
             playback["nextEpisode"] = json!(*rt.next.borrow());
+            let cues = rt.segments.borrow();
+            playback["intro"] = json!(cues.intro.map(|(start,end)| json!({"start":start,"end":end,"token":cues.token})));
+            playback["creditsToken"] = json!(cues.in_credits(rt.app.playback.current_time).then_some(cues.token));
         }
         if rt.options_revision > 0 {
             playback["optionsRevision"] = json!(rt.options_revision);
@@ -391,7 +408,7 @@ impl Core {
 
     pub async fn play_library(&self, kind: LibraryKind, id: i64, resume: bool) -> Result<()> {
         let _command = self.commands.lock().await;
-        self.play_library_locked(kind, id, resume).await
+        self.play_library_locked(kind, id, resume, None).await
     }
 
     /// Play a film that is not a library item or a YouTube video, such as
@@ -413,16 +430,19 @@ impl Core {
         result
     }
 
-    async fn play_library_locked(&self, kind: LibraryKind, id: i64, resume: bool) -> Result<()> {
+    async fn play_library_locked(&self, kind: LibraryKind, id: i64, resume: bool, loading: Option<&str>) -> Result<()> {
         {
             let mut rt = self.runtime.lock();
-            rt.supersede(None);
+            rt.supersede(loading);
             rt.had_active_player = false;
             rt.stopped = false;
             rt.app.now_playing = None;
             rt.app.playback.error = Some(None);
         }
         let result = self.player.play_library_item(kind, id, resume).await;
+        if result.is_err() {
+            self.runtime.lock().set_loading_title(None);
+        }
         self.poll_now.notify_one();
         self.broadcast_state();
         self.persist().await?;
@@ -730,6 +750,7 @@ impl Core {
                 let library_item_ended =
                     runtime.app.now_playing.as_ref().is_some_and(|now_playing| now_playing["source"] == self.player.name());
                 if library_item_ended {
+                    runtime.clear_segments();
                     runtime.app.now_playing = None;
                     runtime.app.sponsor_segments.clear();
                 }
@@ -741,6 +762,9 @@ impl Core {
             return Ok(());
         };
 
+        if let Some(item) = &active.library_item && active.duration > 0. {
+            self.analyse(item, active.duration);
+        }
         let (media_changed, skip_to) = {
             let mut runtime = self.runtime.lock();
             if runtime.switching {
@@ -837,6 +861,16 @@ impl Core {
             action @ ("playNextEpisode" | "cancelNextEpisode") => {
                 let token = body["token"].as_u64().ok_or_else(|| anyhow!("Missing episode token."))?;
                 return self.answer_next(token, action == "playNextEpisode").await;
+            }
+            "watchCredits" => {
+                let rt = self.runtime.lock();
+                rt.segments.send_if_modified(|cues| {
+                    if Some(cues.token) != body["token"].as_u64() || cues.credits.is_empty() || cues.full_screen {
+                        return false;
+                    }
+                    cues.full_screen = true;
+                    true
+                });
             }
             "playpause" => self.play_pause().await?,
             "seek" => {

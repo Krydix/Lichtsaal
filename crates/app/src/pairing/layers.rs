@@ -245,7 +245,11 @@ impl Shot {
                 .when(self.plate > 0., |d| {
                     d.child(img(LIT.clone()).absolute().size_full().opacity(self.plate))
                 });
-            let foreground = layout.transport(foreground, true);
+            let foreground = if let Some(elapsed) = card.and_then(Card::exchange_time) {
+                layout.exchange(foreground, elapsed)
+            } else {
+                layout.transport(foreground, true)
+            };
             let foreground = layout.beam(foreground, self.plate);
             stage = stage.child(foreground.when(self.ink > 0., |d| {
                 d.children(card.map(|card| card.draw(layout).opacity(self.ink)))
