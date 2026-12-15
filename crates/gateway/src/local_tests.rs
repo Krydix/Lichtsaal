@@ -1417,6 +1417,13 @@ async fn library_cues_still_and_handoff_follow_one_playback() {
     eventually(async || cues.borrow().intro.is_some()).await;
     let token = cues.borrow().token;
     assert_eq!(core.snapshot()["playback"]["intro"], json!({"start":3.0,"end":20.0,"token":token}));
+    // The poster over the credits knows the next episode long before the end.
+    let following = gateway.following();
+    eventually(async || following.borrow().is_some()).await;
+    assert_eq!(following.borrow().as_ref().map(|n| (n.token, n.id, n.seconds)), Some((token, episodes[1]["id"].as_i64().unwrap(), 0)));
+    assert!(gateway.next_still(token).await.unwrap().starts_with(&[0xff, 0xd8]));
+    gateway.play_following(token + 1).await.unwrap();
+    assert_eq!(cues.borrow().token, token);
     gateway.respond_to_cue(token, Some(20.)).await.unwrap();
     assert_eq!(fixture.output.state().position, 20.);
     age(&local,60);
@@ -1434,6 +1441,7 @@ async fn library_cues_still_and_handoff_follow_one_playback() {
     assert!(gateway.next_still(token).await.unwrap().starts_with(&[0xff,0xd8]));
     gateway.answer_next(token,true).await.unwrap();
     assert!(gateway.next_still(token).await.is_none());
+    assert!(following.borrow().is_none());
     gateway.respond_to_cue(token,Some(20.)).await.unwrap();
     assert_eq!(fixture.output.state().position,0.);
     core.stop().await.unwrap();

@@ -191,6 +191,13 @@ impl Gateway {
     pub fn upcoming(&self) -> tokio::sync::watch::Receiver<Option<NextEpisode>> {
         self.core.upcoming()
     }
+    /// The next episode, known while the current one still plays.
+    pub fn following(&self) -> tokio::sync::watch::Receiver<Option<NextEpisode>> {
+        self.core.following()
+    }
+    pub async fn play_following(&self, token: u64) -> anyhow::Result<()> {
+        self.core.play_following(token).await
+    }
     pub async fn answer_next(&self, token: u64, play: bool) -> anyhow::Result<()> {
         self.core.answer_next(token, play).await
     }
