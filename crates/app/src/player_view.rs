@@ -37,6 +37,33 @@ struct Scrub {
     sent_fraction: f32,
 }
 
+impl Scrub {
+    fn new(fraction: f32) -> Self {
+        Self { fraction, sent: None, sent_fraction: -1. }
+    }
+
+    /// Follows the pointer and says where to preview, at most once per interval.
+    fn follow(&mut self, fraction: f32, now: Instant) -> Option<f32> {
+        self.fraction = fraction;
+        let due = self.sent.is_none_or(|at| now.duration_since(at) >= SCRUB_INTERVAL);
+        (due && (fraction - self.sent_fraction).abs() > f32::EPSILON).then(|| {
+            self.sent = Some(now);
+            self.sent_fraction = fraction;
+            fraction
+        })
+    }
+}
+
+/// Where a button release seeks to. Only a drag that began on the track
+/// seeks: a release after moving the window or clicking the picture does not.
+fn release(scrub: Option<Scrub>, at: Option<f32>) -> Option<f32> {
+    let mut scrub = scrub?;
+    if let Some(fraction) = at {
+        scrub.fraction = fraction;
+    }
+    Some(scrub.fraction)
+}
+
 /// A value set from the bar, shown at once until the player reports it.
 fn settled(value: Option<(f64, Instant)>) -> Option<f64> {
     value.filter(|(_, at)| at.elapsed() < SETTLE).map(|(v, _)| v)
@@ -580,42 +607,47 @@ impl PlayerView {
         self.set_volume(percent, cx);
     }
 
-    /// Starts or continues a drag on the progress track. The bar follows the
-    /// pointer at once, while the picture follows with quick keyframe seeks.
+    fn track_fraction(&self, position: Point<Pixels>) -> Option<f32> {
+        self.track.get().and_then(|bounds| fraction_in(bounds, position))
+    }
+
+    /// A press on the progress track starts a drag there.
+    fn begin_scrub(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.wake(cx);
+        let Some(fraction) = self.track_fraction(position) else { return };
+        if self.latest.state.duration <= 0. || self.player.is_none() {
+            return;
+        }
+        self.scrub = Some(Scrub::new(fraction));
+        self.scrub_at(position, cx);
+    }
+
+    /// Continues a drag that began on the track. The bar follows the pointer
+    /// at once, while the picture follows with quick keyframe seeks.
     fn scrub_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.wake(cx);
         let duration = self.latest.state.duration;
-        let Some(fraction) = self.track.get().and_then(|bounds| fraction_in(bounds, position)) else { return };
-        if duration <= 0. || self.player.is_none() {
-            return;
-        }
-        let scrub = self.scrub.get_or_insert(Scrub { fraction, sent: None, sent_fraction: -1. });
-        scrub.fraction = fraction;
-        let due = scrub.sent.is_none_or(|at| at.elapsed() >= SCRUB_INTERVAL);
-        if due && (scrub.fraction - scrub.sent_fraction).abs() > f32::EPSILON {
-            scrub.sent = Some(Instant::now());
-            scrub.sent_fraction = fraction;
-            if let Some(player) = &self.player
-                && let Err(problem) = player.scrub_to(f64::from(fraction) * duration)
-            {
-                self.notice = Some((problem.to_string(), Instant::now()));
-            }
+        let (Some(fraction), Some(scrub)) = (self.track_fraction(position), self.scrub.as_mut()) else { return };
+        if let Some(preview) = scrub.follow(fraction, Instant::now())
+            && let Some(player) = &self.player
+            && let Err(problem) = player.scrub_to(f64::from(preview) * duration)
+        {
+            self.notice = Some((problem.to_string(), Instant::now()));
         }
         cx.notify();
     }
 
-    /// Ends a drag with one exact seek to where the button came up.
+    /// Ends a drag with one exact seek to where the button came up. Without a
+    /// drag in progress this does nothing, so releases elsewhere never seek.
     fn finish_scrub(&mut self, position: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        if let Some(position) = position {
-            self.scrub_at(position, cx);
-        }
-        let Some(scrub) = self.scrub.take() else { return };
+        let at = position.and_then(|p| self.track_fraction(p));
+        let Some(fraction) = release(self.scrub.take(), at) else { return };
         let duration = self.latest.state.duration;
         let Some(player) = &self.player else { return };
         if duration <= 0. {
             return;
         }
-        let target = f64::from(scrub.fraction) * duration;
+        let target = f64::from(fraction) * duration;
         self.seek_set = Some((target, Instant::now()));
         if let Err(problem) = player.seek_to(target) {
             self.notice = Some((problem.to_string(), Instant::now()));
@@ -699,8 +731,7 @@ impl PlayerView {
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, cx.listener(|v, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                v.scrub = None;
-                v.scrub_at(e.position, cx);
+                v.begin_scrub(e.position, cx);
             }))
             .child(record(&self.track))
             .child(
@@ -1181,6 +1212,26 @@ mod tests {
         assert_eq!(step_fill(47., 50., 5.), 0.4);
         assert_eq!(step_fill(100., 50., 5.), 1.);
         assert_eq!(step_fill(30., 50., 5.), 0.);
+    }
+
+    #[test]
+    fn only_a_drag_that_began_on_the_track_seeks_on_release() {
+        // Moving the window or clicking the picture ends with a release too.
+        assert_eq!(release(None, Some(0.7)), None);
+        assert_eq!(release(None, None), None);
+        assert_eq!(release(Some(Scrub::new(0.2)), Some(0.6)), Some(0.6));
+        assert_eq!(release(Some(Scrub::new(0.2)), None), Some(0.2));
+    }
+
+    #[test]
+    fn previews_while_dragging_are_spaced_out() {
+        let start = Instant::now();
+        let mut scrub = Scrub::new(0.1);
+        assert_eq!(scrub.follow(0.1, start), Some(0.1));
+        assert_eq!(scrub.follow(0.3, start + Duration::from_millis(30)), None);
+        assert_eq!(scrub.fraction, 0.3);
+        assert_eq!(scrub.follow(0.3, start + SCRUB_INTERVAL), Some(0.3));
+        assert_eq!(scrub.follow(0.3, start + SCRUB_INTERVAL * 3), None);
     }
 
     #[test]
