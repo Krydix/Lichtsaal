@@ -172,6 +172,11 @@ static LAYERS: LazyLock<Layers> = LazyLock::new(|| {
     }
 });
 
+/// The screen's film grain, for pages drawn without the projector.
+pub fn grain() -> Arc<RenderImage> {
+    LAYERS.grain.clone()
+}
+
 pub fn prepare() {
     std::thread::spawn(|| {
         LazyLock::force(&LAYERS);

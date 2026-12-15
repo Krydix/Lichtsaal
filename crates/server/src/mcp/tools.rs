@@ -47,6 +47,21 @@ fn catalog_type() -> Value {
     json!({"type": "string", "enum": ["movie", "tv"], "description": "Film or series."})
 }
 
+const A2UI: &str = "view a2ui: A2UI v1.0 messages, each with \"version\": \"1.0\", applied in order. createSurface, with components and dataModel inline, \
+replaces whatever you showed before. updateComponents and updateDataModel change the surface on the TV in place, so a later call with only \
+updateDataModel refreshes it, for example new departure times. deleteSurface takes it off. Use the basic catalog (catalogId \
+https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json, or leave it out) with display components only: Text, Image, Icon, Row, \
+Column, List, Card and Divider. Nobody can tap the TV, so Button, TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Tabs, Modal, Video, \
+AudioPlayer, actions and checks are refused. Bindings {\"@path\"}, templates {\"path\", \"componentId\"} with relative paths, and the functions \
+formatString, formatNumber, formatCurrency, formatDate, pluralize, and, or, not and @index work. Text is Markdown: # is a huge display title or number, \
+## and ### smaller serif headlines, #### a spaced capital section label, ##### a small grey label; **bold**, *italic*, and `code` prints as an \
+inverted chip, for line numbers such as `U8`. variant caption is a grey italic note. Icons are black silhouettes: the basic catalog's names plus \
+sun, cloud, rain, snow, storm, fog, wind, moon, train, bus, tram, subway and clock, or {\"svgPath\": \"M...\"} on a 24x24 grid. Images print in \
+greyscale and load only from poster and thumbnail links in tool results. Lichtsaal draws the header itself, with the date and \"as of\" the \
+time of your last update, and a ground along the bottom, so leave out date and time. The page is 16:9 with about 1750 by 800 pixels for your \
+tree and does not scroll; a Row of Columns with weights makes newspaper columns, and a vertical Divider between them draws a column rule. \
+Invalid messages change nothing and come back as A2UI validation errors with a path into messages.";
+
 /// In a fixed order, so clients can cache the list.
 const TOOLS: &[Tool] = &[
     read("now_playing", "Now playing", "What is on the TV right now: title, position, duration, paused, volume, and the YouTube queue.", none, &[]),
@@ -263,13 +278,13 @@ const TOOLS: &[Tool] = &[
         ..tool(
             "show_on_screen",
             "Show on the TV",
-            "Puts a view on the TV for the room to look at while you talk, for example the films you suggest. The first item is featured large with its description; the others form a row below. Name an item by catalog or library reference and Lichtsaal fills in title, year, overview and poster. It stays until clear_screen, a timeout, or until something plays.",
+            "Puts a view on the TV for the room to look at while you talk. view titles shows the films you suggest: the first item is featured large with its description; the others form a row below. Name an item by catalog or library reference and Lichtsaal fills in title, year, overview and poster. view a2ui shows a page you compose with A2UI v1.0, such as tonight's weather, the next departures and what plays next; Lichtsaal prints it as a newspaper page. It stays until clear_screen, a timeout, or until something plays.",
             || {
                 json!({
-                    "view": {"type": "string", "enum": ["titles"], "default": "titles", "description": "The layout. More views will follow."},
+                    "view": {"type": "string", "enum": ["titles", "a2ui"], "default": "titles", "description": "titles: suggested films and series, with items. a2ui: your own page, with messages."},
                     "heading": {"type": "string", "description": "Short line above the featured item, such as 'Short films the kids have not seen'."},
                     "items": {
-                        "type": "array", "minItems": 1, "maxItems": 8,
+                        "type": "array", "minItems": 1, "maxItems": 8, "description": "view titles: what to show.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -283,10 +298,11 @@ const TOOLS: &[Tool] = &[
                         },
                     },
                     "wide": {"type": "boolean", "default": false, "description": "Landscape pictures, for YouTube videos and episodes. For a video, pass its thumbnail as image."},
-                    "seconds": {"type": "integer", "minimum": 10, "maximum": 3600, "default": 600, "description": "How long it stays."},
+                    "messages": {"type": "array", "minItems": 1, "items": {"type": "object"}, "description": A2UI},
+                    "seconds": {"type": "integer", "minimum": 10, "maximum": 3600, "default": 600, "description": "How long it stays. Every call restarts it."},
                 })
             },
-            &["items"],
+            &[],
         )
     },
     Tool { needs: Needs::Screen, ..tool("clear_screen", "Clear the TV", "Takes your view off the TV.", none, &[]) },
@@ -759,8 +775,31 @@ impl Mcp {
 
     async fn show(&self, args: &Value) -> Result<Value> {
         let screen = self.screen.as_ref().ok_or_else(|| anyhow!("Lichtsaal runs without its own screen here."))?;
-        let view = args["view"].as_str().unwrap_or("titles");
-        ensure!(view == "titles", "Unknown view {view:?}. Use titles.");
+        let seconds = args["seconds"].as_u64().unwrap_or(600).clamp(10, 3600);
+        let mut out = match args["view"].as_str().unwrap_or("titles") {
+            "titles" => self.titles(screen, args, seconds).await?,
+            "a2ui" => {
+                let messages = args["messages"].as_array().ok_or_else(|| anyhow!("view a2ui needs messages: an array of A2UI v1.0 messages."))?;
+                match screen.project(messages, Duration::from_secs(seconds)) {
+                    Ok(Some((surface, components))) => json!({"shown": {"surfaceId": surface, "components": components}, "seconds": seconds}),
+                    Ok(None) => return Ok(json!({"cleared": true})),
+                    Err(problems) => {
+                        let errors: Vec<Value> = problems.iter().map(|problem| json!({"error": problem})).collect();
+                        bail!("Nothing changed on the TV. Fix these and send the messages again:\n{}", serde_json::to_string_pretty(&errors)?);
+                    }
+                }
+            }
+            view => bail!("Unknown view {view:?}. Use titles or a2ui."),
+        };
+        let playing = !self.get("/api/queue").await?["nowPlaying"].is_null();
+        out["visible"] = json!(!playing);
+        if playing {
+            out["note"] = json!("Something is playing, and playback keeps the screen. The view appears when it stops.");
+        }
+        Ok(out)
+    }
+
+    async fn titles(&self, screen: &crate::screen::Screen, args: &Value, seconds: u64) -> Result<Value> {
         let items = args["items"].as_array().filter(|items| !items.is_empty()).ok_or_else(|| anyhow!("items needs at least one entry."))?;
         ensure!(items.len() <= 8, "The TV shows at most 8 items at once.");
         let mut cards = Vec::new();
@@ -769,15 +808,9 @@ impl Mcp {
         }
         let shown: Vec<&str> = cards.iter().map(|card| card.title.as_str()).collect();
         let shown = json!(shown);
-        let seconds = args["seconds"].as_u64().unwrap_or(600).clamp(10, 3600);
         let page = Browse { section: clip(args["heading"].as_str().unwrap_or("Suggested for you"), 120), wide: args["wide"] == true, detail: false, cards };
         screen.present(page, Duration::from_secs(seconds)).map_err(|_| anyhow!("That is too much text for the TV."))?;
-        let playing = !self.get("/api/queue").await?["nowPlaying"].is_null();
-        let mut out = json!({"shown": shown, "seconds": seconds, "visible": !playing});
-        if playing {
-            out["note"] = json!("Something is playing, and playback keeps the screen. The view appears when it stops.");
-        }
-        Ok(out)
+        Ok(json!({"shown": shown, "seconds": seconds}))
     }
 }
 

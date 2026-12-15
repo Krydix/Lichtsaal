@@ -6,7 +6,7 @@ mod intermission;
 mod layers;
 mod poster;
 pub use camera::{Camera, View};
-pub use layers::prepare;
+pub use layers::{grain, prepare};
 pub use poster::{HOIST_AT, Poster, SETTLED};
 
 pub enum Card {

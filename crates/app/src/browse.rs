@@ -2,7 +2,7 @@
 use gpui::{StyledImage, Div, FontWeight, ObjectFit, RenderImage, div, img, prelude::*, px, rgb};
 use lichtsaal_server::{
     Server,
-    screen::{Browse, Card, Display},
+    screen::{Browse, Card, Display, Page},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -153,19 +153,19 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
         let mut attempted = HashSet::new();
         let mut pending = HashMap::<String, tokio::task::AbortHandle>::new();
         loop {
-            let upcoming = scene.upcoming().map(|n| Card {
-                art: format!("next:{}", n.token),
-                ..Default::default()
-            });
             // The countdown owns the screen. Before it, the poster's still is
-            // one more picture beside whatever the phones are browsing.
-            let browsing = if scene.next.is_some() {
-                &[]
-            } else {
-                scene.display.browse.as_ref().map(|b| b.cards.as_slice()).unwrap_or_default()
-            };
-            let cards = || upcoming.iter().chain(browsing);
-            let wanted = |url: &String| cards().any(|c| c.art == *url);
+            // one more picture beside whatever the phones or a board show.
+            let upcoming = scene.upcoming().map(|n| format!("next:{}", n.token));
+            let mut art = Vec::new();
+            if scene.next.is_none() {
+                match &scene.display.page {
+                    Some(Page::Titles(page)) => art.extend(page.cards.iter().map(|c| c.art.clone())),
+                    Some(Page::Board(board)) => pictures(&board.root, &mut art),
+                    None => {}
+                }
+            }
+            art.splice(0..0, upcoming.clone());
+            let wanted = |url: &String| art.contains(url);
             pending.retain(|url, job| {
                 if !wanted(url) {
                     job.abort();
@@ -176,15 +176,15 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
             attempted.retain(wanted);
             scene.images.retain(|url, _| wanted(url));
             if let Some(http) = &client {
-                for card in cards() {
+                for source in &art {
                     if jobs.len() >= 3 {
                         break;
                     }
-                    if card.art.is_empty() || !attempted.insert(card.art.clone()) {
+                    if source.is_empty() || !attempted.insert(source.clone()) {
                         continue;
                     }
-                    let (url, http, player) = (card.art.clone(), http.clone(), player.clone());
-                    let offer = scene.upcoming().filter(|_| upcoming.as_ref().is_some_and(|u| u.art == card.art)).cloned();
+                    let (url, http, player) = (source.clone(), http.clone(), player.clone());
+                    let offer = scene.upcoming().filter(|_| upcoming.as_ref() == Some(source)).cloned();
                     let stills = stills.clone();
                     let job = jobs.spawn(async move {
                         if let Some(n) = offer {
@@ -204,7 +204,7 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
                             .flatten();
                         (url, image)
                     });
-                    pending.insert(card.art.clone(), job);
+                    pending.insert(source.clone(), job);
                 }
             }
             if tx.send(scene.clone()).is_err() {
@@ -244,6 +244,17 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
         }
     });
     rx
+}
+
+/// The pictures on a board, in reading order and at most a page's worth.
+fn pictures(node: &a2ui::Node, urls: &mut Vec<String>) {
+    match &node.kind {
+        a2ui::Kind::Image(image) if urls.len() < 24 && !urls.contains(&image.url) => urls.push(image.url.clone()),
+        a2ui::Kind::Row(flex) | a2ui::Kind::Column(flex) => flex.children.iter().for_each(|child| pictures(child, urls)),
+        a2ui::Kind::List { children, .. } => children.iter().for_each(|child| pictures(child, urls)),
+        a2ui::Kind::Card(child) => pictures(child, urls),
+        _ => {}
+    }
 }
 
 const PAPER: u32 = 0xf5f6fa;

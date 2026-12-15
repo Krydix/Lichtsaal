@@ -17,6 +17,8 @@ semver = "1"
 tempfile = "3"
 platform.workspace = true
 anyhow.workspace = true
+a2ui = { path = "../a2ui" }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
