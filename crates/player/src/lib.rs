@@ -279,6 +279,11 @@ impl Player {
         self.command(&["seek", &format!("{:.3}", seconds.max(0.0)), "absolute"])
     }
 
+    /// A quick seek to the nearest keyframe, for previews while the position is dragged.
+    pub fn scrub_to(&self, seconds: f64) -> Result<()> {
+        self.command(&["seek", &format!("{:.3}", seconds.max(0.0)), "absolute+keyframes"])
+    }
+
     pub fn seek_by(&self, seconds: f64) -> Result<()> {
         self.command(&["seek", &format!("{seconds:.3}"), "relative"])
     }

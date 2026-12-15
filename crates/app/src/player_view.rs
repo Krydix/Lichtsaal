@@ -21,6 +21,64 @@ const BAR_PADDING: f32 = 16.0;
 const BAR_LINGER: Duration = Duration::from_secs(3);
 /// How long a short message such as the new volume stays on screen.
 const NOTICE_LINGER: Duration = Duration::from_secs(2);
+/// Fewest milliseconds between preview seeks while the position is dragged.
+const SCRUB_INTERVAL: Duration = Duration::from_millis(90);
+/// How long a value set from the bar is shown before the player's polled
+/// state takes over again, which arrives only a few times a second.
+const SETTLE: Duration = Duration::from_millis(900);
+
+/// The position being dragged on the progress track.
+#[derive(Clone, Copy)]
+struct Scrub {
+    fraction: f32,
+    /// When the last preview seek went out.
+    sent: Option<Instant>,
+    /// The fraction of that preview, so a resting pointer sends nothing more.
+    sent_fraction: f32,
+}
+
+impl Scrub {
+    fn new(fraction: f32) -> Self {
+        Self { fraction, sent: None, sent_fraction: -1. }
+    }
+
+    /// Follows the pointer and says where to preview, at most once per interval.
+    fn follow(&mut self, fraction: f32, now: Instant) -> Option<f32> {
+        self.fraction = fraction;
+        let due = self.sent.is_none_or(|at| now.duration_since(at) >= SCRUB_INTERVAL);
+        (due && (fraction - self.sent_fraction).abs() > f32::EPSILON).then(|| {
+            self.sent = Some(now);
+            self.sent_fraction = fraction;
+            fraction
+        })
+    }
+}
+
+/// Where a button release seeks to. Only a drag that began on the track
+/// seeks: a release after moving the window or clicking the picture does not.
+fn release(scrub: Option<Scrub>, at: Option<f32>) -> Option<f32> {
+    let mut scrub = scrub?;
+    if let Some(fraction) = at {
+        scrub.fraction = fraction;
+    }
+    Some(scrub.fraction)
+}
+
+/// A value set from the bar, shown at once until the player reports it.
+fn settled(value: Option<(f64, Instant)>) -> Option<f64> {
+    value.filter(|(_, at)| at.elapsed() < SETTLE).map(|(v, _)| v)
+}
+
+/// How much of the volume step ending at `top` is lit, so the meter moves
+/// continuously instead of in steps of five.
+fn step_fill(level: f64, top: f64, step: f64) -> f32 {
+    ((level - (top - step)) / step).clamp(0., 1.) as f32
+}
+
+fn fraction_in(bounds: Bounds<Pixels>, position: Point<Pixels>) -> Option<f32> {
+    let width = f32::from(bounds.size.width);
+    (width > 0.).then(|| (f32::from(position.x - bounds.origin.x) / width).clamp(0., 1.))
+}
 
 /// Independent of playback activity, which is discarded on every idle frame.
 #[derive(Default)]
@@ -130,6 +188,11 @@ pub struct PlayerView {
     meter: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The left button went down on the volume meter and is still held.
     adjusting_volume: bool,
+    /// The left button went down on the progress track and is still held.
+    scrub: Option<Scrub>,
+    /// The volume and position last set from the bar, shown until the player catches up.
+    volume_set: Option<(f64, Instant)>,
+    seek_set: Option<(f64, Instant)>,
     /// The state at the last draw and when it was taken, to spot changes made from the remote.
     seen: Option<(PlayerState, Instant)>,
     /// A short message over the picture: the new volume, or a command that failed.
@@ -201,6 +264,7 @@ impl PlayerView {
                         view.pointer = None;
                         view.drag_from = None;
                         view.adjusting_volume = false;
+                        view.scrub = None;
                         view.projector_cursor.wake();
                     }
                     Event::Watch => view.browsing = false,
@@ -306,6 +370,9 @@ impl PlayerView {
             track: Rc::default(),
             meter: Rc::default(),
             adjusting_volume: false,
+            scrub: None,
+            volume_set: None,
+            seek_set: None,
             seen: None,
             notice: None,
             focus,
@@ -371,6 +438,14 @@ impl PlayerView {
                 self.volume_at(event.position, cx);
             } else {
                 self.adjusting_volume = false;
+            }
+        }
+        if self.scrub.is_some() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.scrub_at(event.position, cx);
+            } else {
+                // The release happened where this view could not see it.
+                self.finish_scrub(None, cx);
             }
         }
         // The move starts on the first movement rather than on the press, so a double
@@ -524,30 +599,61 @@ impl PlayerView {
 
     /// Sets the volume from where the pointer is over the meter.
     fn volume_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(bounds) = self.meter.get() else { return };
-        let width = f32::from(bounds.size.width);
-        if width <= 0. {
-            return;
-        }
-        let fraction = (f32::from(position.x - bounds.origin.x) / width).clamp(0., 1.);
+        let Some(fraction) = self.meter.get().and_then(|bounds| fraction_in(bounds, position)) else { return };
         let percent = (f64::from(fraction) * 100.).round();
-        let current = self.player.as_ref().map(|p| p.playback());
-        if current.is_some_and(|s| !s.muted && (s.volume - percent).abs() < 0.5) {
+        // Show the new level at once; the player's own state lags behind.
+        let shown = settled(self.volume_set).or_else(|| (!self.latest.state.muted).then_some(self.latest.state.volume));
+        if shown.is_some_and(|v| (v - percent).abs() < 0.5) {
+            self.volume_set = Some((percent, Instant::now()));
             return;
         }
+        self.volume_set = Some((percent, Instant::now()));
         self.set_volume(percent, cx);
     }
 
-    fn seek_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    fn track_fraction(&self, position: Point<Pixels>) -> Option<f32> {
+        self.track.get().and_then(|bounds| fraction_in(bounds, position))
+    }
+
+    /// A press on the progress track starts a drag there.
+    fn begin_scrub(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.wake(cx);
-        let (Some(player), Some(bounds)) = (&self.player, self.track.get()) else { return };
-        let state = player.playback();
-        let width = f32::from(bounds.size.width);
-        if state.duration <= 0. || width <= 0. {
+        let Some(fraction) = self.track_fraction(position) else { return };
+        if self.latest.state.duration <= 0. || self.player.is_none() {
             return;
         }
-        let fraction = (f32::from(position.x - bounds.origin.x) / width).clamp(0., 1.);
-        if let Err(problem) = player.seek_to(f64::from(fraction) * state.duration) {
+        self.scrub = Some(Scrub::new(fraction));
+        self.scrub_at(position, cx);
+    }
+
+    /// Continues a drag that began on the track. The bar follows the pointer
+    /// at once, while the picture follows with quick keyframe seeks.
+    fn scrub_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.wake(cx);
+        let duration = self.latest.state.duration;
+        let (Some(fraction), Some(scrub)) = (self.track_fraction(position), self.scrub.as_mut()) else { return };
+        if let Some(preview) = scrub.follow(fraction, Instant::now())
+            && let Some(player) = &self.player
+            && let Err(problem) = player.scrub_to(f64::from(preview) * duration)
+        {
+            self.notice = Some((problem.to_string(), Instant::now()));
+        }
+        cx.notify();
+    }
+
+    /// Ends a drag with one exact seek to where the button came up. Without a
+    /// drag in progress this does nothing, so releases elsewhere never seek.
+    fn finish_scrub(&mut self, position: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let at = position.and_then(|p| self.track_fraction(p));
+        let Some(fraction) = release(self.scrub.take(), at) else { return };
+        let duration = self.latest.state.duration;
+        let Some(player) = &self.player else { return };
+        if duration <= 0. {
+            return;
+        }
+        let target = f64::from(fraction) * duration;
+        self.seek_set = Some((target, Instant::now()));
+        if let Err(problem) = player.seek_to(target) {
             self.notice = Some((problem.to_string(), Instant::now()));
         }
         cx.notify();
@@ -606,6 +712,7 @@ impl PlayerView {
                     .child("10"),
             )
         };
+        let scrubbing = self.scrub.is_some();
         let divider = || div().flex_none().w(px(1.)).h(px(22.)).mx_1().bg(rgba(0xffffff1f));
         let record = |cell: &Rc<Cell<Option<Bounds<Pixels>>>>| {
             let cell = cell.clone();
@@ -628,23 +735,38 @@ impl PlayerView {
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, cx.listener(|v, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                v.seek_at(e.position, cx);
+                v.begin_scrub(e.position, cx);
             }))
             .child(record(&self.track))
             .child(
                 div()
+                    .relative()
                     .w_full()
-                    .h(px(6.0))
+                    .h(px(if scrubbing { 8.0 } else { 6.0 }))
                     .rounded_full()
                     .bg(rgba(0xffffff26))
-                    .child(div().h_full().rounded_full().bg(rgb(0xff334f)).w(gpui::relative(progress))),
+                    .child(div().h_full().rounded_full().bg(rgb(0xff334f)).w(gpui::relative(progress)))
+                    // A handle under the pointer, so the position reads as something to drag.
+                    .when(rich || scrubbing, |line| {
+                        let knob = if scrubbing { 16. } else { 12. };
+                        line.child(
+                            div()
+                                .absolute()
+                                .top(px((if scrubbing { 8. } else { 6. } - knob) / 2.))
+                                .left(gpui::relative(progress))
+                                .ml(px(-knob / 2.))
+                                .size(px(knob))
+                                .rounded_full()
+                                .bg(rgb(0xffffff)),
+                        )
+                    }),
             );
         let time = div()
             .flex_none()
             .whitespace_nowrap()
             .text_sm()
             .text_color(rgb(0xc4cad2))
-            .child(format!("{} / {}", clock(state.position), clock(state.duration)));
+            .child(format!("{} / {}", clock(f64::from(progress) * state.duration), clock(state.duration)));
 
         let mut bar = div()
             .absolute()
@@ -667,16 +789,22 @@ impl PlayerView {
             return bar.child(play).child(track).child(time);
         }
 
-        let level = if state.muted { 0. } else { state.volume.clamp(0., 100.) };
+        let level = settled(self.volume_set)
+            .or_else(|| (!state.muted).then_some(state.volume))
+            .unwrap_or(0.)
+            .clamp(0., 100.);
         let mut steps = div().flex().items_end().justify_between().w_full().h(px(18.));
         for step in 1..=20u32 {
-            let value = f64::from(step) * 5.;
+            let lit = step_fill(level, f64::from(step) * 5., 5.);
+            let column = || div().absolute().bottom_0().left_0().w_full().rounded(px(1.));
             steps = steps.child(
                 div()
+                    .relative()
                     .w(px(4.))
                     .h(px(6. + step as f32 * 0.6))
-                    .rounded(px(1.))
-                    .bg(if value <= level + 0.5 { rgba(0xf4f5f7ff) } else { rgba(0xffffff2e) }),
+                    .child(column().h_full().bg(rgba(0xffffff2e)))
+                    // Partly lit from the bottom while the level is inside this step.
+                    .child(column().h(gpui::relative(lit)).bg(rgba(0xf4f5f7ff))),
             );
         }
         // One target for the whole meter: press anywhere and drag to set it.
@@ -800,7 +928,19 @@ impl Render for PlayerView {
         if waiting.is_some() {
             self.show_admin = false;
         }
-        let progress = if state.duration > 0.0 { (state.position / state.duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        // A drag, or a seek the player has not reported yet, wins over the polled position.
+        if self.seek_set.is_some_and(|(target, _)| (state.position - target).abs() < 1.5) {
+            self.seek_set = None;
+        }
+        if self.volume_set.is_some_and(|(v, _)| !self.adjusting_volume && !state.muted && (state.volume - v).abs() < 0.5) {
+            self.volume_set = None;
+        }
+        let progress = match (self.scrub, settled(self.seek_set)) {
+            _ if state.duration <= 0.0 => 0.0,
+            (Some(scrub), _) => scrub.fraction,
+            (None, Some(target)) => (target / state.duration).clamp(0.0, 1.0) as f32,
+            (None, None) => (state.position / state.duration).clamp(0.0, 1.0) as f32,
+        };
 
         let display = &self.scene.display;
         let sharing = waiting.is_none() && !self.show_admin && self.scene.next.is_none()
@@ -1067,6 +1207,10 @@ impl Render for PlayerView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::pointer_moved))
+            .on_mouse_up(MouseButton::Left, cx.listener(|v, e: &gpui::MouseUpEvent, _, cx| {
+                v.adjusting_volume = false;
+                v.finish_scrub(Some(e.position), cx);
+            }))
             .on_mouse_exit(cx.listener(|v, _, _, cx| {
                 v.pointer = None;
                 v.projector_cursor.outside = true;
@@ -1109,6 +1253,46 @@ mod tests {
         assert!(cursor.time_left(start + BAR_LINGER).is_zero());
         cursor.wake();
         assert_eq!(cursor.time_left(start + BAR_LINGER), BAR_LINGER);
+    }
+
+    #[test]
+    fn volume_meter_fills_continuously_between_steps() {
+        assert_eq!(step_fill(0., 5., 5.), 0.);
+        assert_eq!(step_fill(2.5, 5., 5.), 0.5);
+        assert_eq!(step_fill(5., 5., 5.), 1.);
+        assert_eq!(step_fill(47., 50., 5.), 0.4);
+        assert_eq!(step_fill(100., 50., 5.), 1.);
+        assert_eq!(step_fill(30., 50., 5.), 0.);
+    }
+
+    #[test]
+    fn only_a_drag_that_began_on_the_track_seeks_on_release() {
+        // Moving the window or clicking the picture ends with a release too.
+        assert_eq!(release(None, Some(0.7)), None);
+        assert_eq!(release(None, None), None);
+        assert_eq!(release(Some(Scrub::new(0.2)), Some(0.6)), Some(0.6));
+        assert_eq!(release(Some(Scrub::new(0.2)), None), Some(0.2));
+    }
+
+    #[test]
+    fn previews_while_dragging_are_spaced_out() {
+        let start = Instant::now();
+        let mut scrub = Scrub::new(0.1);
+        assert_eq!(scrub.follow(0.1, start), Some(0.1));
+        assert_eq!(scrub.follow(0.3, start + Duration::from_millis(30)), None);
+        assert_eq!(scrub.fraction, 0.3);
+        assert_eq!(scrub.follow(0.3, start + SCRUB_INTERVAL), Some(0.3));
+        assert_eq!(scrub.follow(0.3, start + SCRUB_INTERVAL * 3), None);
+    }
+
+    #[test]
+    fn drag_positions_clamp_to_the_track() {
+        let bounds = Bounds::new(gpui::point(px(100.), px(0.)), gpui::size(px(200.), px(28.)));
+        assert_eq!(fraction_in(bounds, gpui::point(px(150.), px(5.))), Some(0.25));
+        assert_eq!(fraction_in(bounds, gpui::point(px(20.), px(5.))), Some(0.));
+        assert_eq!(fraction_in(bounds, gpui::point(px(900.), px(-40.))), Some(1.));
+        let empty = Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(0.), px(28.)));
+        assert_eq!(fraction_in(empty, gpui::point(px(5.), px(5.))), None);
     }
 
     #[test]
