@@ -1,6 +1,7 @@
 //! The whole backend in one process: remote gateway, YouTube session, media
 //! requests, the tunnel-only downloader and the web UI.
 
+pub mod access;
 mod engine;
 mod preferences;
 pub mod network;
@@ -335,6 +336,7 @@ pub struct DesktopApi {
     library: Arc<LibrarySettings>,
     routes: Router,
     pairing: pairing::Pairing,
+    access: access::Access,
     yt_dlp: Option<yt_dlp_updates::YtDlpUpdates>,
 }
 
@@ -398,7 +400,7 @@ pub struct Server {
     pub addr: SocketAddr,
     pub pairing: pairing::Pairing,
     pub vpn: VpnManager,
-    discovery: Option<mdns_sd::ServiceDaemon>,
+    pub access: access::Access,
     _instance: std::fs::File,
     media: Media,
     gateway: Gateway,
@@ -427,6 +429,12 @@ impl Server {
             result => result.with_context(|| format!("could not listen on port {}", config.port))?,
         };
         let addr = listener.local_addr()?;
+        // Only the native window can switch other devices off, together with TV mode.
+        let access = access::Access::new(
+            addr,
+            config.output.is_none() || preferences::remote_access(&config.data_dir),
+            config.output.is_some(),
+        );
         let internal = match addr.ip() {
             IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
             IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
@@ -483,7 +491,7 @@ impl Server {
         // reads where to find this process, and the token that proves it may.
         let token = pairing.local_agent(&config.data_dir.join("agent-token"))?;
         mcp::announce(&config.data_dir, SocketAddr::new(internal, addr.port()), &token)?;
-        let assistant = mcp::router(mcp::Mcp::new(routes.clone(), config.output.as_ref().map(|_| pairing.screen.clone())).await);
+        let assistant = mcp::router(mcp::Mcp::new(routes.clone(), config.output.as_ref().map(|_| pairing.screen.clone())).await, access.clone());
         let yt_dlp = config.output.as_ref().and_then(|_| yt_dlp_updates::YtDlpUpdates::new(&config.data_dir));
         // Never mount the desktop handle on a listener. All incoming requests
         // still pass through pairing.protect below.
@@ -497,6 +505,7 @@ impl Server {
             }),
             routes: routes.clone(),
             pairing: pairing.clone(),
+            access: access.clone(),
             yt_dlp: yt_dlp.clone(),
         });
         routes = routes.merge(assistant);
@@ -508,11 +517,12 @@ impl Server {
             app = app.fallback_service(remote_files(ui));
         }
 
+        let gate = access.listener(listener);
         let mut tasks = vec![
             tokio::spawn({
                 let wait = until_stopped();
                 async move {
-                    let _ = axum::serve(listener, app).with_graceful_shutdown(wait).await;
+                    let _ = axum::serve(gate, app).with_graceful_shutdown(wait).await;
                 }
             }),
         ];
@@ -524,7 +534,7 @@ impl Server {
         }
         Ok(Self {
             _instance: instance,
-            discovery: desktop.as_ref().and_then(|_| network::announce(addr).ok()),
+            access,
             media_root: config.media_root,
             desktop,
             addr,
@@ -538,7 +548,7 @@ impl Server {
     }
 
     pub async fn shutdown(self) {
-        if let Some(d) = self.discovery { let _ = d.shutdown(); }
+        self.access.shutdown();
         let _ = self.stop.send(true);
         if let Err(error) = self.gateway.flush().await {
             tracing::warn!(%error, "Could not save final playback state");
@@ -624,6 +634,7 @@ mod desktop_tests {
             }),
             routes: gateway.router(),
             pairing: pairing.clone(),
+            access: access::Access::new(SocketAddr::from(([127, 0, 0, 1], 0)), true, false),
             yt_dlp: None,
         };
         let remote = pairing.protect(api.routes.clone());

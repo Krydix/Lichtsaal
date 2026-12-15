@@ -1224,7 +1224,11 @@ impl Ui<'_, '_> {
                     ));
                 }
                 body.when(!found, |b| {
-                    b.child(label("No matching releases yet. Refresh after the search finishes."))
+                    b.child(label(if cfg!(target_os = "macos") {
+                        "No matching releases yet. Press ⌘R to check again once the search finishes."
+                    } else {
+                        "No matching releases yet. Press Ctrl+R to check again once the search finishes."
+                    }))
                 })
             }
             Page::Main(Youtube | Films | Series) | Page::Channel(_) => {
@@ -1285,17 +1289,7 @@ impl Ui<'_, '_> {
                     .child(heading),
             );
         }
-        header = header.child(spacer()).child(
-            self.click(Action::Refresh)
-                .size(px(38.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(12.))
-                .text_color(rgb(DIM))
-                .hover(|s| s.bg(rgb(SURFACE)).text_color(rgb(TEXT)))
-                .child(tinted("M20 12a8 8 0 1 1-2.3-5.7 M20 4v4h-4", DIM)),
-        );
+        header = header.child(spacer());
         let mut main = div()
             .flex()
             .flex_col()
@@ -1542,6 +1536,7 @@ impl Render for Desktop {
         self.poll(cx);
         let w = f32::from(window.viewport_size().width);
         self.nav.begin();
+        let overlay = self.overlay();
         let ui = Ui {
             d: self,
             window,
@@ -1551,6 +1546,53 @@ impl Render for Desktop {
             zone: Cell::new(Zone::Chrome),
             artwork: RefCell::new(vec![]),
         };
+        // Playback options float over the running film, so changes to speed,
+        // audio and subtitles show while they are made.
+        if overlay {
+            let body = ui.tracks();
+            let done = ui.primary("Done", Action::Back);
+            drop(ui);
+            return div()
+                .id("playback-overlay")
+                .size_full()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .p_4()
+                .text_color(rgb(TEXT))
+                .text_size(px(14.))
+                // A click on the picture above the panel returns to the film.
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|v, _, window, cx| {
+                        window.focus(&v.focus, cx);
+                        v.act(Action::Back, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .id("playback-panel")
+                        .max_h(gpui::relative(0.7))
+                        .overflow_y_scroll()
+                        .p_4()
+                        .rounded(px(20.))
+                        .bg(rgba(0x0b0d10d9))
+                        .border_1()
+                        .border_color(rgba(0xffffff14))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .mb_3()
+                                .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).child("Playback"))
+                                .child(done),
+                        )
+                        .child(body),
+                )
+                .into_any_element();
+        }
         let topbar = ui.topbar(w < 1240.);
         let main = ui.main();
         let hints = ui.hints();
@@ -1628,6 +1670,6 @@ impl Render for Desktop {
         {
             cx.defer_in(window, move |_, window, cx| window.focus(&handle, cx));
         }
-        root
+        root.into_any_element()
     }
 }

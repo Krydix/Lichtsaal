@@ -55,11 +55,24 @@ impl Mcp {
     }
 }
 
-pub(crate) fn router(mcp: Mcp) -> Router {
+/// Shown to assistants while TV mode, and with it all remote control, is off.
+pub(crate) const SWITCHED_OFF: &str = "Remote control is off. Turn TV mode on in Lichtsaal's Settings to use an assistant.";
+
+pub(crate) fn router(mcp: Mcp, access: crate::access::Access) -> Router {
     let refuse = || async { StatusCode::METHOD_NOT_ALLOWED };
     Router::new()
         .route("/api/mcp", post(handle).get(refuse).delete(refuse))
         .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(axum::middleware::from_fn(move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let open = access.is_open();
+            async move {
+                if open {
+                    next.run(request).await
+                } else {
+                    failure(StatusCode::FORBIDDEN, &Value::Null, -32000, SWITCHED_OFF, None)
+                }
+            }
+        }))
         .with_state(Arc::new(mcp))
 }
 
