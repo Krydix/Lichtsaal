@@ -122,9 +122,53 @@ const TOOLS: &[Tool] = &[
     read(
         "search_youtube",
         "Search YouTube",
-        "Finds YouTube videos to play or queue.",
-        || json!({"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10}}),
+        "Finds YouTube videos to play or queue. A channel whose name matches the query comes back as channel, for youtube_channel.",
+        || {
+            json!({
+                "query": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10},
+                "offset": {"type": "integer", "minimum": 0, "description": "nextOffset of the previous answer, for more results."},
+            })
+        },
         &["query"],
+    ),
+    read(
+        "youtube_home",
+        "YouTube Home feed",
+        "The household's YouTube Home recommendations when an account is connected (personalized is true), otherwise popular videos.",
+        || {
+            json!({
+                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 12},
+                "page": {"type": "string", "description": "nextPage of the previous answer, for more recommendations."},
+            })
+        },
+        &[],
+    ),
+    read(
+        "youtube_channel",
+        "A YouTube channel's videos",
+        "The latest videos of a channel, newest first, with the channel's name and description.",
+        || {
+            json!({
+                "channel": {"type": "string", "description": "channelId of a video or search result, or a handle such as @name."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 12},
+                "offset": {"type": "integer", "minimum": 0, "description": "nextOffset of the previous answer, for older videos."},
+            })
+        },
+        &["channel"],
+    ),
+    read(
+        "youtube_video",
+        "Related videos and comments",
+        "What YouTube recommends next to a video, and its top comments. Needs a connected YouTube account.",
+        || {
+            json!({
+                "video_id": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10, "description": "For the related videos and for the comments, each."},
+                "comments_page": {"type": "string", "description": "nextCommentsPage of the previous answer: returns only more comments."},
+            })
+        },
+        &["video_id"],
     ),
     tool(
         "play_youtube",
@@ -253,7 +297,7 @@ const TOOLS: &[Tool] = &[
                             },
                         },
                     },
-                    "wide": {"type": "boolean", "default": false, "description": "Landscape pictures, for YouTube videos and episodes."},
+                    "wide": {"type": "boolean", "default": false, "description": "Landscape pictures, for YouTube videos and episodes. For a video, pass its thumbnail as image."},
                     "messages": {"type": "array", "minItems": 1, "items": {"type": "object"}, "description": A2UI},
                     "seconds": {"type": "integer", "minimum": 10, "maximum": 3600, "default": 600, "description": "How long it stays. Every call restarts it."},
                 })
@@ -350,6 +394,11 @@ fn library_item(item: &Value) -> Value {
         }
     }
     out
+}
+
+fn videos(items: &Value, count: usize) -> Value {
+    let keys = ["id", "title", "channelName", "channelId", "duration", "viewCount", "publishedText", "thumbnail"];
+    items.as_array().map(Vec::as_slice).unwrap_or_default().iter().take(count).map(|video| pick(video, &keys)).collect()
 }
 
 fn release(candidate: &Value) -> Value {
@@ -491,10 +540,60 @@ impl Mcp {
     }
 
     async fn search_youtube(&self, args: &Value) -> Result<Value> {
-        let found = self.get(&format!("/api/catalog/search?q={}", encode(text(args, "query")?))).await?;
-        let items = found["items"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let keys = ["id", "title", "channelName", "duration", "viewCount", "publishedText", "thumbnail"];
-        Ok(json!({"items": items.iter().take(limit(args, 10, 25)).map(|video| pick(video, &keys)).collect::<Vec<_>>()}))
+        let offset = args["offset"].as_u64().unwrap_or(0);
+        let found = self.get(&format!("/api/catalog/search?q={}&offset={offset}", encode(text(args, "query")?))).await?;
+        let mut out = json!({"items": videos(&found["items"], limit(args, 10, 25))});
+        for key in ["channel", "nextOffset"] {
+            if !found[key].is_null() {
+                out[key] = found[key].clone();
+            }
+        }
+        Ok(out)
+    }
+
+    async fn youtube_home(&self, args: &Value) -> Result<Value> {
+        let page = args["page"].as_str().unwrap_or_default();
+        let home = self.get(&format!("/api/catalog/home?continuation={}", encode(page))).await?;
+        let mut out = json!({"personalized": home["personalized"] == true, "items": videos(&home["items"], limit(args, 12, 25))});
+        if !home["nextPageToken"].is_null() {
+            out["nextPage"] = home["nextPageToken"].clone();
+        }
+        Ok(out)
+    }
+
+    async fn youtube_channel(&self, args: &Value) -> Result<Value> {
+        let offset = args["offset"].as_u64().unwrap_or(0);
+        let channel = self.get(&format!("/api/catalog/channel/{}?offset={offset}", encode(text(args, "channel")?))).await?;
+        let mut out = pick(&channel, &["id", "title", "nextOffset"]);
+        out["description"] = json!(clip(channel["description"].as_str().unwrap_or_default(), 400));
+        out["items"] = videos(&channel["items"], limit(args, 12, 25));
+        Ok(out)
+    }
+
+    async fn youtube_video(&self, args: &Value) -> Result<Value> {
+        let id = text(args, "video_id")?;
+        let count = limit(args, 10, 25);
+        let comments = |page: &Value| {
+            let list = page["comments"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let mut out = json!({"comments": list.iter().take(count).map(|comment| {
+                let mut comment = pick(comment, &["author", "text", "publishedText", "likeCount", "replyCount"]);
+                comment["text"] = json!(clip(comment["text"].as_str().unwrap_or_default(), 500));
+                comment
+            }).collect::<Vec<_>>()});
+            if !page["nextPageToken"].is_null() {
+                out["nextCommentsPage"] = page["nextPageToken"].clone();
+            }
+            out
+        };
+        if let Some(page) = args["comments_page"].as_str() {
+            let path = format!("/api/catalog/watch/{}/continuation", encode(id));
+            return Ok(comments(&self.send("POST", &path, json!({"continuation": page})).await?));
+        }
+        let context = self.get(&format!("/api/catalog/watch/{}", encode(id))).await?;
+        let mut out = comments(&context);
+        out["related"] = videos(&context["recommendations"], count);
+        out["commentsDisabled"] = json!(context["commentsDisabled"] == true);
+        Ok(out)
     }
 
     async fn play_youtube(&self, args: &Value) -> Result<Value> {
@@ -740,6 +839,9 @@ pub(super) async fn call(mcp: &Mcp, caller: Caller, name: &str, args: &Value) ->
             Ok(json!({"ok": true}))
         }
         "search_youtube" => mcp.search_youtube(args).await,
+        "youtube_home" => mcp.youtube_home(args).await,
+        "youtube_channel" => mcp.youtube_channel(args).await,
+        "youtube_video" => mcp.youtube_video(args).await,
         "play_youtube" => mcp.play_youtube(args).await,
         "remove_from_queue" => {
             mcp.send("DELETE", &format!("/api/queue/{}", encode(text(args, "queue_id")?)), Value::Null).await?;

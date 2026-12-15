@@ -11,6 +11,7 @@ use tower::ServiceExt;
 struct Client {
     app: Router,
     token: String,
+    access: crate::access::Access,
 }
 
 impl Client {
@@ -18,8 +19,9 @@ impl Client {
     async fn new(dir: &std::path::Path, routes: Router, screen: Option<Screen>) -> (Self, Pairing) {
         let pairing = Pairing::new(dir.join("devices.json")).unwrap();
         let token = pairing.local_agent(&dir.join("agent-token")).unwrap();
-        let mcp = router(Mcp::new(routes.clone(), screen).await);
-        (Self { app: pairing.protect(routes.merge(mcp)), token }, pairing)
+        let access = crate::access::Access::new(std::net::SocketAddr::from(([127, 0, 0, 1], 0)), true, false);
+        let mcp = router(Mcp::new(routes.clone(), screen).await, access.clone());
+        (Self { app: pairing.protect(routes.merge(mcp)), token, access }, pairing)
     }
 
     async fn post(&self, token: &str, headers: &[(&str, &str)], body: Value) -> (StatusCode, Value) {
@@ -144,6 +146,13 @@ async fn an_assistant_finds_plays_and_presents_library_titles() {
     assert!(client.tool(token, "show_on_screen", json!({"items": [{"subtitle": "nameless"}]})).await.unwrap_err().contains("title"));
     assert!(client.tool(token, "show_on_screen", json!({"view": "canvas", "items": [{"title": "x"}]})).await.is_err());
 
+    // TV mode off switches assistants off with the rest of remote control.
+    client.access.set(false);
+    let (status, body) = client.post(token, &[], json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
+    assert_eq!((status, body["error"]["message"].as_str()), (StatusCode::FORBIDDEN, Some(SWITCHED_OFF)));
+    client.access.set(true);
+    assert_eq!(client.tool(token, "search_library", json!({"query": "nothing"})).await.unwrap()["total"], 0);
+
     let playing = client.tool(token, "play_library_item", json!({"type": "movies", "id": movie["id"]})).await.unwrap();
     assert!(output.state().active, "{playing}");
     client.tool(token, "control_playback", json!({"action": "volume", "volume": 30})).await.unwrap();
@@ -155,6 +164,51 @@ async fn an_assistant_finds_plays_and_presents_library_titles() {
     assert_eq!(client.tool(token, "clear_screen", json!({})).await.unwrap(), json!({"cleared": true}));
     assert_eq!(*tv.subscribe().borrow(), crate::screen::Display::default());
     gateway.shutdown();
+}
+
+#[tokio::test]
+async fn an_assistant_browses_youtube_beyond_search() {
+    let video = |id: &str| json!({"id": id, "title": format!("Video {id}"), "channelName": "Channel", "channelId": "UCabc", "duration": 61, "thumbnail": "https://i.ytimg.com/x.jpg", "source": "youtube"});
+    let (first, second) = (video("aaaaaaaaaaa"), video("bbbbbbbbbbb"));
+    let (home, results, uploads, related) = (json!([first, second]), json!([first]), json!([second]), json!([first, second]));
+    let query = |uri: &axum::http::Uri| uri.query().unwrap_or_default().to_string();
+    let routes = Router::new()
+        .route("/api/catalog/home", get(move |uri: axum::http::Uri| async move { Json(json!({"personalized": true, "items": home, "nextPageToken": format!("after:{}", query(&uri))})) }))
+        .route("/api/catalog/search", get(move |uri: axum::http::Uri| async move { Json(json!({"items": results, "channel": {"channelId": "UCabc", "channelName": "Channel"}, "nextOffset": 24, "asked": query(&uri)})) }))
+        .route(
+            "/api/catalog/channel/{id}",
+            get(move |axum::extract::Path(id): axum::extract::Path<String>, uri: axum::http::Uri| async move {
+                Json(json!({"id": id, "title": "Channel", "description": "d".repeat(900), "items": uploads, "nextOffset": query(&uri)}))
+            }),
+        )
+        .route(
+            "/api/catalog/watch/aaaaaaaaaaa",
+            get(move || async move {
+                Json(json!({"recommendations": related, "commentsDisabled": false, "nextPageToken": "more",
+                    "comments": [{"id": "c", "author": "@ann", "text": "Great", "likeCount": "12", "replyCount": 2, "avatar": "https://x/a.jpg"}]}))
+            }),
+        )
+        .route("/api/catalog/watch/aaaaaaaaaaa/continuation", post(|Json(body): Json<Value>| async move { Json(json!({"comments": [{"author": "@bo", "text": body["continuation"]}], "nextPageToken": null})) }));
+    let dir = tempfile::tempdir().unwrap();
+    let (client, _) = Client::new(dir.path(), routes, None).await;
+    let token = client.token.as_str();
+
+    let home = client.tool(token, "youtube_home", json!({"limit": 1, "page": "p 2"})).await.unwrap();
+    assert_eq!((&home["personalized"], home["items"].as_array().unwrap().len(), &home["nextPage"]), (&json!(true), 1, &json!("after:continuation=p+2")));
+    assert_eq!(home["items"][0], json!({"id": "aaaaaaaaaaa", "title": "Video aaaaaaaaaaa", "channelName": "Channel", "channelId": "UCabc", "duration": 61, "thumbnail": "https://i.ytimg.com/x.jpg"}));
+
+    let found = client.tool(token, "search_youtube", json!({"query": "the channel", "offset": 24})).await.unwrap();
+    assert_eq!((&found["channel"]["channelId"], &found["nextOffset"], found.get("asked")), (&json!("UCabc"), &json!(24), None));
+
+    let channel = client.tool(token, "youtube_channel", json!({"channel": "@name", "offset": 30})).await.unwrap();
+    assert_eq!((&channel["id"], &channel["nextOffset"], &channel["items"][0]["id"]), (&json!("@name"), &json!("offset=30"), &json!("bbbbbbbbbbb")));
+    assert_eq!(channel["description"].as_str().unwrap().chars().count(), 400);
+
+    let about = client.tool(token, "youtube_video", json!({"video_id": "aaaaaaaaaaa", "limit": 1})).await.unwrap();
+    assert_eq!(about["comments"], json!([{"author": "@ann", "text": "Great", "likeCount": "12", "replyCount": 2}]));
+    assert_eq!((about["related"].as_array().unwrap().len(), &about["nextCommentsPage"], &about["commentsDisabled"]), (1, &json!("more"), &json!(false)));
+    let more = client.tool(token, "youtube_video", json!({"video_id": "aaaaaaaaaaa", "comments_page": "more"})).await.unwrap();
+    assert_eq!(more, json!({"comments": [{"author": "@bo", "text": "more"}]}));
 }
 
 #[tokio::test]

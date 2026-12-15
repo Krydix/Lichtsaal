@@ -37,6 +37,7 @@ When someone wants to watch a missing title right away and watch_request is offe
 plays as soon as enough is downloaded and tells you when; pass on its warning. When you suggest titles or want the room to see something, \
 put it on the TV with show_on_screen instead of reading a list aloud, with view a2ui for anything that is not a list of titles, \
 such as the weather or departures, and clear_screen when the conversation moves on. \
+For YouTube, youtube_home, youtube_channel and youtube_video browse like the app does; show videos with wide and their thumbnail. \
 Keep spoken answers short; ids are for tool calls, not for people.";
 
 pub(crate) struct Mcp {
@@ -55,11 +56,24 @@ impl Mcp {
     }
 }
 
-pub(crate) fn router(mcp: Mcp) -> Router {
+/// Shown to assistants while TV mode, and with it all remote control, is off.
+pub(crate) const SWITCHED_OFF: &str = "Remote control is off. Turn TV mode on in Lichtsaal's Settings to use an assistant.";
+
+pub(crate) fn router(mcp: Mcp, access: crate::access::Access) -> Router {
     let refuse = || async { StatusCode::METHOD_NOT_ALLOWED };
     Router::new()
         .route("/api/mcp", post(handle).get(refuse).delete(refuse))
         .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(axum::middleware::from_fn(move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let open = access.is_open();
+            async move {
+                if open {
+                    next.run(request).await
+                } else {
+                    failure(StatusCode::FORBIDDEN, &Value::Null, -32000, SWITCHED_OFF, None)
+                }
+            }
+        }))
         .with_state(Arc::new(mcp))
 }
 

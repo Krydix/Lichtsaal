@@ -195,7 +195,8 @@ pub async fn load(api: &DesktopApi, page: &Page, query: &str, continuation: &str
             );
             return Ok(
                 json!({"folders":folders?, "languages":langs?, "options":options.ok(),"player":player?["player"],"account":account.ok(),
-                "vpn":vpn.ok(),"tmdb":tmdb.ok(),"sources":sources.ok(),"imports":imports.ok(),"browser":browser.ok(),"kodi":snapshot?["kodi"]}),
+                "vpn":vpn.ok(),"tmdb":tmdb.ok(),"sources":sources.ok(),"imports":imports.ok(),"browser":browser.ok(),"kodi":snapshot?["kodi"],
+                "ytDlp":api.yt_dlp_updates().map(|updates| updates.status())}),
             );
         }
     };

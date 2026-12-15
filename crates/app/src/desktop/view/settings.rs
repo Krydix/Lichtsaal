@@ -421,6 +421,11 @@ impl Ui<'_, '_> {
             .child(row().flex_wrap().when(self.d.tv_mode(), |r| r.child(self.button("TV mode", Action::Theatre))).child(self.button(
                 "Forget all remotes",confirm("Revoke every paired phone and browser?", Action::Forget))));
         let mut navigation = row().flex_wrap();
+        // General holds TV mode and the player, so it needs a tab of its own
+        // rather than appearing only while no other tab is open.
+        if !self.d.welcome {
+            navigation = navigation.child(self.choice("General", self.d.setup.is_none(), Action::Setup(None)));
+        }
         for label in ["Library", "YouTube", "Downloads", "Pair phone"] {
             navigation = navigation.child(self.choice(label, self.d.setup == Some(label), Action::Setup(Some(label))));
         }
@@ -457,6 +462,12 @@ impl Ui<'_, '_> {
                     .child(sources).child(group("Download limits · apply on restart").child(seed).child(reserve))
             }
             Some("YouTube") => body.child(label("Sign in only if you want personalized recommendations.")).child(account),
+            Some("Pair phone") if !self.d.tv_mode() => body.child(
+                group("Remote control is off")
+                    .child(label("Turn TV mode on to pair phones and let them, browsers and assistants control Lichtsaal. Phones you paired before stay paired."))
+                    .child(row().flex_wrap().child(self.button("Turn TV mode on", Action::Pref("tvMode", json!(true)))).child(self.button(
+                        "Forget all remotes", confirm("Revoke every paired phone and browser?", Action::Forget)))),
+            ),
             Some("Pair phone") => body.child(devices),
             Some("Library") => {
                 let mut languages = row().flex_wrap().child(label("TMDB language · applies on restart"));
@@ -498,6 +509,23 @@ impl Ui<'_, '_> {
                     } else {
                         "Check GitHub at startup and daily. This build only announces new releases."
                     }));
+                let yt = &data["ytDlp"];
+                if let Some(active) = yt["active"].as_str() {
+                    let detail = if yt["checking"] == true {
+                        "checking…".to_owned()
+                    } else if yt["active"] != yt["bundled"] {
+                        format!("updated from {}", text(yt, "bundled"))
+                    } else if yt["enabled"] == true {
+                        "updates automatically".to_owned()
+                    } else {
+                        "updates with the app".to_owned()
+                    };
+                    let mut line = row().flex_wrap().child(label(format!("yt-dlp {active} · {detail}")));
+                    if yt["enabled"] == true {
+                        line = line.child(self.button("Update yt-dlp now", Action::UpdateYtDlp));
+                    }
+                    about = about.child(line);
+                }
                 let playback = self.d.diagnostics.snapshot();
                 if let (Some(w), Some(h)) = (playback["width"].as_i64(), playback["height"].as_i64()) {
                     about = about.child(label(format!("Last playback   {w} × {h}   ·   {}   ·   {} output",
@@ -515,9 +543,9 @@ impl Ui<'_, '_> {
         let on = self.d.tv_mode();
         group("TV mode")
             .child(label(if on {
-                "Lichtsaal opens on the projector with the pairing code, so phones can control the big screen. Turn this off to use it as a regular desktop app."
+                "Lichtsaal opens on the projector with the pairing code, so phones and assistants can control the big screen. Turn this off to use it as a regular desktop app with remote control switched off."
             } else {
-                "Lichtsaal opens as a regular desktop app and hides TV mode. Phones that are already paired can still browse and play."
+                "Lichtsaal is a regular desktop app. Remote control is off: phones, browsers and assistants can’t reach it. Paired phones stay paired and work again once TV mode is back on."
             }))
             .child(
                 row()

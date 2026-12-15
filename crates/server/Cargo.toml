@@ -40,6 +40,9 @@ vpnnet = { path = "../vpnnet" }
 tempfile = "3"
 rand.workspace = true
 sha2 = "0.10"
+hex = "0.4"
+ring = "0.17"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 tower = { version = "0.5", features = ["util"] }
 

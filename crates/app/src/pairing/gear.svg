@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-50 -50 100 100" fill="none" stroke="black">
+  <circle r="44" stroke-width="11" stroke-dasharray="7 6.823"/>
+  <circle r="37" stroke-width="9"/>
+  <circle r="28" stroke-width="2"/>
+  <circle r="21" stroke-width="14" stroke-dasharray="8 8.493"/>
+  <circle r="10" stroke-width="10"/>
+</svg>

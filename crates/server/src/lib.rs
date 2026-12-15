@@ -1,6 +1,7 @@
 //! The whole backend in one process: remote gateway, YouTube session, media
 //! requests, the tunnel-only downloader and the web UI.
 
+pub mod access;
 mod engine;
 mod preferences;
 pub mod network;
@@ -11,6 +12,7 @@ use folders::LibrarySettings;
 pub mod pairing;
 pub mod screen;
 pub mod vpn;
+pub mod yt_dlp_updates;
 
 use std::{
     future::Future,
@@ -73,6 +75,50 @@ fn remote_ui(exe: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
         .and_then(Path::parent)
         .map(|dir| dir.join("dist"));
     [bundled, portable, workspace, Some(cwd.join("dist"))].into_iter().flatten().find(|dir| dir.join("index.html").is_file())
+}
+
+// The remote's page and `version.json` must always be asked for again, or a
+// phone keeps the old remote after an app update. Built assets carry a content
+// hash in their name, so they can be kept forever.
+fn remote_files(ui: &Path) -> Router {
+    async fn cache_policy(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+        let immutable = req.uri().path().starts_with("/assets/");
+        let mut response = next.run(req).await;
+        if response.status().is_success() || response.status() == axum::http::StatusCode::NOT_MODIFIED {
+            let policy = if immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
+            response.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static(policy));
+        }
+        response
+    }
+    Router::new()
+        .fallback_service(ServeDir::new(ui).fallback(ServeFile::new(ui.join("index.html"))))
+        .layer(axum::middleware::from_fn(cache_policy))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn remote_page_is_revalidated_and_assets_are_kept() -> Result<()> {
+    use tower::ServiceExt;
+    let temp = tempfile::tempdir()?;
+    let ui = temp.path();
+    std::fs::create_dir_all(ui.join("assets"))?;
+    std::fs::write(ui.join("index.html"), "Lichtsaal")?;
+    std::fs::write(ui.join("version.json"), r#"{"build":"a"}"#)?;
+    std::fs::write(ui.join("assets/index-abc.js"), "")?;
+    let cache = |path: &'static str| {
+        let files = remote_files(ui);
+        async move {
+            let request = axum::http::Request::get(path).body(axum::body::Body::empty())?;
+            let response = files.oneshot(request).await?;
+            anyhow::Ok(response.headers().get(axum::http::header::CACHE_CONTROL).map(|v| v.to_str().unwrap().to_owned()))
+        }
+    };
+    assert_eq!(cache("/").await?.as_deref(), Some("no-cache"));
+    assert_eq!(cache("/version.json").await?.as_deref(), Some("no-cache"));
+    // Remote routes fall back to the page, which must be revalidated too.
+    assert_eq!(cache("/library/movies").await?.as_deref(), Some("no-cache"));
+    assert_eq!(cache("/assets/index-abc.js").await?.as_deref(), Some("public, max-age=31536000, immutable"));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -290,9 +336,16 @@ pub struct DesktopApi {
     library: Arc<LibrarySettings>,
     routes: Router,
     pairing: pairing::Pairing,
+    access: access::Access,
+    yt_dlp: Option<yt_dlp_updates::YtDlpUpdates>,
 }
 
 impl DesktopApi {
+    /// `None` when yt-dlp comes from `YT_DLP_BIN` or an unsupported install.
+    pub fn yt_dlp_updates(&self) -> Option<yt_dlp_updates::YtDlpUpdates> {
+        self.yt_dlp.clone()
+    }
+
     pub async fn forget_all(&self) -> Result<()> {
         self.pairing.forget_all().await
     }
@@ -347,7 +400,7 @@ pub struct Server {
     pub addr: SocketAddr,
     pub pairing: pairing::Pairing,
     pub vpn: VpnManager,
-    discovery: Option<mdns_sd::ServiceDaemon>,
+    pub access: access::Access,
     _instance: std::fs::File,
     media: Media,
     gateway: Gateway,
@@ -376,6 +429,12 @@ impl Server {
             result => result.with_context(|| format!("could not listen on port {}", config.port))?,
         };
         let addr = listener.local_addr()?;
+        // Only the native window can switch other devices off, together with TV mode.
+        let access = access::Access::new(
+            addr,
+            config.output.is_none() || preferences::remote_access(&config.data_dir),
+            config.output.is_some(),
+        );
         let internal = match addr.ip() {
             IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
             IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
@@ -432,7 +491,8 @@ impl Server {
         // reads where to find this process, and the token that proves it may.
         let token = pairing.local_agent(&config.data_dir.join("agent-token"))?;
         mcp::announce(&config.data_dir, SocketAddr::new(internal, addr.port()), &token)?;
-        let assistant = mcp::router(mcp::Mcp::new(routes.clone(), config.output.as_ref().map(|_| pairing.screen.clone())).await);
+        let assistant = mcp::router(mcp::Mcp::new(routes.clone(), config.output.as_ref().map(|_| pairing.screen.clone())).await, access.clone());
+        let yt_dlp = config.output.as_ref().and_then(|_| yt_dlp_updates::YtDlpUpdates::new(&config.data_dir));
         // Never mount the desktop handle on a listener. All incoming requests
         // still pass through pairing.protect below.
         let desktop = config.output.as_ref().map(|_| DesktopApi {
@@ -445,6 +505,8 @@ impl Server {
             }),
             routes: routes.clone(),
             pairing: pairing.clone(),
+            access: access.clone(),
+            yt_dlp: yt_dlp.clone(),
         });
         routes = routes.merge(assistant);
         if config.output.is_some() {
@@ -452,23 +514,27 @@ impl Server {
         }
         let mut app = pairing.protect(routes);
         if let Some(ui) = &config.ui_dir {
-            app = app.fallback_service(ServeDir::new(ui).fallback(ServeFile::new(ui.join("index.html"))));
+            app = app.fallback_service(remote_files(ui));
         }
 
+        let gate = access.listener(listener);
         let mut tasks = vec![
             tokio::spawn({
                 let wait = until_stopped();
                 async move {
-                    let _ = axum::serve(listener, app).with_graceful_shutdown(wait).await;
+                    let _ = axum::serve(gate, app).with_graceful_shutdown(wait).await;
                 }
             }),
         ];
         if config.output.is_some() {
             tasks.push(tokio::spawn(pairing.screen.clone().run()));
         }
+        if let Some(updates) = yt_dlp {
+            tasks.push(tokio::spawn(updates.run()));
+        }
         Ok(Self {
             _instance: instance,
-            discovery: desktop.as_ref().and_then(|_| network::announce(addr).ok()),
+            access,
             media_root: config.media_root,
             desktop,
             addr,
@@ -482,7 +548,7 @@ impl Server {
     }
 
     pub async fn shutdown(self) {
-        if let Some(d) = self.discovery { let _ = d.shutdown(); }
+        self.access.shutdown();
         let _ = self.stop.send(true);
         if let Err(error) = self.gateway.flush().await {
             tracing::warn!(%error, "Could not save final playback state");
@@ -568,6 +634,8 @@ mod desktop_tests {
             }),
             routes: gateway.router(),
             pairing: pairing.clone(),
+            access: access::Access::new(SocketAddr::from(([127, 0, 0, 1], 0)), true, false),
+            yt_dlp: None,
         };
         let remote = pairing.protect(api.routes.clone());
         let quality = "/api/settings/quality";

@@ -163,11 +163,61 @@ fn media_tools_follow_the_bundle_even_when_moved() {
     }
 }
 
-/// Configure only our Windows bundle. Explicit integrations keep their own
+/// A verified yt-dlp update that takes the place of the bundled or system copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum YtDlpUpdate {
+    /// Pure-Python packages. The Mac launcher imports them ahead of its own copy.
+    /// On Linux the system Python runs them instead of the distribution's yt-dlp.
+    Packages(PathBuf),
+    /// The standalone Windows executable.
+    Executable(PathBuf),
+}
+
+static YT_DLP_UPDATE: std::sync::RwLock<Option<YtDlpUpdate>> = std::sync::RwLock::new(None);
+
+/// Applies to every yt-dlp started afterwards. `None` returns to the shipped copy.
+pub fn set_yt_dlp_update(update: Option<YtDlpUpdate>) {
+    *YT_DLP_UPDATE.write().unwrap_or_else(|e| e.into_inner()) = update;
+}
+
+/// Runs yt-dlp from `LICHTSAAL_YT_DLP_PACKAGES` with the system Python on Linux.
+pub const PYTHON_YT_DLP: &str =
+    "import os,sys;sys.path.insert(0,os.environ.pop('LICHTSAAL_YT_DLP_PACKAGES'));import yt_dlp;yt_dlp.main()";
+pub const SYSTEM_PYTHON: &str = "/usr/bin/python3";
+
+/// The yt-dlp invocation for a program, with any verified update applied.
+fn yt_dlp_command(path: &str, update: Option<&YtDlpUpdate>) -> std::process::Command {
+    let program = Path::new(path);
+    match update {
+        Some(YtDlpUpdate::Executable(exe)) if program.ends_with("helpers/yt-dlp.exe") => {
+            platform::background_command(&exe.to_string_lossy())
+        }
+        Some(YtDlpUpdate::Packages(packages)) if cfg!(target_os = "linux") && path == "yt-dlp" => {
+            let mut command = platform::background_command(SYSTEM_PYTHON);
+            command.args(["-I", "-c", PYTHON_YT_DLP]).env("LICHTSAAL_YT_DLP_PACKAGES", packages);
+            command
+        }
+        Some(YtDlpUpdate::Packages(packages)) if program.ends_with("Contents/Helpers/yt-dlp") => {
+            let mut command = platform::background_command(path);
+            command.env("LICHTSAAL_YT_DLP_PACKAGES", packages);
+            command
+        }
+        _ => {
+            let mut command = platform::background_command(path);
+            // Never inherit a package override from whoever started the app.
+            command.env_remove("LICHTSAAL_YT_DLP_PACKAGES");
+            command
+        }
+    }
+}
+
+/// Configure only our bundles. Explicit integrations keep their own
 /// arguments and the Mac launcher already isolates yt-dlp from user config.
 pub fn media_command(path: &str) -> tokio::process::Command {
-    let mut command = tokio::process::Command::from(platform::background_command(path));
+    let update = YT_DLP_UPDATE.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut command = tokio::process::Command::from(yt_dlp_command(path, update.as_ref()));
     let program = Path::new(path);
+    // An updated executable still uses the bundled FFmpeg and Deno.
     if program.ends_with("helpers/yt-dlp.exe") && let Some(dir) = program.parent() {
         command.args(["--ignore-config", "--no-plugin-dirs", "--ffmpeg-location"])
             .arg(dir)
@@ -191,4 +241,34 @@ fn portable_tools_and_runtime_follow_the_executable() {
     let yt = helpers.join("yt-dlp.exe");
     let command = media_command(yt.to_str().unwrap());
     assert!(command.as_std().get_args().any(|arg| arg.to_string_lossy() == format!("deno:{}", helpers.join("deno.exe").display())));
+}
+
+#[test]
+fn verified_yt_dlp_updates_replace_only_the_shipped_copy() {
+    let env = |command: &std::process::Command| {
+        command.get_envs().find(|(key, _)| *key == "LICHTSAAL_YT_DLP_PACKAGES").map(|(_, value)| value.map(|v| v.to_owned()))
+    };
+    let mac = "/Applications/Lichtsaal.app/Contents/Helpers/yt-dlp";
+    let packages = YtDlpUpdate::Packages("/data/yt-dlp/2026.12.12".into());
+    let command = yt_dlp_command(mac, Some(&packages));
+    assert_eq!(command.get_program(), mac);
+    assert_eq!(env(&command), Some(Some("/data/yt-dlp/2026.12.12".into())));
+    assert_eq!(env(&yt_dlp_command(mac, None)), Some(None));
+    // Explicit tools are never replaced.
+    let custom = yt_dlp_command("/opt/yt-dlp", Some(&packages));
+    assert_eq!(custom.get_program(), "/opt/yt-dlp");
+    assert_eq!(env(&custom), Some(None));
+
+    let linux = yt_dlp_command("yt-dlp", Some(&packages));
+    if cfg!(target_os = "linux") {
+        assert_eq!(linux.get_program(), SYSTEM_PYTHON);
+        assert_eq!(linux.get_args().nth(2).unwrap(), PYTHON_YT_DLP);
+    } else {
+        assert_eq!(linux.get_program(), "yt-dlp");
+    }
+
+    let exe = YtDlpUpdate::Executable("/data/yt-dlp/2026.12.12/yt-dlp.exe".into());
+    let windows = yt_dlp_command("C:/Lichtsaal/helpers/yt-dlp.exe", Some(&exe));
+    assert_eq!(windows.get_program(), "/data/yt-dlp/2026.12.12/yt-dlp.exe");
+    assert_eq!(yt_dlp_command(mac, Some(&exe)).get_program(), mac);
 }

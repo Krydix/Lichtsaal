@@ -15,6 +15,11 @@ pub(super) fn language() -> String {
     LANGUAGE.get_or_init(platform::system_language).clone()
 }
 
+/// TV mode off keeps phones, other devices and assistants out.
+pub(super) fn remote_access(data: &Path) -> bool {
+    read(data).map(|v| v["tvMode"] != false).unwrap_or(true)
+}
+
 pub(super) fn configure(data: &Path, config: &mut MediaConfig) {
     let v = read(data).unwrap_or_default();
     if let Some(hours @ (1 | 6 | 24 | 72)) = v["seedHours"].as_u64() {
@@ -37,10 +42,14 @@ impl DesktopApi {
     pub fn preference(&self, key: &str, value: Value) -> Result<()> {
         let mut data = read(&self.library.data)?;
         anyhow::ensure!(data.is_object(), "Could not read settings");
+        let remote = (key == "tvMode").then(|| value != false);
         data[key] = value;
         let mut file = tempfile::NamedTempFile::new_in(&self.library.data)?;
         file.write_all(&serde_json::to_vec_pretty(&data)?)?;
         file.persist(self.library.data.join("preferences.json"))?;
+        if let Some(open) = remote {
+            self.access.set(open);
+        }
         Ok(())
     }
 }

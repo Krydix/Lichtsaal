@@ -19,11 +19,14 @@ pub enum Camera {
         returning: bool,
     },
     Inside,
+    Projected,
 }
 
 pub enum View {
     Home,
-    // Loading, seeking, admin and Up Next do not change the camera position.
+    // Stop at the live image on the paper, before the dissolve to a card.
+    Credits,
+    // Loading, seeking and admin do not change the camera position.
     Hold,
     Live,
 }
@@ -37,7 +40,9 @@ impl Camera {
         h: f32,
         reduced: bool,
     ) -> Option<Shot> {
+        let credits = matches!(view, View::Credits);
         let returning = match view {
+            View::Credits => !matches!(self, Self::Home),
             View::Home => true,
             View::Live => false,
             View::Hold => {
@@ -53,6 +58,7 @@ impl Camera {
         let position = match *self {
             Self::Home => 0.,
             Self::Inside => LENGTH,
+            Self::Projected => DISSOLVE,
             Self::Moving {
                 since,
                 from,
@@ -67,6 +73,14 @@ impl Camera {
                 .clamp(0., LENGTH)
             }
         };
+        if credits
+            && !reduced
+            && Layout::fit(w, h).0 >= 0.5
+            && ((returning && position <= DISSOLVE) || (!returning && position >= DISSOLVE))
+        {
+            *self = Self::Projected;
+            return Some(Shot::at(w, h, DISSOLVE));
+        }
         let target = if returning { 0. } else { LENGTH };
         if position == target || reduced || Layout::fit(w, h).0 < 0.5 {
             *self = if returning { Self::Home } else { Self::Inside };
@@ -198,6 +212,34 @@ impl Shot {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn credits_stay_live_until_a_stinger_or_the_next_card() {
+        let start = Instant::now();
+        for end in [View::Live, View::Home] {
+            let mut camera = Camera::Inside;
+            for secs in [0, 2, 90] {
+                let shot = camera
+                    .update(
+                        View::Credits,
+                        start + Duration::from_secs(secs),
+                        1120.,
+                        680.,
+                        false,
+                    )
+                    .unwrap();
+                assert_eq!(shot.plate, 0.);
+                if secs > 0 {
+                    assert_eq!(shot.phase, 0.);
+                }
+            }
+            assert!(matches!(camera, Camera::Projected));
+            let shot = camera
+                .update(end, start + Duration::from_secs(91), 1120., 680., false)
+                .unwrap();
+            assert_eq!(shot.phase, 0.);
+        }
+    }
 
     #[test]
     fn only_a_new_departure_moves_the_camera() {

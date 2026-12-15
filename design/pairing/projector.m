@@ -138,6 +138,14 @@ int main(int argc,char **argv){@autoreleasepool{
  // Equal linear speed, increasing take-up radius and decreasing supply.
  double distance=plates?0:p*164,dr=.082/PI;
  double r1=sqrt(72*72-dr*distance),r2=sqrt(35*35+dr*distance);
+ if(plates && argc>4 && f==60){
+    // Leave the bare spindle and guide behind when the carrier lifts the supply reel.
+    paint(.06,1);dot(221,321,18);dot(149,507,7);
+    paint(.38,1);ring(221,321,13,2);dot(221,321,4);ring(149,507,5,1.2);
+    fwrite(buf,1,N,stdout);
+    break;
+ }
+ if(plates && argc>4)continue;
  feed(221,321,r1-1.6,149,507,distance,plates);
  feed(409,363,r2-1.6,350,474,-distance,plates);
  // Supply the native UI with matching dark and lit plates. Live reels, text

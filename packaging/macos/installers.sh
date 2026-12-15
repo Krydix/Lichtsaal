@@ -25,11 +25,12 @@ fi
 if [[ -n "${LICHTSAAL_SIGN_IDENTITY:-}" && "$LICHTSAAL_SIGN_IDENTITY" != "-" ]]; then
     codesign --force --timestamp --sign "$LICHTSAAL_SIGN_IDENTITY" "$stage/$name.dmg"
 fi
-if [[ -n "${LICHTSAAL_NOTARY_PROFILE:-}" ]]; then
+source packaging/macos/notary.sh
+if [[ -n "$notarize" ]]; then
     : "${LICHTSAAL_INSTALLER_IDENTITY:?Set the Developer ID Installer identity to notarize the PKG}"
     : "${LICHTSAAL_SIGN_IDENTITY:?Set the Developer ID Application identity to sign the DMG}"
     for path in "$stage/$name.dmg" "$stage/$name.pkg"; do
-        xcrun notarytool submit "$path" --keychain-profile "$LICHTSAAL_NOTARY_PROFILE" --wait
+        xcrun notarytool submit "$path" "${notary_auth[@]}" --wait
         xcrun stapler staple "$path"
         xcrun stapler validate "$path"
     done

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Stage and verify the complete Mac app before replacing the previous test build.
 set -euo pipefail
-: "${LICHTSAAL_SIGN_IDENTITY:=}" "${LICHTSAAL_NOTARY_PROFILE:=}"
+: "${LICHTSAAL_SIGN_IDENTITY:=}"
+source "$(dirname "$0")/notary.sh"
 cd "$(dirname "$0")/../.."
 release="${CARGO_TARGET_DIR:-target}/release"
 stage=$(mktemp -d "$release/.mac-build.XXXXXX")
@@ -62,7 +63,7 @@ fi
 "$python" -I -S packaging/macos/vendor.py "$app" "$brew_prefix"
 if [[ -n "$LICHTSAAL_SIGN_IDENTITY" && "$LICHTSAAL_SIGN_IDENTITY" != "-" ]]; then
     codesign --force --sign "$LICHTSAAL_SIGN_IDENTITY" --options runtime --timestamp "$app"
-elif [[ -n "$LICHTSAAL_NOTARY_PROFILE" ]]; then
+elif [[ -n "$notarize" ]]; then
     echo "Notarization requires LICHTSAAL_SIGN_IDENTITY" >&2
     exit 1
 else
@@ -70,9 +71,9 @@ else
 fi
 codesign --verify --deep --strict --verbose "$app"
 
-if [[ -n "$LICHTSAAL_NOTARY_PROFILE" ]]; then
+if [[ -n "$notarize" ]]; then
     ditto -c -k --keepParent --norsrc --noextattr "$app" "$stage/submission.zip"
-    xcrun notarytool submit "$stage/submission.zip" --keychain-profile "$LICHTSAAL_NOTARY_PROFILE" --wait
+    xcrun notarytool submit "$stage/submission.zip" "${notary_auth[@]}" --wait
     xcrun stapler staple "$app"
     xcrun stapler validate "$app"
     spctl --assess --type execute --verbose "$app"

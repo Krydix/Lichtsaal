@@ -164,6 +164,11 @@ def check_tools():
         subprocess.run([
             sys.executable, "-I", "-S", "-B", Path(__file__).with_name("check_solver.py"), helpers / "yt-dlp",
         ], env=env, check=True, timeout=30)
+        # The same offline check the app runs before it switches to a yt-dlp update.
+        tested = run("yt-dlp", "--lichtsaal-self-test").stdout.decode().strip()
+        bundled = re.search(r"__version__ = '([^']+)'", (next(resources.glob("python/lib/python*/site-packages/yt_dlp/version.py"))).read_text())
+        if not bundled or tested != bundled[1]:
+            raise RuntimeError(f"yt-dlp self-test reported {tested!r}, expected the bundled version")
         clip = Path(tmp) / "sample.mp4"
         run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=1:size=160x90:rate=12",
             "-c:v", "libx264", clip)

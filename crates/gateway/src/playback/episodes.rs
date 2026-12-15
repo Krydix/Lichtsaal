@@ -25,14 +25,14 @@ impl Core {
         let next = {
             let rt = self.runtime.lock();
             let next = rt.next.borrow().clone().filter(|n| n.token == token);
-            if next.is_some() {
+            if next.is_some() && !play {
                 rt.next.send_replace(None);
             }
             next
         };
         if let Some(next) = next {
             if play {
-                self.play_library_locked(LibraryKind::Episodes, next.id, true).await?;
+                self.play_library_locked(LibraryKind::Episodes, next.id, true, Some(&next.title)).await?;
             } else {
                 self.broadcast_state();
             }

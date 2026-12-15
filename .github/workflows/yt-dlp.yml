@@ -1,0 +1,137 @@
+name: yt-dlp updates
+
+# Publishes a signed list of a newer yt-dlp for apps that are already installed,
+# after testing it on macOS (inside the latest released app), Linux and Windows.
+# The list lives on the "yt-dlp" prerelease, so it never becomes the latest app release.
+on:
+    schedule:
+        - cron: "23 */6 * * *"
+    workflow_dispatch:
+        inputs:
+            force:
+                description: Test and publish even if the list already has this version
+                type: boolean
+                default: false
+
+permissions:
+    contents: read
+
+concurrency:
+    group: yt-dlp-channel
+    cancel-in-progress: false
+
+env:
+    LICHTSAAL_UPDATE_PUBLIC_KEY: ${{ vars.LICHTSAAL_UPDATE_PUBLIC_KEY }}
+
+jobs:
+    prepare:
+        runs-on: ubuntu-latest
+        outputs:
+            version: ${{ steps.check.outputs.version }}
+        env:
+            GH_TOKEN: ${{ github.token }}
+        steps:
+            - uses: actions/checkout@v6
+            - name: Find a newer yt-dlp
+              id: check
+              run: |
+                  if [[ -z "$LICHTSAAL_UPDATE_PUBLIC_KEY" ]]; then
+                      echo "::notice::Add the LICHTSAAL_UPDATE_PUBLIC_KEY variable to publish yt-dlp updates"
+                      exit 0
+                  fi
+                  if ! gh release view --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null 2>&1; then
+                      echo "::notice::No Lichtsaal release yet. yt-dlp updates start after the first release."
+                      exit 0
+                  fi
+                  published=
+                  if [[ "${{ inputs.force }}" != true ]] &&
+                      gh release download yt-dlp --repo "$GITHUB_REPOSITORY" --pattern yt-dlp.json --dir "$RUNNER_TEMP/published" 2>/dev/null; then
+                      published="$RUNNER_TEMP/published/yt-dlp.json"
+                  fi
+                  version=$(python3 -I packaging/release/yt-dlp-channel.py check "$published")
+                  echo "version=$version" >> "$GITHUB_OUTPUT"
+                  echo "yt-dlp to publish: ${version:-none}"
+            - name: Download and check the wheels and the Windows executable
+              if: steps.check.outputs.version != ''
+              run: python3 -I packaging/release/yt-dlp-channel.py prepare "$RUNNER_TEMP/yt-dlp" "${{ steps.check.outputs.version }}"
+            - if: steps.check.outputs.version != ''
+              uses: actions/upload-artifact@v4
+              with:
+                  name: yt-dlp
+                  path: ${{ runner.temp }}/yt-dlp
+                  retention-days: 7
+
+    test:
+        needs: prepare
+        if: needs.prepare.outputs.version != ''
+        strategy:
+            fail-fast: true
+            matrix:
+                os: [macos-latest, ubuntu-24.04, windows-latest]
+        runs-on: ${{ matrix.os }}
+        env:
+            GH_TOKEN: ${{ github.token }}
+        steps:
+            - uses: actions/checkout@v6
+            - uses: actions/download-artifact@v4
+              with:
+                  name: yt-dlp
+                  path: work
+            - name: Test inside the latest released Mac app
+              if: runner.os == 'macOS'
+              run: |
+                  gh release download --repo "$GITHUB_REPOSITORY" --pattern Lichtsaal-macOS.zip --dir "$RUNNER_TEMP/app"
+                  ditto -x -k "$RUNNER_TEMP/app/Lichtsaal-macOS.zip" "$RUNNER_TEMP/app"
+                  python3 -I packaging/release/yt-dlp-channel.py test-mac work "$RUNNER_TEMP/app/Lichtsaal.app"
+            - name: Test with the system Python, as the Linux app runs it
+              if: runner.os == 'Linux'
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y yt-dlp
+                  python3 -I packaging/release/yt-dlp-channel.py test-linux work
+            - name: Test the Windows executable
+              if: runner.os == 'Windows'
+              run: python -I packaging/release/yt-dlp-channel.py test-windows work
+
+    publish:
+        needs: [prepare, test]
+        runs-on: ubuntu-latest
+        environment: release
+        permissions:
+            contents: write
+        env:
+            GH_TOKEN: ${{ github.token }}
+        steps:
+            - uses: actions/checkout@v6
+            - uses: actions/download-artifact@v4
+              with:
+                  name: yt-dlp
+                  path: work
+            - name: Sign and publish the list
+              env:
+                  LICHTSAAL_UPDATE_PRIVATE_KEY: ${{ secrets.LICHTSAAL_UPDATE_PRIVATE_KEY }}
+              run: |
+                  if [[ -z "$LICHTSAAL_UPDATE_PRIVATE_KEY" ]]; then
+                      echo "::error::Add the LICHTSAAL_UPDATE_PRIVATE_KEY secret to the release environment"
+                      exit 1
+                  fi
+                  umask 077
+                  key="$RUNNER_TEMP/update-key.pem"
+                  printf '%s\n' "$LICHTSAAL_UPDATE_PRIVATE_KEY" > "$key"
+                  public=$(python3 packaging/sign-updates.py --key "$key" --public-only)
+                  if [[ "$public" != "$LICHTSAAL_UPDATE_PUBLIC_KEY" ]]; then
+                      echo "::error::LICHTSAAL_UPDATE_PRIVATE_KEY does not match LICHTSAAL_UPDATE_PUBLIC_KEY"
+                      exit 1
+                  fi
+                  openssl pkeyutl -sign -rawin -inkey "$key" -in work/manifest.json -out work/manifest.sig
+                  openssl pkey -in "$key" -pubout -out work/public.pem
+                  rm -f "$key"
+                  openssl pkeyutl -verify -pubin -inkey work/public.pem -rawin -in work/manifest.json -sigfile work/manifest.sig
+                  python3 -I packaging/release/yt-dlp-channel.py envelope work "$(base64 -w0 work/manifest.sig)"
+                  if ! gh release view yt-dlp --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                      gh release create yt-dlp --repo "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
+                          --title "yt-dlp updates" \
+                          --notes "Signed list of tested yt-dlp versions. Lichtsaal downloads it automatically. Nothing to install here."
+                  fi
+                  gh release upload yt-dlp work/yt-dlp.json --repo "$GITHUB_REPOSITORY" --clobber
+                  echo "::notice::Published yt-dlp ${{ needs.prepare.outputs.version }}"
