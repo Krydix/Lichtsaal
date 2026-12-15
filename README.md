@@ -195,6 +195,12 @@ After upgrading, pair previous non-owner remotes again. Account, Kodi connection
 
 ### Watch together
 
+Click the projection to zoom into the desktop library. Returning to TV mode reverses the camera. Between consecutive episodes the upper arm exchanges the supply reel while a smaller arm grips the film leader and threads it onto the new reel. The screen shows a still from the next episode. The still comes from episode artwork or a frame from the local file.
+
+During built-in library playback, Lichtsaal reads named chapters and uses local FFmpeg analysis when markers are missing. For **Skip intro** it compares up to the first five minutes of two episodes in the same season, allowing different cold opens. For credits it looks for sustained light text on dark backgrounds near the end. Analysis runs in the background when a title plays. It can miss short intros, remixes or stylized credits.
+
+Credits keep playing on the projector. Choose **Watch credits full screen** on the phone or in the player to stay zoomed in for the rest of the title. Scenes outside detected credit ranges return to full size automatically. Only the natural end starts the ten-second countdown.
+
 In TV mode the projector is the home screen. A silent countdown plays once at startup, then the QR code appears. Pairing replaces it with “What should we watch?” and a live count of connected remotes. Everyone can browse privately.
 
 To share, tap the screen icon on the phone and choose **Show on TV**. Sharing or starting a video from home brings the live picture onto the cinema screen in black and white. The camera moves through the theatre as color returns. The camera waits for the first video frame and keeps the progress bar hidden throughout the move. Reduce Motion skips the animation.

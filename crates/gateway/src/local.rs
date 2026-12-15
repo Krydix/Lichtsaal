@@ -1153,6 +1153,27 @@ impl LocalPlayer {
     pub fn take_finished(&self) -> bool {
         self.inner.output.as_ref().is_some_and(|o| o.take_finished())
     }
+    /// Only hand the analyser paths we would allow the player to open.
+    pub(crate) async fn analysis_files(&self, episode: bool, id: i64) -> Option<(PathBuf, Option<PathBuf>)> {
+        let library = self.inner.library().await.ok()?;
+        let root = self.inner.library_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let resolve = |key: &str, file: &Path| library.playable_path(key, file, &root).ok();
+            if !episode {
+                let movie = library.movie(id)?;
+                return Some((resolve(&movie.key, &movie.file)?, None));
+            }
+            let (show, current) = library.episode(id)?;
+            let peer = show.episodes.iter()
+                .filter(|e| e.season != 0 && e.season == current.season && e.id != id)
+                .min_by_key(|e| e.episode.abs_diff(current.episode))
+                .and_then(|e| resolve(&e.key, &e.file));
+            let file = resolve(&current.key, &current.file)?;
+            let peer = peer.filter(|other| other != &file);
+            Some((file, peer))
+        }).await.ok()?
+    }
+
     pub async fn following(&self, id: i64) -> Option<Value> {
         let library = self.inner.library().await.ok()?;
         let (show, previous) = library.episode(id)?;

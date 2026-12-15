@@ -1045,6 +1045,10 @@ impl Server {
     }
 
     async fn with_binary(data_dir: &Path, local: Option<LocalConfig>, yt_dlp_bin: String) -> Self {
+        Self::with_tools(data_dir, local, yt_dlp_bin, "/nonexistent/ffmpeg".into()).await
+    }
+
+    async fn with_tools(data_dir: &Path, local: Option<LocalConfig>, yt_dlp_bin: String, ffmpeg_bin: String) -> Self {
         let config = GatewayConfig {
             data_dir: data_dir.to_path_buf(),
             yt_sync_base_url: "http://127.0.0.1:1".into(),
@@ -1053,7 +1057,7 @@ impl Server {
         };
         let settings = Settings {
             yt_dlp_bin,
-            ffmpeg_bin: "/nonexistent/ffmpeg".into(),
+            ffmpeg_bin,
             resolve_timeout: Duration::from_secs(2),
             kodi_timeout: Duration::from_secs(2),
             sponsorblock_api_url: "http://127.0.0.1:1".into(),
@@ -1383,6 +1387,57 @@ async fn series_choices_are_durable_but_guest_changes_are_transient() {
         [OutputOption::Audio { id: 2 }, OutputOption::Audio { id: 1 }, OutputOption::Audio { id: 7 }]
     );
     assert_eq!(server.send(reqwest::Method::PUT, "/api/settings/series-option", update(2)).await.0, 400);
+}
+
+#[tokio::test]
+async fn library_cues_still_and_handoff_follow_one_playback() {
+    let fixture = Fixture::standard();
+    let meta = fixture.root.join("segments.ffmeta");
+    std::fs::write(&meta, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=3000\nEND=20000\ntitle=Intro\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=100000\nEND=120000\ntitle=Credits\n").unwrap();
+    let Ok(result) = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=2:d=120", "-i"])
+        .arg(&meta).args(["-map_chapters","1","-c:v","mpeg4"]).arg(fixture.abs(SOUTH_PARK_3)).status()
+    else { return };
+    assert!(result.success());
+    std::fs::copy(fixture.abs(SOUTH_PARK_3), fixture.abs(SOUTH_PARK_4)).unwrap();
+    let server = Server::with_tools(&fixture.data, Some(fixture.config(true, None)), "/nonexistent/yt-dlp".into(), "ffmpeg".into()).await;
+    let gateway = &server.gateway;
+    let core = &gateway.core;
+    let local = gateway.local_player().unwrap();
+    let (_, episodes) = show(&local).await;
+    let first = episodes[0]["id"].as_i64().unwrap();
+    let last = episodes[2]["id"].as_i64().unwrap();
+    let (_, peer) = local.analysis_files(true, first).await.unwrap();
+    assert_eq!(peer.unwrap(), fixture.library.join(SOUTH_PARK_4));
+    assert!(local.analysis_files(true, last).await.unwrap().1.is_none());
+    let cues = gateway.segments();
+    core.play_library(LibraryKind::Episodes, first, false).await.unwrap();
+    fixture.output.set(true, 5., 120.);
+    core.poll().await;
+    eventually(async || cues.borrow().intro.is_some()).await;
+    let token = cues.borrow().token;
+    assert_eq!(core.snapshot()["playback"]["intro"], json!({"start":3.0,"end":20.0,"token":token}));
+    gateway.respond_to_cue(token, Some(20.)).await.unwrap();
+    assert_eq!(fixture.output.state().position, 20.);
+    age(&local,60);
+    fixture.output.set(true, 103., 120.);
+    core.poll().await;
+    assert_eq!(core.snapshot()["playback"]["creditsToken"],token);
+    assert!(gateway.upcoming().borrow().is_none());
+    gateway.respond_to_cue(token,None).await.unwrap();
+    assert!(!cues.borrow().in_credits(103.));
+    assert_eq!(fixture.output.state().position,103.);
+    fixture.output.finished.store(true, Ordering::Release);
+    fixture.output.set(false,0.,0.);
+    core.poll().await;
+    assert!(cues.borrow().intro.is_none());
+    assert!(gateway.next_still(token).await.unwrap().starts_with(&[0xff,0xd8]));
+    gateway.answer_next(token,true).await.unwrap();
+    assert!(gateway.next_still(token).await.is_none());
+    gateway.respond_to_cue(token,Some(20.)).await.unwrap();
+    assert_eq!(fixture.output.state().position,0.);
+    core.stop().await.unwrap();
+    assert_eq!(cues.borrow().token,0);
 }
 
 #[tokio::test]

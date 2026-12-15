@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-180 -180 360 360">
+  <!-- Perforated cast arm, piston, steam hose and cylinder collars. -->
+  <path fill-rule="evenodd" d="M-156-28L-101-22H102L155-26V25L102 18H-100L-156 30Z
+    M-110-12H-23L-33 10H-109Q-120 0-110-12Z M-10-12H72L63 10H-20Z M85-12H110Q119 0 110 10H75Z"/>
+  <path fill="none" stroke="black" stroke-width="5" d="M-143-19C-128-99 94-36 146-24M-136 17Q-65 62 146 20"/>
+  <path d="M-130-46H-4V-25H-130Z M-119-52H-110V-20H-119Z M-23-50H-15V-20H-23Z M0-45H9V-25H0Z M6-39H132V-31H6Z M105-43H131V-22H105Z"/>
+  <path stroke="black" stroke-width="4" stroke-dasharray="3 5" d="M-104-48H-28M-104-23H-28"/>
+</svg>

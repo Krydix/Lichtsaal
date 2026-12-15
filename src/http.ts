@@ -9,6 +9,8 @@ export interface Video {
 }
 export interface Playback {
     optionsRevision?: number;
+    intro?: { start: number; end: number; token: number } | null;
+    creditsToken?: number | null;
     nextEpisode?: { token: number; title: string; meta: string; art: string; seconds: number } | null;
     currentTime: number;
     duration: number;
