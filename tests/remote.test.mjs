@@ -832,3 +832,26 @@ test("Mac remotes can upgrade from guest to household and owner without showing 
         assert.ok(!all(root).some(n => n.tag === "input" && n.props.type === "password"));
         assert.ok(!calls.some(c => c.path.includes("/account/") || c.path.includes("/media/v1/settings/")));
     }));
+
+test("intro and credit controls apply only to the matching playback", t =>
+    withRemote(t, async ({ button, win, calls }) => {
+        const push = payload => win.socket.onmessage({ data: JSON.stringify({ type: "playback", payload }) });
+        const command = () => JSON.parse(calls.findLast(c => c.path === "/api/playback/control").options.body);
+        push({ intro: { start: 5, end: 42, token: 8 }, currentTime: 3 });
+        await nextTick();
+        assert.equal(button("Skip intro"), undefined);
+        push({ currentTime: 5 });
+        await nextTick();
+        await button("Skip intro").props.onClick();
+        assert.deepEqual(command(), { action: "seek", seconds: 42, startToken: 8 });
+        push({ currentTime: 42 });
+        await nextTick();
+        assert.equal(button("Skip intro"), undefined);
+        push({ currentTime: 1600, creditsToken: 8 });
+        await nextTick();
+        await button("Watch credits full screen").props.onClick();
+        assert.deepEqual(command(), { action: "watchCredits", token: 8 });
+        push({ creditsToken: null });
+        await nextTick();
+        assert.equal(button("Watch credits full screen"), undefined);
+    }));

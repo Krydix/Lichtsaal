@@ -1,11 +1,14 @@
 //! The projector is only scenery. The sharp, opaque QR is the same session
 //! image used for an in-playback invitation and never enters the artwork.
 mod camera;
+mod exchange;
+mod intermission;
 mod layers;
 pub use camera::{Camera, View};
 pub use layers::prepare;
 
 pub enum Card {
+    Next(Arc<crate::browse::Scene>),
     Pair {
         code: Arc<RenderImage>,
         remote: String,
@@ -107,6 +110,10 @@ pub fn reduce_motion() -> bool {
 #[derive(Clone, Copy)]
 struct Layout(f32);
 
+pub fn has_room(w: f32, h: f32) -> bool {
+    Layout::fit(w, h).0 >= 0.5
+}
+
 /// The illuminated rectangle on the 1672 × 940 plate. The compact
 /// layout replaces the plate with a centred pairing card.
 pub fn screen_rect(w: f32, h: f32) -> (f32, f32, f32, f32) {
@@ -115,7 +122,12 @@ pub fn screen_rect(w: f32, h: f32) -> (f32, f32, f32, f32) {
         let side = (h - 106.).min(w - 20.).clamp(72., 260.);
         return ((w - side) / 2., (h - side) / 2., side, side);
     }
-    ((w - WIDTH * u) / 2. + 800. * u, (h - HEIGHT * u) / 2. + 85. * u, 780. * u, 670. * u)
+    (
+        (w - WIDTH * u) / 2. + 800. * u,
+        (h - HEIGHT * u) / 2. + 85. * u,
+        780. * u,
+        670. * u,
+    )
 }
 
 impl Layout {
@@ -136,7 +148,7 @@ impl Layout {
             .child(text.into())
     }
 
-    fn film(self, run: &FilmRun, motion: bool) -> Div {
+    fn strip(self, run: &FilmRun, motion: bool, pitch: f32) -> Div {
         let (x, y) = run.exit;
         let (gx, gy) = run.guide;
         let u = self.0;
@@ -160,7 +172,10 @@ impl Layout {
                     .with_max_fps(30.),
             )
         } else {
-            strip.with_transformation(start)
+            let (dx, dy) = run.travel();
+            strip.with_transformation(
+                start.with_translation(point(px(dx * u * pitch), px(dy * u * pitch))),
+            )
         };
         div()
             .absolute()
@@ -193,8 +208,8 @@ impl Layout {
 
     fn transport(self, stage: Div, motion: bool) -> Div {
         stage
-            .child(self.film(&SUPPLY, motion))
-            .child(self.film(&TAKE_UP, motion))
+            .child(self.strip(&SUPPLY, motion, 0.))
+            .child(self.strip(&TAKE_UP, motion, 0.))
             .child(self.reel(221., 321., 116., SUPPLY.roll, motion))
             .child(self.reel(409., 363., 75., TAKE_UP.roll, motion))
     }
@@ -326,6 +341,10 @@ impl Projector {
                 .text_color(rgb(0xeeeeee))
                 .child(div().text_lg().child("Lichtsaal"));
             return match card {
+                Card::Next(scene) => {
+                    let scale = (f32::from(size.width) / 740.).min(f32::from(size.height) / 640.);
+                    Layout(scale).program(&scene).bg(rgb(0xe4e4e4))
+                }
                 Card::Pair {
                     code,
                     remote,
@@ -357,11 +376,17 @@ impl Projector {
             .flex_none()
             .w(px(WIDTH * u))
             .h(px(HEIGHT * u))
+            .overflow_hidden()
             .when(exposure < 1., |d| {
                 d.child(img(DARK.clone()).absolute().size_full())
             })
             .child(img(LIT.clone()).absolute().size_full().opacity(exposure));
-        let stage = layout.transport(stage, motion);
+        let stage = if motion && let Some(elapsed) = card.exchange_time() {
+            window.request_animation_frame();
+            layout.exchange(stage, elapsed)
+        } else {
+            layout.transport(stage, motion)
+        };
         let stage = layout.beam(stage, if motion && frame >= 8 { 1. } else { 0. });
         if frame < READY {
             return stage.when((10..58).contains(&frame), |d| d.child(layout.leader(frame)));
@@ -375,10 +400,24 @@ impl Projector {
 }
 
 impl Card {
+    fn exchange_time(&self) -> Option<f32> {
+        let Card::Next(scene) = self else { return None };
+        Some(scene.next_started?.elapsed().as_secs_f32())
+    }
+
     fn draw(&self, layout: Layout) -> Div {
         let stage = div().absolute().inset_0();
         let u = layout.0;
         let (code, remote, address) = match self {
+            Card::Next(scene) => {
+                return stage.child(
+                    div()
+                        .absolute()
+                        .left(px((CENTER - 360.) * u))
+                        .top(px(110. * u))
+                        .child(layout.program(scene)),
+                );
+            }
             Card::Connected(n) => return stage.child(layout.intertitle(*n)),
             Card::Waiting { title, status } => {
                 return stage
@@ -514,6 +553,12 @@ mod tests {
         let renderer = gpui::SvgRenderer::new(Arc::new(()));
         for part in [
             include_bytes!("reel.svg").as_slice(),
+            include_bytes!("gear.svg"),
+            include_bytes!("jaw.svg"),
+            include_bytes!("finger.svg"),
+            include_bytes!("leader-strip.svg"),
+            include_bytes!("linkage.svg"),
+            include_bytes!("winding.svg"),
             include_bytes!("leader.svg"),
             include_bytes!("hand.svg"),
             include_bytes!("beam.svg"),

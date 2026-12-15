@@ -77,6 +77,50 @@ fn remote_ui(exe: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
     [bundled, portable, workspace, Some(cwd.join("dist"))].into_iter().flatten().find(|dir| dir.join("index.html").is_file())
 }
 
+// The remote's page and `version.json` must always be asked for again, or a
+// phone keeps the old remote after an app update. Built assets carry a content
+// hash in their name, so they can be kept forever.
+fn remote_files(ui: &Path) -> Router {
+    async fn cache_policy(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+        let immutable = req.uri().path().starts_with("/assets/");
+        let mut response = next.run(req).await;
+        if response.status().is_success() || response.status() == axum::http::StatusCode::NOT_MODIFIED {
+            let policy = if immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
+            response.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static(policy));
+        }
+        response
+    }
+    Router::new()
+        .fallback_service(ServeDir::new(ui).fallback(ServeFile::new(ui.join("index.html"))))
+        .layer(axum::middleware::from_fn(cache_policy))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn remote_page_is_revalidated_and_assets_are_kept() -> Result<()> {
+    use tower::ServiceExt;
+    let temp = tempfile::tempdir()?;
+    let ui = temp.path();
+    std::fs::create_dir_all(ui.join("assets"))?;
+    std::fs::write(ui.join("index.html"), "Lichtsaal")?;
+    std::fs::write(ui.join("version.json"), r#"{"build":"a"}"#)?;
+    std::fs::write(ui.join("assets/index-abc.js"), "")?;
+    let cache = |path: &'static str| {
+        let files = remote_files(ui);
+        async move {
+            let request = axum::http::Request::get(path).body(axum::body::Body::empty())?;
+            let response = files.oneshot(request).await?;
+            anyhow::Ok(response.headers().get(axum::http::header::CACHE_CONTROL).map(|v| v.to_str().unwrap().to_owned()))
+        }
+    };
+    assert_eq!(cache("/").await?.as_deref(), Some("no-cache"));
+    assert_eq!(cache("/version.json").await?.as_deref(), Some("no-cache"));
+    // Remote routes fall back to the page, which must be revalidated too.
+    assert_eq!(cache("/library/movies").await?.as_deref(), Some("no-cache"));
+    assert_eq!(cache("/assets/index-abc.js").await?.as_deref(), Some("public, max-age=31536000, immutable"));
+    Ok(())
+}
+
 #[cfg(test)]
 #[test]
 fn remote_ui_follows_the_executable_when_launched_from_finder() -> Result<()> {
@@ -470,7 +514,7 @@ impl Server {
         }
         let mut app = pairing.protect(routes);
         if let Some(ui) = &config.ui_dir {
-            app = app.fallback_service(ServeDir::new(ui).fallback(ServeFile::new(ui.join("index.html"))));
+            app = app.fallback_service(remote_files(ui));
         }
 
         let gate = access.listener(listener);

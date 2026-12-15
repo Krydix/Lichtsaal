@@ -4391,6 +4391,12 @@ input[type="range"]:focus-visible {
 .episode-main strong {
     overflow-wrap: anywhere;
 }
+.playback-cue {
+    position: fixed;
+    right: 16px;
+    z-index: 49;
+    bottom: calc(var(--nav-gap) + var(--nav-h) + var(--dock-space) + 10px);
+}
 .up-next {
     position: fixed;
     z-index: 49;

@@ -90,6 +90,7 @@ fn set_pointer_hidden(_hidden: bool) {
 pub struct PlayerView {
     desktop: Option<gpui::Entity<Desktop>>,
     desktop_mode: bool,
+    leaving_desktop: bool,
     awake: Option<Awake>,
     browsing: bool,
     player: Option<Player>,
@@ -193,7 +194,7 @@ impl PlayerView {
                     Event::Theatre => {
                         view.desktop_mode = false;
                         view.browsing = false;
-                        view.camera = Camera::Home;
+                        view.leaving_desktop = !view.latest.state.active;
                         // Start pointer tracking afresh, as if the pointer had just
                         // entered, so the next wiggle over the film brings back the
                         // desktop controls.
@@ -277,6 +278,7 @@ impl PlayerView {
         Self {
             desktop,
             desktop_mode,
+            leaving_desktop: false,
             awake: None,
             browsing: false,
             player,
@@ -285,7 +287,7 @@ impl PlayerView {
             codes,
             show_admin: false,
             projector: Default::default(),
-            camera: Camera::Home,
+            camera: if desktop_mode { Camera::Inside } else { Camera::Home },
             projecting,
             scene: Default::default(),
             last_picture: None,
@@ -404,6 +406,7 @@ impl PlayerView {
             self.projector.skip_intro();
             self.drag_from = None;
             if !self.desktop_mode { desktop.read(cx).remember_mode(true); }
+            self.leaving_desktop = false;
             self.desktop_mode = true;
             self.browsing = self.latest.state.active;
             desktop.update(cx, |d, cx| {
@@ -425,7 +428,8 @@ impl PlayerView {
     }
 
     fn desktop_visible(&self) -> bool {
-        self.desktop_mode && (self.browsing || !self.latest.state.active) && self.scene.next.is_none() && !self.assistant_page()
+        self.desktop_mode && (self.browsing || (!self.latest.state.active && self.scene.segments.token == 0))
+            && self.scene.next.is_none() && self.scene.loading_title.is_none() && !self.assistant_page()
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -801,30 +805,42 @@ impl Render for PlayerView {
         let display = &self.scene.display;
         let sharing = waiting.is_none() && !self.show_admin && self.scene.next.is_none()
             && (display.phones > 0 || display.assistant) && display.browse.is_some();
-        // Desktop playback is already inside the theatre, even while mpv buffers.
+        let desktop_visible = self.desktop_visible();
         let sharing = sharing && (!self.desktop_mode || self.assistant_page());
-        let live = self.latest.picture.is_some() || sharing || (self.desktop_mode && state.active);
+        // Keep the desktop inside during buffering, but wait for a frame after a reel change.
+        let buffering_inside = self.desktop_mode && state.active && matches!(self.camera, Camera::Inside);
+        let live = self.latest.picture.is_some() || sharing || desktop_visible || buffering_inside;
+        let cues = &self.scene.segments;
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let reduced =
-            self.desktop_mode || cx.reduce_motion() || ((!live || !matches!(self.camera, Camera::Inside)) && pairing::reduce_motion());
+            cx.reduce_motion() || ((!live || !matches!(self.camera, Camera::Inside) || cues.in_credits(state.position))
+                && pairing::reduce_motion());
+        let credits = !reduced && pairing::has_room(w, h) && !desktop_visible
+            && self.latest.picture.is_some() && cues.in_credits(state.position);
         // Presence alone stays at home. A stream needs a picture, regardless of duration.
-        let view = if live {
+        let view = if credits {
+            pairing::View::Credits
+        } else if live {
             pairing::View::Live
-        } else if waiting.is_some() || self.scene.next.is_some() || self.show_admin {
+        } else if self.scene.next.is_none() && (waiting.is_some() || self.show_admin) {
             pairing::View::Hold
         } else {
             pairing::View::Home
         };
         let at_home = matches!(view, pairing::View::Home);
-        if at_home && self.last_picture.is_none() && self.last_share.is_none() {
+        if at_home && !self.leaving_desktop && self.last_picture.is_none() && self.last_share.is_none() {
             // No still to retreat from after a separate prompt such as Up Next.
             self.camera = Camera::Home;
         }
         #[cfg(target_os = "macos")]
         let was_returning = self.camera.returning();
         let shot = self.camera.update(view, Instant::now(), w, h, reduced);
-        let returning = self.camera.returning();
+        let returning = self.camera.returning() && !credits;
+        self.leaving_desktop &= returning;
+        if matches!(self.camera, Camera::Inside) && matches!(self.projector.card, Some(Card::Next(_))) {
+            self.projector.card = None;
+        }
         if !returning {
             // libmpv can clear the surface one event before it goes idle.
             // Keep the frame through that gap without painting it over loading UI.
@@ -845,7 +861,9 @@ impl Render for PlayerView {
         let shared = self.last_share.as_ref().and_then(|s| s.display.browse.as_deref());
         // Retire textures only after the final frame of the retreat.
         self.painted_art.retain(|image| {
-            let present = scene.images.values().any(|next| Arc::ptr_eq(next, image));
+            let present = scene.images.values().any(|next| Arc::ptr_eq(next, image))
+                || ((shot.is_some() || waiting.is_some() && !live)
+                    && matches!(self.projector.card, Some(Card::Next(_))));
             if !present {
                 cx.drop_image(image.clone(), Some(window));
             }
@@ -860,7 +878,7 @@ impl Render for PlayerView {
             self.painted = Some(frame.clone());
         }
         self.projecting.store(!matches!(self.camera, Camera::Inside) && !reduced, Ordering::Relaxed);
-        if shot.is_some() {
+        if matches!(self.camera, Camera::Moving { .. }) {
             window.request_animation_frame();
         }
         let (width, height, mono) = shot.map_or((w, h, 0.), |s| (s.width, s.height, s.mono));
@@ -869,7 +887,6 @@ impl Render for PlayerView {
         }
         // Loading, metadata updates and the camera move are not requests for
         // controls. Discard earlier activity so the bar cannot flash on landing.
-        let desktop_visible = self.desktop_visible();
         // Playback options float over the film rather than replacing it.
         let overlay = desktop_visible && self.desktop.as_ref().is_some_and(|d| d.read(cx).overlay());
         let was_visible = self.bar_visible;
@@ -881,12 +898,12 @@ impl Render for PlayerView {
         }
         self.seen = Some((state.clone(), Instant::now()));
         let requested = self.activity.is_some_and(|at| at.elapsed() < BAR_LINGER);
-        self.bar_visible = !desktop_visible
+        self.bar_visible = !desktop_visible && shot.is_none()
             && (show_controls(&state, shot.is_some(), has_video, requested) || (self.desktop_mode && state.active && requested));
         let owns_pointer = !self.projector_cursor.outside && Self::owns_pointer(window);
-        let home = !self.desktop_mode && !state.active && self.error.is_none() && at_home && shot.is_none();
+        let home = !self.desktop_mode && !state.active && self.error.is_none() && at_home && shot.is_none() && self.scene.next.is_none();
         self.projector_cursor.update(home && owns_pointer, window, cx);
-        if (was_visible || shot.is_some()) && !self.bar_visible && !desktop_visible && has_video && owns_pointer {
+        if (was_visible || shot.is_some()) && !credits && !self.bar_visible && !desktop_visible && has_video && owns_pointer {
             set_pointer_hidden(true);
         }
         let stage = div()
@@ -899,6 +916,9 @@ impl Render for PlayerView {
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::stage_click));
         let home_card = || {
+            if self.scene.next.is_some() {
+                return Some(Card::Next(self.scene.clone()));
+            }
             if display.phones > 0 && !display.invite {
                 Some(Card::Connected(display.phones))
             } else {
@@ -918,25 +938,38 @@ impl Render for PlayerView {
             None => content,
         };
         let stage = match (picture, &self.error, shared) {
-            _ if desktop_visible && !overlay => div().size_full().children(self.desktop.clone()),
+            _ if (desktop_visible && !overlay) || self.leaving_desktop => {
+                // Keep the desktop at its final layout size throughout the aperture reveal.
+                let desktop = div().absolute().left(px((width - w) * 0.5)).top(px((height - h) * 0.5))
+                    .w(px(w)).h(px(h)).children(self.desktop.clone());
+                project(div().relative().size_full().overflow_hidden().child(desktop))
+            }
             (Some(picture), _, _) => stage.child(project(video(picture, mono, self.return_gray.as_ref()))),
             (_, Some(error), _) => stage.child(div().text_color(rgb(0xff8a80)).child(error.clone())),
             (_, _, Some(page)) => {
                 self.painted_art = scene.images.values().cloned().collect();
                 stage.child(project(scene.render(page, width, height, mono)))
             }
+            _ if self.scene.next.is_some() => {
+                self.painted_art = self.scene.images.values().cloned().collect();
+                stage.child(self.projector.render(window, Card::Next(self.scene.clone()), reduced))
+            }
             _ if let Some((title, status)) = waiting => {
-                if matches!(self.camera, Camera::Home) {
+                if matches!(self.camera, Camera::Home) && let Some(Card::Next(scene)) = &self.projector.card {
+                    let mut starting = scene.as_ref().clone();
+                    if let Some(next) = &mut starting.next { next.seconds = 0; }
+                    if starting.next_started.is_some_and(|at| at.elapsed().as_secs_f32() < 8.35) {
+                        // Explicit Play now skips the remainder of the exchange.
+                        starting.next_started = None;
+                    }
+                    stage.child(self.projector.render(window, Card::Next(Arc::new(starting)), reduced))
+                } else if matches!(self.camera, Camera::Home) {
                     stage.child(self.projector.render(window, Card::Waiting { title: title.to_owned(), status }, reduced))
                 } else {
                     stage.child(div().flex().flex_col().items_center().gap_2().px_8()
                         .when(!title.is_empty(), |d| d.child(div().text_2xl().text_color(rgb(0xe6e8ec)).child(title.to_owned())))
                         .child(div().text_color(rgb(0x8a8f98)).child(status)))
                 }
-            }
-            _ if let Some(next) = &self.scene.next => {
-                self.painted_art = self.scene.images.values().cloned().collect();
-                stage.child(self.scene.render_next(next, window))
             }
             _ if !self.show_admin && let Some(card) = home_card() => {
                 stage.child(self.projector.render(window, card, reduced))
@@ -987,6 +1020,23 @@ impl Render for PlayerView {
                 .on_click(cx.listener(|v, _, _, cx| v.show_desktop(false, cx)))
         });
 
+        let cue = if !desktop_visible && has_video && matches!(self.camera, Camera::Projected) {
+            Some(("Watch credits full screen", None))
+        } else if !desktop_visible && has_video && shot.is_none() {
+            cues.intro.filter(|&(start,end)| (start..end).contains(&state.position))
+                .map(|(_,end)| ("Skip intro", Some(end)))
+        } else { None };
+        let cue = cue.map(|(label, end)| {
+            let token = cues.token;
+            div().id("playback-cue").absolute().right_6().bottom(px(BAR_HEIGHT + 16.))
+                .bg(rgba(0xeeeeeeef)).text_color(rgb(0x141414)).rounded_md().px_4().py_2()
+                .cursor_pointer().hover(|d| d.bg(rgb(0xffffff))).child(label)
+                .on_click(cx.listener(move |v, _, _, _| {
+                    if v.scene.segments.token != token { return; }
+                    v.scene.respond_to_cue(token, end);
+                }))
+        });
+
         // Laid over the picture, so showing and hiding it never resizes the video.
         let rich = self.desktop.is_some()
             && (self.desktop_mode || self.pointer_at.is_some_and(|at| at.elapsed() < BAR_LINGER));
@@ -1025,6 +1075,7 @@ impl Render for PlayerView {
             }))
             .child(stage)
             .children(target)
+            .children(cue)
             .children(notice)
             .children(bar)
             .children(overlay.then(|| div().absolute().inset_0().occlude().children(self.desktop.clone())))
