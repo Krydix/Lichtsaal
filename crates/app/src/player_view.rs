@@ -974,11 +974,17 @@ impl Render for PlayerView {
         } else { None };
         let cue = cue.map(|(label, end)| {
             let token = cues.token;
-            // A printed card in the type of the programme, not a modern button.
-            div().id("playback-cue").absolute().right_6().bottom(px(BAR_HEIGHT + 16.))
-                .bg(rgb(0xdcdad3)).p(px(3.)).cursor_pointer().hover(|d| d.bg(rgb(0xffffff)))
-                .child(div().border_2().border_color(rgb(0x181818)).px_5().py_2()
-                    .font_family("Futura").text_size(px(19.)).text_color(rgb(0x181818)).child(label))
+            let cue = div().id("playback-cue").absolute().right_6().bottom(px(BAR_HEIGHT + 16.)).cursor_pointer();
+            // The theatre prints its cues in the type of the programme.
+            // Desktop mode keeps the modern controls it sits among.
+            if self.desktop_mode {
+                cue.bg(rgba(0xeeeeeeef)).text_color(rgb(0x141414)).rounded_md().px_4().py_2()
+                    .hover(|d| d.bg(rgb(0xffffff))).child(label)
+            } else {
+                cue.bg(rgb(0xdcdad3)).p(px(3.)).hover(|d| d.bg(rgb(0xffffff)))
+                    .child(div().border_2().border_color(rgb(0x181818)).px_5().py_2()
+                        .font_family("Futura").text_size(px(19.)).text_color(rgb(0x181818)).child(label))
+            }
                 .on_click(cx.listener(move |v, _, _, _| {
                     if v.scene.segments.token != token { return; }
                     v.scene.respond_to_cue(token, end);
