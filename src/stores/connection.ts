@@ -1,5 +1,6 @@
 import { ref, onMounted, onUnmounted } from "vue";
 import type { Snapshot } from "../http.ts";
+import { checkForNewRemote } from "./freshness.ts";
 export function useConnection(apply: (s: Partial<Snapshot>) => void, refresh: () => Promise<void>) {
     const offline = ref(false);
     let socket: WebSocket | undefined,
@@ -21,7 +22,11 @@ export function useConnection(apply: (s: Partial<Snapshot>) => void, refresh: ()
         const current = (socket = new WebSocket(url));
         current.onopen = () => {
             delay = 1000;
-            if (offline.value) sync();
+            if (offline.value) {
+                // The app went away and came back: it may have been updated.
+                checkForNewRemote();
+                sync();
+            }
             offline.value = false;
         };
         current.onmessage = event => {
