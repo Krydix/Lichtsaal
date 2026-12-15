@@ -383,7 +383,7 @@ impl Projector {
             .child(img(LIT.clone()).absolute().size_full().opacity(exposure));
         let stage = if motion && let Some(elapsed) = card.exchange_time() {
             window.request_animation_frame();
-            layout.exchange(stage, elapsed)
+            layout.exchange(stage, elapsed, 1.)
         } else {
             layout.transport(stage, motion)
         };
