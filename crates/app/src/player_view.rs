@@ -1049,9 +1049,12 @@ impl Render for PlayerView {
         let now = Instant::now();
         // Wait for the camera: the poster belongs to the wide shot only.
         let wide_shot = credits && matches!(self.camera, Camera::Projected);
-        let wide = wide_shot && self.scene.upcoming().is_some();
         let hoisting = exchange.is_some_and(|t| t >= pairing::HOIST_AT);
-        let announced = if wide || (self.scene.next.is_some() && !live) {
+        // Once the new reel runs, only a poster that already hangs may move.
+        // The handoff to the next file must not lower it a second time.
+        let hangs = self.hang.is_some();
+        let wide = wide_shot && self.scene.upcoming().is_some() && (hangs || !hoisting);
+        let announced = if wide || (!live && self.scene.next.as_ref().is_some_and(|n| hangs || !n.during_credits)) {
             // Seeking back out of the reel change lowers it again.
             if preview.is_some() && self.lift.is_some() && !hoisting {
                 self.hang = None;
@@ -1061,7 +1064,7 @@ impl Render for PlayerView {
             // Cancelled: the stagehands take it away, the credits keep rolling.
             self.lift.get_or_insert(now);
             self.hang.as_ref().map(|(_, _, scene)| scene.clone())
-        } else if waiting.is_some() && matches!(self.camera, Camera::Home) && let Some(Card::Next(scene)) = &self.projector.card {
+        } else if hangs && waiting.is_some() && matches!(self.camera, Camera::Home) && let Some(Card::Next(scene)) = &self.projector.card {
             self.lift.get_or_insert(now);
             Some(scene.clone())
         } else {
