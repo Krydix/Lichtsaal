@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::watch;
 
@@ -36,11 +36,41 @@ pub struct Browse {
     pub cards: Vec<Card>,
 }
 
+/// An assistant's A2UI surface, resolved for drawing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Board {
+    pub root: a2ui::Node,
+    /// When the last message changed it.
+    pub as_of: SystemTime,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Page {
+    Titles(Arc<Browse>),
+    Board(Arc<Board>),
+}
+
+impl Page {
+    pub fn titles(&self) -> Option<&Browse> {
+        match self {
+            Page::Titles(browse) => Some(browse),
+            Page::Board(_) => None,
+        }
+    }
+}
+
+/// What an assistant put on the TV. A board keeps its surface so later
+/// calls can update it in place.
+enum Assistant {
+    Titles(Arc<Browse>),
+    Board(a2ui::Surface, Arc<Board>),
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Display {
     pub phones: usize,
     pub invite: bool,
-    pub browse: Option<Arc<Browse>>,
+    pub page: Option<Page>,
     /// The page comes from an assistant and needs no connected phone.
     pub assistant: bool,
 }
@@ -80,7 +110,7 @@ struct Room {
     browse: Option<Arc<Browse>>,
     invite: Option<Instant>,
     /// What an assistant put on the TV, and until when.
-    assistant: Option<(Arc<Browse>, Instant)>,
+    assistant: Option<(Assistant, Instant)>,
 }
 
 fn oversized(b: &Browse) -> bool {
@@ -112,22 +142,48 @@ impl Room {
     }
 
     fn display(&self) -> Display {
-        let assistant = self.assistant.as_ref().map(|(page, _)| page.clone());
+        let assistant = self.assistant.as_ref().map(|(shown, _)| match shown {
+            Assistant::Titles(page) => Page::Titles(page.clone()),
+            Assistant::Board(_, board) => Page::Board(board.clone()),
+        });
         Display {
             phones: self.active.len(),
             invite: self.invite.is_some(),
             assistant: assistant.is_some(),
-            browse: assistant.or_else(|| self.browse.clone()),
+            page: assistant.or_else(|| self.browse.clone().map(Page::Titles)),
         }
     }
 
     /// The latest presenter owns the TV: an assistant's page replaces a
     /// phone's, and a later claim from a phone replaces the assistant's.
-    fn present(&mut self, page: Browse, until: Instant) {
+    fn present(&mut self, page: Assistant, until: Instant) {
         if self.owner.is_some() {
             self.release();
         }
-        self.assistant = Some((Arc::new(page), until));
+        self.assistant = Some((page, until));
+    }
+
+    /// Applies an assistant's A2UI messages to its surface; `None` when they deleted it.
+    fn project(&mut self, messages: &[Value], now: Instant, until: Instant) -> Result<Option<(String, usize)>, Vec<a2ui::Problem>> {
+        self.expire(now);
+        let current = match &self.assistant {
+            Some((Assistant::Board(surface, _), _)) => Some(surface),
+            _ => None,
+        };
+        let had = current.is_some();
+        match a2ui::apply(current, messages)? {
+            a2ui::Outcome::Shown { surface, root } => {
+                let shown = (surface.id().to_string(), root.count());
+                self.present(Assistant::Board(*surface, Arc::new(Board { root, as_of: SystemTime::now() })), until);
+                Ok(Some(shown))
+            }
+            a2ui::Outcome::Deleted => {
+                if had {
+                    self.assistant = None;
+                }
+                Ok(None)
+            }
+        }
     }
 
     fn apply(&mut self, device: String, message: Message, now: Instant) -> Result<Value, StatusCode> {
@@ -211,8 +267,16 @@ impl Screen {
         if oversized(&page) {
             return Err(StatusCode::BAD_REQUEST);
         }
-        self.change(|room| room.present(page, Instant::now() + hold));
+        self.change(|room| room.present(Assistant::Titles(Arc::new(page)), Instant::now() + hold));
         Ok(())
+    }
+
+    /// Applies an assistant's A2UI messages and holds the surface for `hold`
+    /// from now. Returns the surface id and its size, or `None` once deleted.
+    /// Nothing changes when any message is invalid.
+    pub fn project(&self, messages: &[Value], hold: Duration) -> Result<Option<(String, usize)>, Vec<a2ui::Problem>> {
+        let now = Instant::now();
+        self.change(|room| room.project(messages, now, now + hold))
     }
 
     /// Takes an assistant's page off the TV. `false` when there was none.
@@ -310,26 +374,67 @@ mod tests {
     fn an_assistant_presents_without_a_phone_until_it_expires_or_a_phone_claims() {
         let mut room = Room::default();
         let start = Instant::now();
-        let page = |section: &str| Browse { section: section.into(), ..Default::default() };
+        let page = |section: &str| Assistant::Titles(Arc::new(Browse { section: section.into(), ..Default::default() }));
         room.apply("phone".into(), msg('a', Action::Claim, 0), start).unwrap();
         room.present(page("Tonight"), start + Duration::from_secs(600));
         let shown = room.display();
         assert!(shown.assistant);
-        assert_eq!(shown.browse.unwrap().section, "Tonight");
+        assert_eq!(shown.page.unwrap().titles().unwrap().section, "Tonight");
         // The phone lost its claim, so its stale updates stay off the TV.
         room.apply("phone".into(), msg('a', Action::Update, 1), start).unwrap();
-        assert_eq!(room.display().browse.unwrap().section, "Tonight");
+        assert_eq!(room.display().page.unwrap().titles().unwrap().section, "Tonight");
         room.expire(start + Duration::from_secs(300));
         assert_eq!((room.display().phones, room.display().assistant), (0, true));
         room.apply("phone".into(), msg('b', Action::Claim, 0), start + Duration::from_secs(301)).unwrap();
-        assert_eq!((room.display().assistant, room.display().browse.unwrap().section.as_str()), (false, "b"));
+        assert_eq!((room.display().assistant, room.display().page.unwrap().titles().unwrap().section.as_str()), (false, "b"));
         room.present(page("Later"), start + Duration::from_secs(400));
         room.expire(start + Duration::from_secs(400));
         assert_eq!(room.display(), Display::default());
         let screen = Screen::default();
         assert!(screen.present(Browse { cards: vec![Card::default(); 9], ..Default::default() }, LIVE).is_err());
-        screen.present(page("Now"), LIVE).unwrap();
+        screen.present(Browse { section: "Now".into(), ..Default::default() }, LIVE).unwrap();
         assert!(screen.dismiss() && !screen.dismiss());
+    }
+
+    #[test]
+    fn an_assistant_board_updates_in_place_until_it_expires() {
+        let mut room = Room::default();
+        let start = Instant::now();
+        let until = start + Duration::from_secs(60);
+        let v = |kind: &str, body: Value| json!({"version": "1.0", kind: body});
+        let create = v("createSurface", json!({"surfaceId": "evening", "components": [{"id": "root", "component": "Text", "text": {"@path": "/next"}}], "dataModel": {"next": "U8 in 2 min"}}));
+        let refresh = v("updateDataModel", json!({"surfaceId": "evening", "path": "/next", "value": "U8 in 1 min"}));
+        let text = |room: &Room| match room.display().page {
+            Some(Page::Board(board)) => match &board.root.kind {
+                a2ui::Kind::Text(text) => text.blocks[0].runs[0].text.clone(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        // Data alone has nothing to update yet, and a failed call changes nothing.
+        assert!(room.project(std::slice::from_ref(&refresh), start, until).is_err());
+        room.present(page_titles(), until);
+        assert!(room.project(&[create.clone(), json!({"version": "1.0", "updateDataModel": {}})], start, until).is_err());
+        assert!(matches!(room.display().page, Some(Page::Titles(_))));
+        assert_eq!(room.project(std::slice::from_ref(&create), start, until).unwrap(), Some(("evening".into(), 1)));
+        assert_eq!(text(&room), "U8 in 2 min");
+        let later = start + Duration::from_secs(50);
+        room.project(std::slice::from_ref(&refresh), later, later + Duration::from_secs(60)).unwrap();
+        assert_eq!(text(&room), "U8 in 1 min");
+        // The refresh restarted the hold.
+        room.expire(start + Duration::from_secs(100));
+        assert!(room.display().assistant);
+        room.expire(start + Duration::from_secs(111));
+        assert_eq!(room.display(), Display::default());
+        let gone = room.project(&[refresh], start + Duration::from_secs(112), until).unwrap_err();
+        assert!(gone[0].message.contains("createSurface"), "{gone:?}");
+        room.project(&[create], start, until).unwrap();
+        assert_eq!(room.project(&[v("deleteSurface", json!({"surfaceId": "evening"}))], start, until).unwrap(), None);
+        assert_eq!(room.display(), Display::default());
+    }
+
+    fn page_titles() -> Assistant {
+        Assistant::Titles(Arc::new(Browse { section: "Tonight".into(), ..Default::default() }))
     }
 
     #[test]
@@ -390,7 +495,7 @@ mod tests {
         let reply = post("/api/screen", cookie, claim).await.unwrap();
         let data: Value = serde_json::from_slice(&to_bytes(reply.into_body(), 1024).await.unwrap()).unwrap();
         assert_eq!(data["mine"], true);
-        assert_eq!(tv.borrow().browse.as_ref().unwrap().cards[0].title, "Test");
+        assert_eq!(tv.borrow().page.as_ref().unwrap().titles().unwrap().cards[0].title, "Test");
         let forget = Request::delete("/api/pair")
             .header("cookie", cookie)
             .body(Body::empty())
