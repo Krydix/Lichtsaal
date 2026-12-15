@@ -41,6 +41,8 @@ pub(crate) struct Runtime {
     analysis: Option<tokio::task::JoinHandle<()>>,
     pub(crate) segments: tokio::sync::watch::Sender<Segments>,
     next: tokio::sync::watch::Sender<Option<NextEpisode>>,
+    /// The episode after the current one, known before the credits roll.
+    following: tokio::sync::watch::Sender<Option<NextEpisode>>,
     pub(crate) loading_title: tokio::sync::watch::Sender<Option<String>>,
     pub app: AppState,
     tracking: Tracking,
@@ -88,6 +90,7 @@ impl Runtime {
         }
         self.set_loading_title(loading_title);
         self.next.send_if_modified(|item| item.take().is_some());
+        self.following.send_if_modified(|item| item.take().is_some());
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
         self.play_generation += 1;
@@ -198,6 +201,7 @@ impl Core {
             runtime: Mutex::new(Runtime {
                 app,
                 next: tokio::sync::watch::channel(None).0,
+                following: tokio::sync::watch::channel(None).0,
                 analysis: None,
                 segments: tokio::sync::watch::channel(Segments::default()).0,
                 loading_title: tokio::sync::watch::channel(None).0,

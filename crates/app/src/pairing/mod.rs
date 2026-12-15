@@ -4,8 +4,10 @@ mod camera;
 mod exchange;
 mod intermission;
 mod layers;
+mod poster;
 pub use camera::{Camera, View};
 pub use layers::prepare;
+pub use poster::{HOIST_AT, Poster, SETTLED};
 
 pub enum Card {
     Next(Arc<crate::browse::Scene>),
@@ -318,7 +320,7 @@ impl Projector {
         frame.min(READY)
     }
 
-    pub fn render(&mut self, window: &Window, card: Card, reduced: bool) -> Div {
+    pub fn render(&mut self, window: &Window, card: Card, reduced: bool, poster: Option<&Poster>) -> Div {
         let size = window.viewport_size();
         let layout = Layout::fit(f32::from(size.width), f32::from(size.height));
         let u = layout.0;
@@ -393,7 +395,9 @@ impl Projector {
         }
         // Keep exactly what was painted, including the last loading title.
         // The player state already refers to the first live frame on entry.
-        let stage = stage.child(card.draw(layout));
+        let stage = stage
+            .child(card.draw(layout))
+            .children(poster.map(|poster| layout.poster(poster)));
         self.card = Some(card);
         stage
     }
@@ -409,15 +413,9 @@ impl Card {
         let stage = div().absolute().inset_0();
         let u = layout.0;
         let (code, remote, address) = match self {
-            Card::Next(scene) => {
-                return stage.child(
-                    div()
-                        .absolute()
-                        .left(px((CENTER - 360.) * u))
-                        .top(px(110. * u))
-                        .child(layout.program(scene)),
-                );
-            }
+            // The poster beside the screen announces the episode. The
+            // paper stays empty for the reel change.
+            Card::Next(_) => return stage,
             Card::Connected(n) => return stage.child(layout.intertitle(*n)),
             Card::Waiting { title, status } => {
                 return stage

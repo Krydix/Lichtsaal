@@ -35,6 +35,9 @@ impl Core {
             token,
             ..Default::default()
         });
+        if episode {
+            self.look_ahead(id, token);
+        }
         let weak = Arc::downgrade(self);
         let bin = self.settings.ffmpeg_bin.clone();
         rt.analysis = Some(tokio::spawn(async move {
@@ -74,14 +77,11 @@ impl Core {
     }
 
     pub(crate) async fn next_still(&self, token: u64) -> Option<Vec<u8>> {
-        let id = self
-            .runtime
-            .lock()
-            .next
-            .borrow()
-            .as_ref()
-            .filter(|n| n.token == token)?
-            .id;
+        let id = {
+            let rt = self.runtime.lock();
+            let offer = rt.next.borrow().as_ref().filter(|n| n.token == token).map(|n| n.id);
+            offer.or_else(|| rt.following.borrow().as_ref().filter(|n| n.token == token).map(|n| n.id))?
+        };
         let (file, _) = self.switch.as_ref()?.local().analysis_files(true, id).await?;
         let out = extract(
             &self.settings.ffmpeg_bin,

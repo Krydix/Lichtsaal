@@ -166,6 +166,9 @@ pub struct PlayerView {
     last_picture: Option<Picture>,
     last_share: Option<Arc<crate::browse::Scene>>,
     return_gray: Option<Arc<RenderImage>>,
+    /// The episode on the hanging poster and when it was lowered.
+    hang: Option<(u64, Instant)>,
+    lift: Option<Instant>,
     painted_art: Vec<Arc<RenderImage>>,
     /// QR code of `address`, for opening the remote on a phone.
     code: Option<Arc<RenderImage>>,
@@ -357,6 +360,8 @@ impl PlayerView {
             last_picture: None,
             last_share: None,
             return_gray: None,
+            hang: None,
+            lift: None,
             painted_art: Vec::new(),
             code,
             latest: Update::default(),
@@ -996,6 +1001,56 @@ impl Render for PlayerView {
         if returning && !was_returning && let Some(Picture::Metal(frame)) = &self.last_picture {
             self.return_gray = frame.monochrome().map(|pixels| Arc::new(RenderImage::new(smallvec![Frame::new(pixels)])));
         }
+        // Lowered when the credits start, kept through the reel change and
+        // hoisted as the film restarts. Play now takes it up at once.
+        let now = Instant::now();
+        // Wait for the camera: the poster belongs to the wide shot only.
+        let wide = credits && matches!(self.camera, Camera::Projected) && self.scene.following.is_some();
+        let announced = if wide || (self.scene.next.is_some() && !live) {
+            Some(self.scene.clone())
+        } else if waiting.is_some() && matches!(self.camera, Camera::Home) && let Some(Card::Next(scene)) = &self.projector.card {
+            self.lift.get_or_insert(now);
+            Some(scene.clone())
+        } else {
+            self.hang = None;
+            self.lift = None;
+            None
+        };
+        let poster = announced.and_then(|scene| {
+            let token = scene.upcoming()?.token;
+            if self.hang.is_none_or(|(hung, _)| hung != token) {
+                self.hang = Some((token, now));
+                self.lift = None;
+            }
+            let seconds = match &scene.next {
+                Some(next) => {
+                    if next.seconds == 0 || scene.next_started.is_some_and(|at| at.elapsed().as_secs_f32() >= pairing::HOIST_AT) {
+                        self.lift.get_or_insert(now);
+                    }
+                    u32::from(next.seconds)
+                }
+                // The reel change follows the last frame of the credits.
+                None => (state.duration - state.position).clamp(0., 5999.).ceil() as u32 + 10,
+            };
+            let since = |at: Instant| now.duration_since(at).as_secs_f32();
+            let poster = pairing::Poster {
+                hung: if reduced { pairing::SETTLED } else { since(self.hang?.1) },
+                lifting: self.lift.map(since),
+                seconds,
+                scene,
+            };
+            (!poster.gone()).then_some(poster)
+        });
+        if let Some(poster) = &poster {
+            if poster.moving() {
+                window.request_animation_frame();
+            }
+            for art in poster.scene.images.values() {
+                if !self.painted_art.iter().any(|seen| Arc::ptr_eq(seen, art)) {
+                    self.painted_art.push(art.clone());
+                }
+            }
+        }
         let picture = if returning { self.last_picture.as_ref() } else { self.latest.picture.as_ref() };
         let scene = self.last_share.as_deref().unwrap_or(&self.scene);
         let shared = self.last_share.as_ref().and_then(|s| s.display.browse.as_deref());
@@ -1074,7 +1129,7 @@ impl Render for PlayerView {
             self.projector.card = home_card();
         }
         let project = |content| match shot {
-            Some(s) => s.compose(content, self.projector.card.as_ref()),
+            Some(s) => s.compose(content, self.projector.card.as_ref(), poster.as_ref()),
             None => content,
         };
         let stage = match (picture, &self.error, shared) {
@@ -1092,7 +1147,7 @@ impl Render for PlayerView {
             }
             _ if self.scene.next.is_some() => {
                 self.painted_art = self.scene.images.values().cloned().collect();
-                stage.child(self.projector.render(window, Card::Next(self.scene.clone()), reduced))
+                stage.child(self.projector.render(window, Card::Next(self.scene.clone()), reduced, poster.as_ref()))
             }
             _ if let Some((title, status)) = waiting => {
                 if matches!(self.camera, Camera::Home) && let Some(Card::Next(scene)) = &self.projector.card {
@@ -1102,9 +1157,9 @@ impl Render for PlayerView {
                         // Explicit Play now skips the remainder of the exchange.
                         starting.next_started = None;
                     }
-                    stage.child(self.projector.render(window, Card::Next(Arc::new(starting)), reduced))
+                    stage.child(self.projector.render(window, Card::Next(Arc::new(starting)), reduced, poster.as_ref()))
                 } else if matches!(self.camera, Camera::Home) {
-                    stage.child(self.projector.render(window, Card::Waiting { title: title.to_owned(), status }, reduced))
+                    stage.child(self.projector.render(window, Card::Waiting { title: title.to_owned(), status }, reduced, None))
                 } else {
                     stage.child(div().flex().flex_col().items_center().gap_2().px_8()
                         .when(!title.is_empty(), |d| d.child(div().text_2xl().text_color(rgb(0xe6e8ec)).child(title.to_owned())))
@@ -1112,7 +1167,7 @@ impl Render for PlayerView {
                 }
             }
             _ if !self.show_admin && let Some(card) = home_card() => {
-                stage.child(self.projector.render(window, card, reduced))
+                stage.child(self.projector.render(window, card, reduced, None))
             }
             _ => stage.child(
                 div()
@@ -1168,9 +1223,17 @@ impl Render for PlayerView {
         } else { None };
         let cue = cue.map(|(label, end)| {
             let token = cues.token;
-            div().id("playback-cue").absolute().right_6().bottom(px(BAR_HEIGHT + 16.))
-                .bg(rgba(0xeeeeeeef)).text_color(rgb(0x141414)).rounded_md().px_4().py_2()
-                .cursor_pointer().hover(|d| d.bg(rgb(0xffffff))).child(label)
+            let cue = div().id("playback-cue").absolute().right_6().bottom(px(BAR_HEIGHT + 16.)).cursor_pointer();
+            // The theatre prints its cues in the type of the programme.
+            // Desktop mode keeps the modern controls it sits among.
+            if self.desktop_mode {
+                cue.bg(rgba(0xeeeeeeef)).text_color(rgb(0x141414)).rounded_md().px_4().py_2()
+                    .hover(|d| d.bg(rgb(0xffffff))).child(label)
+            } else {
+                cue.bg(rgb(0xdcdad3)).p(px(3.)).hover(|d| d.bg(rgb(0xffffff)))
+                    .child(div().border_2().border_color(rgb(0x181818)).px_5().py_2()
+                        .font_family("Futura").text_size(px(19.)).text_color(rgb(0x181818)).child(label))
+            }
                 .on_click(cx.listener(move |v, _, _, _| {
                     if v.scene.segments.token != token { return; }
                     v.scene.respond_to_cue(token, end);

@@ -1,7 +1,7 @@
 //! Multiplane artwork. The clean auditorium fills the space revealed behind
 //! the original machine. Cut the silhouettes once, never on a playback frame.
 use super::{
-    Card, HEIGHT, LIT, Layout, WIDTH,
+    Card, HEIGHT, LIT, Layout, Poster, WIDTH,
     camera::{Plane, Shot},
     exchange, plate,
 };
@@ -189,7 +189,7 @@ fn sprite(art: &Arc<RenderImage>, plane: Plane, x: f32, y: f32) -> impl IntoElem
 }
 
 impl Shot {
-    pub fn compose(self, content: Div, card: Option<&Card>) -> Div {
+    pub fn compose(self, content: Div, card: Option<&Card>, poster: Option<&Poster>) -> Div {
         let l = &*LAYERS;
         let room = self.room;
         let booth = self.booth;
@@ -244,6 +244,18 @@ impl Shot {
                     );
                 }
             }
+        }
+        // In front of the beam, behind the drapes it was lowered past.
+        if let Some(poster) = poster {
+            stage = stage.child(
+                div()
+                    .absolute()
+                    .left(px(room.x))
+                    .top(px(room.y))
+                    .w(px(WIDTH * room.scale))
+                    .h(px(HEIGHT * room.scale))
+                    .child(Layout(room.scale).poster(poster)),
+            );
         }
         stage = stage
             .child(sprite(&l.curtain, self.drape, 0., 0.))
