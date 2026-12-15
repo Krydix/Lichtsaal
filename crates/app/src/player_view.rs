@@ -4,10 +4,11 @@ use crate::desktop::{Desktop, Event, Services};
 use crate::frames::{self, Picture, Update};
 use crate::pairing::{self, Camera, Card};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::{cell::Cell, rc::Rc};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, Div, StyledImage, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage, Window, div, img,
+    Bounds, Context, Div, StyledImage, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage, Window, div, img,
     prelude::*, px, rgb, rgba,
 };
 use image::{Frame, RgbaImage};
@@ -16,12 +17,41 @@ use smallvec::smallvec;
 
 const BAR_HEIGHT: f32 = 56.0;
 const BAR_PADDING: f32 = 16.0;
-const TIME_WIDTH: f32 = 132.0;
-const BUTTON_WIDTH: f32 = 44.0;
 /// How long the play bar stays up after the last mouse or key activity while playing.
 const BAR_LINGER: Duration = Duration::from_secs(3);
 /// How long a short message such as the new volume stays on screen.
 const NOTICE_LINGER: Duration = Duration::from_secs(2);
+/// Fewest milliseconds between preview seeks while the position is dragged.
+const SCRUB_INTERVAL: Duration = Duration::from_millis(90);
+/// How long a value set from the bar is shown before the player's polled
+/// state takes over again, which arrives only a few times a second.
+const SETTLE: Duration = Duration::from_millis(900);
+
+/// The position being dragged on the progress track.
+#[derive(Clone, Copy)]
+struct Scrub {
+    fraction: f32,
+    /// When the last preview seek went out.
+    sent: Option<Instant>,
+    /// The fraction of that preview, so a resting pointer sends nothing more.
+    sent_fraction: f32,
+}
+
+/// A value set from the bar, shown at once until the player reports it.
+fn settled(value: Option<(f64, Instant)>) -> Option<f64> {
+    value.filter(|(_, at)| at.elapsed() < SETTLE).map(|(v, _)| v)
+}
+
+/// How much of the volume step ending at `top` is lit, so the meter moves
+/// continuously instead of in steps of five.
+fn step_fill(level: f64, top: f64, step: f64) -> f32 {
+    ((level - (top - step)) / step).clamp(0., 1.) as f32
+}
+
+fn fraction_in(bounds: Bounds<Pixels>, position: Point<Pixels>) -> Option<f32> {
+    let width = f32::from(bounds.size.width);
+    (width > 0.).then(|| (f32::from(position.x - bounds.origin.x) / width).clamp(0., 1.))
+}
 
 /// Independent of playback activity, which is discarded on every idle frame.
 #[derive(Default)]
@@ -125,6 +155,17 @@ pub struct PlayerView {
     /// When the mouse last moved. Someone at the computer gets the desktop
     /// controls, a way out of TV mode, while a remote keeps the screen minimal.
     pointer_at: Option<Instant>,
+    /// Where the progress track and the volume meter were last drawn, so a
+    /// press anywhere on them maps to a position.
+    track: Rc<Cell<Option<Bounds<Pixels>>>>,
+    meter: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The left button went down on the volume meter and is still held.
+    adjusting_volume: bool,
+    /// The left button went down on the progress track and is still held.
+    scrub: Option<Scrub>,
+    /// The volume and position last set from the bar, shown until the player catches up.
+    volume_set: Option<(f64, Instant)>,
+    seek_set: Option<(f64, Instant)>,
     /// The state at the last draw and when it was taken, to spot changes made from the remote.
     seen: Option<(PlayerState, Instant)>,
     /// A short message over the picture: the new volume, or a command that failed.
@@ -190,6 +231,14 @@ impl PlayerView {
                         view.desktop_mode = false;
                         view.browsing = false;
                         view.leaving_desktop = !view.latest.state.active;
+                        // Start pointer tracking afresh, as if the pointer had just
+                        // entered, so the next wiggle over the film brings back the
+                        // desktop controls.
+                        view.pointer = None;
+                        view.drag_from = None;
+                        view.adjusting_volume = false;
+                        view.scrub = None;
+                        view.projector_cursor.wake();
                     }
                     Event::Watch => view.browsing = false,
                     Event::Open(path) => {
@@ -291,6 +340,12 @@ impl PlayerView {
             bar_visible: true,
             drag_from: None,
             pointer_at: None,
+            track: Rc::default(),
+            meter: Rc::default(),
+            adjusting_volume: false,
+            scrub: None,
+            volume_set: None,
+            seek_set: None,
             seen: None,
             notice: None,
             focus,
@@ -320,12 +375,51 @@ impl PlayerView {
                 || seeked)
     }
 
+    /// Redraws once the pointer has rested long enough to hide the desktop
+    /// controls, waiting again while it keeps moving.
+    fn drop_rich_later(&self, after: Duration, cx: &mut Context<Self>) {
+        let timer = cx.background_executor().timer(after + Duration::from_millis(50));
+        cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |v, cx| {
+                let left = v.pointer_at.map(|at| BAR_LINGER.saturating_sub(at.elapsed()));
+                match left {
+                    Some(left) if !left.is_zero() => v.drop_rich_later(left, cx),
+                    _ => cx.notify(),
+                }
+            });
+        })
+        .detach();
+    }
+
     fn pointer_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The same position can arrive again after a redraw; only real movement counts.
         self.projector_cursor.outside = false;
         if self.pointer.replace(event.position) != Some(event.position) && !self.desktop_visible() {
+            let was_rich = self.pointer_at.is_some_and(|at| at.elapsed() < BAR_LINGER);
             self.pointer_at = Some(Instant::now());
             self.wake(cx);
+            // A paused film draws no new frames, so swap the bar for the desktop
+            // controls now and drop them again once the pointer rests.
+            if self.desktop.is_some() && !self.desktop_mode && !was_rich {
+                cx.notify();
+                self.drop_rich_later(BAR_LINGER, cx);
+            }
+        }
+        if self.adjusting_volume {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.volume_at(event.position, cx);
+            } else {
+                self.adjusting_volume = false;
+            }
+        }
+        if self.scrub.is_some() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.scrub_at(event.position, cx);
+            } else {
+                // The release happened where this view could not see it.
+                self.finish_scrub(None, cx);
+            }
         }
         // The move starts on the first movement rather than on the press, so a double
         // click still arrives as one. The system then tracks the drag to its end itself.
@@ -476,9 +570,75 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// The desktop transport, drawn like the phone remote: icon buttons in
-    /// frosted groups, with a volume meter you can click.
-    fn desktop_controls(&self, state: &PlayerState, window: &Window, cx: &Context<Self>) -> Div {
+    /// Sets the volume from where the pointer is over the meter.
+    fn volume_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(fraction) = self.meter.get().and_then(|bounds| fraction_in(bounds, position)) else { return };
+        let percent = (f64::from(fraction) * 100.).round();
+        // Show the new level at once; the player's own state lags behind.
+        let shown = settled(self.volume_set).or_else(|| (!self.latest.state.muted).then_some(self.latest.state.volume));
+        if shown.is_some_and(|v| (v - percent).abs() < 0.5) {
+            self.volume_set = Some((percent, Instant::now()));
+            return;
+        }
+        self.volume_set = Some((percent, Instant::now()));
+        self.set_volume(percent, cx);
+    }
+
+    /// Starts or continues a drag on the progress track. The bar follows the
+    /// pointer at once, while the picture follows with quick keyframe seeks.
+    fn scrub_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.wake(cx);
+        let duration = self.latest.state.duration;
+        let Some(fraction) = self.track.get().and_then(|bounds| fraction_in(bounds, position)) else { return };
+        if duration <= 0. || self.player.is_none() {
+            return;
+        }
+        let scrub = self.scrub.get_or_insert(Scrub { fraction, sent: None, sent_fraction: -1. });
+        scrub.fraction = fraction;
+        let due = scrub.sent.is_none_or(|at| at.elapsed() >= SCRUB_INTERVAL);
+        if due && (scrub.fraction - scrub.sent_fraction).abs() > f32::EPSILON {
+            scrub.sent = Some(Instant::now());
+            scrub.sent_fraction = fraction;
+            if let Some(player) = &self.player
+                && let Err(problem) = player.scrub_to(f64::from(fraction) * duration)
+            {
+                self.notice = Some((problem.to_string(), Instant::now()));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Ends a drag with one exact seek to where the button came up.
+    fn finish_scrub(&mut self, position: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        if let Some(position) = position {
+            self.scrub_at(position, cx);
+        }
+        let Some(scrub) = self.scrub.take() else { return };
+        let duration = self.latest.state.duration;
+        let Some(player) = &self.player else { return };
+        if duration <= 0. {
+            return;
+        }
+        let target = f64::from(scrub.fraction) * duration;
+        self.seek_set = Some((target, Instant::now()));
+        if let Err(problem) = player.seek_to(target) {
+            self.notice = Some((problem.to_string(), Instant::now()));
+        }
+        cx.notify();
+    }
+
+    fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        self.wake(cx);
+        let Some(player) = &self.player else { return };
+        if let Err(problem) = player.set_paused(!player.playback().paused) {
+            self.notice = Some((problem.to_string(), Instant::now()));
+        }
+        cx.notify();
+    }
+
+    /// The transport in one row over the bottom of the picture. Someone at
+    /// the computer gets the full set of icons; a remote keeps it minimal.
+    fn bar(&self, state: &PlayerState, progress: f32, rich: bool, window: &Window, cx: &Context<Self>) -> Div {
         let glyph = |path: &str| {
             let source = format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
@@ -489,7 +649,8 @@ impl PlayerView {
             div()
                 .id(id)
                 .relative()
-                .size(px(42.))
+                .flex_none()
+                .size(px(40.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -497,6 +658,8 @@ impl PlayerView {
                 .cursor_pointer()
                 .hover(|s| s.bg(rgba(0xffffff1a)))
                 .active(|s| s.opacity(0.65))
+                // A press on a control must not start a window drag.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(glyph(path))
         };
         // Seek buttons carry the step inside the circular arrow.
@@ -517,125 +680,166 @@ impl PlayerView {
                     .child("10"),
             )
         };
-        let group = || {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .p(px(4.))
-                .rounded(px(16.))
-                .bg(rgba(0x171b20eb))
-                .border_1()
-                .border_color(rgba(0xffffff14))
+        let scrubbing = self.scrub.is_some();
+        let divider = || div().flex_none().w(px(1.)).h(px(22.)).mx_1().bg(rgba(0xffffff1f));
+        let record = |cell: &Rc<Cell<Option<Bounds<Pixels>>>>| {
+            let cell = cell.clone();
+            gpui::canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()
         };
-        let level = if state.muted { 0. } else { state.volume.clamp(0., 100.) };
-        let mut meter = div().flex().items_end().gap(px(2.)).h(px(18.)).px_1();
-        for step in 1..=20u32 {
-            let value = f64::from(step) * 5.;
-            meter = meter.child(
+
+        let playing = state.active && !state.paused;
+        let play = button("play", if playing { "M8 5v14 M16 5v14" } else { "M7 4.5v15l12-7.5z" })
+            .bg(rgba(0xffffff1a))
+            .on_click(cx.listener(|v, _, _, cx| v.toggle_pause(cx)));
+        // The whole height of the row seeks, not only the thin line.
+        let track = div()
+            .id("track")
+            .relative()
+            .flex_1()
+            .min_w(px(80.))
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                v.scrub = None;
+                v.scrub_at(e.position, cx);
+            }))
+            .child(record(&self.track))
+            .child(
                 div()
-                    .id(("volume", step))
+                    .relative()
+                    .w_full()
+                    .h(px(if scrubbing { 8.0 } else { 6.0 }))
+                    .rounded_full()
+                    .bg(rgba(0xffffff26))
+                    .child(div().h_full().rounded_full().bg(rgb(0xff334f)).w(gpui::relative(progress)))
+                    // A handle under the pointer, so the position reads as something to drag.
+                    .when(rich || scrubbing, |line| {
+                        let knob = if scrubbing { 16. } else { 12. };
+                        line.child(
+                            div()
+                                .absolute()
+                                .top(px((if scrubbing { 8. } else { 6. } - knob) / 2.))
+                                .left(gpui::relative(progress))
+                                .ml(px(-knob / 2.))
+                                .size(px(knob))
+                                .rounded_full()
+                                .bg(rgb(0xffffff)),
+                        )
+                    }),
+            );
+        let time = div()
+            .flex_none()
+            .whitespace_nowrap()
+            .text_sm()
+            .text_color(rgb(0xc4cad2))
+            .child(format!("{} / {}", clock(f64::from(progress) * state.duration), clock(state.duration)));
+
+        let mut bar = div()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .h(px(BAR_HEIGHT))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(if rich { 6. } else { BAR_PADDING }))
+            .px(px(if rich { 10. } else { BAR_PADDING }))
+            .bg(rgba(0x15171ce6))
+            .text_color(rgb(0xe6e8ec))
+            // Empty parts of the bar move the window, like the picture does.
+            .on_mouse_down(MouseButton::Left, cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                cx.stop_propagation();
+                v.stage_click(e, w, cx);
+            }));
+        if !rich {
+            return bar.child(play).child(track).child(time);
+        }
+
+        let level = settled(self.volume_set)
+            .or_else(|| (!state.muted).then_some(state.volume))
+            .unwrap_or(0.)
+            .clamp(0., 100.);
+        let mut steps = div().flex().items_end().justify_between().w_full().h(px(18.));
+        for step in 1..=20u32 {
+            let lit = step_fill(level, f64::from(step) * 5., 5.);
+            let column = || div().absolute().bottom_0().left_0().w_full().rounded(px(1.));
+            steps = steps.child(
+                div()
+                    .relative()
                     .w(px(4.))
                     .h(px(6. + step as f32 * 0.6))
-                    .rounded(px(1.))
-                    .cursor_pointer()
-                    .bg(if value <= level + 0.5 { rgba(0xf4f5f7ff) } else { rgba(0xffffff2e) })
-                    .on_click(cx.listener(move |v, _, _, cx| v.set_volume(value, cx))),
+                    .child(column().h_full().bg(rgba(0xffffff2e)))
+                    // Partly lit from the bottom while the level is inside this step.
+                    .child(column().h(gpui::relative(lit)).bg(rgba(0xf4f5f7ff))),
             );
         }
-        let fullscreen = window.is_fullscreen();
-        div()
-            .absolute()
-            .bottom(px(BAR_HEIGHT + 10.))
-            .left_3()
-            .right_3()
+        // One target for the whole meter: press anywhere and drag to set it.
+        let meter = div()
+            .id("volume")
+            .relative()
+            .flex_none()
+            .w(px(118.))
+            .h(px(36.))
+            .px_1()
             .flex()
-            .flex_wrap()
             .items_center()
-            .justify_between()
-            .gap_2()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                v.adjusting_volume = true;
+                v.volume_at(e.position, cx);
+            }))
+            .child(record(&self.meter))
+            .child(steps);
+        let fullscreen = window.is_fullscreen();
+        bar = bar
+            .child(button("browse", "M15 18l-6-6 6-6").on_click(cx.listener(|v, _, _, cx| v.show_desktop(false, cx))))
+            .child(button("stop", "M7 7h10v10H7z").on_click(cx.listener(|v, _, _, cx| {
+                if let Some(d) = &v.desktop {
+                    d.update(cx, |d, cx| d.stop(cx));
+                }
+            })))
             .child(
-                group()
-                    .child(
-                        button("browse", "M15 18l-6-6 6-6")
-                            .on_click(cx.listener(|v, _, _, cx| v.show_desktop(false, cx))),
-                    )
-                    .child(button("stop", "M7 7h10v10H7z").on_click(cx.listener(|v, _, _, cx| {
-                        if let Some(d) = &v.desktop {
-                            d.update(cx, |d, cx| d.stop(cx));
-                        }
-                    })))
-                    .child(
-                        button("tracks", "M3 5h18v14H3z M7 12h3 M13 12h4 M7 15h7 M16 15h1")
-                            .on_click(cx.listener(|v, _, _, cx| v.show_desktop(true, cx))),
-                    ),
+                button("tracks", "M3 5h18v14H3z M7 12h3 M13 12h4 M7 15h7 M16 15h1")
+                    .on_click(cx.listener(|v, _, _, cx| v.show_desktop(true, cx))),
             )
+            .child(divider())
+            .child(seek("back", "M4 12a8 8 0 1 0 2.4-5.7 M4 4v4h4").on_click(cx.listener(|v, _, _, cx| v.transport("left", cx))))
+            .child(play)
+            .child(seek("forward", "M20 12a8 8 0 1 1-2.4-5.7 M20 4v4h-4").on_click(cx.listener(|v, _, _, cx| v.transport("right", cx))))
+            .child(div().w(px(4.)))
+            .child(track)
+            .child(div().w(px(4.)))
+            .child(time)
+            .child(divider())
             .child(
-                group()
-                    .child(
-                        seek("back", "M4 12a8 8 0 1 0 2.4-5.7 M4 4v4h4")
-                            .on_click(cx.listener(|v, _, _, cx| v.transport("left", cx))),
-                    )
-                    .child(
-                        seek("forward", "M20 12a8 8 0 1 1-2.4-5.7 M20 4v4h-4")
-                            .on_click(cx.listener(|v, _, _, cx| v.transport("right", cx))),
-                    ),
+                button(
+                    "mute",
+                    if state.muted || state.volume <= 0. {
+                        "M4 9h4l5-4v14l-5-4H4z M17 9l5 6 M22 9l-5 6"
+                    } else {
+                        "M4 9h4l5-4v14l-5-4H4z M16.5 9a4 4 0 0 1 0 6 M19 6.5a7.5 7.5 0 0 1 0 11"
+                    },
+                )
+                .on_click(cx.listener(|v, _, _, cx| v.transport("m", cx))),
             )
+            .child(meter)
+            .child(div().flex_none().w(px(26.)).text_size(px(12.)).text_color(rgb(0x9aa3ae)).child(format!("{level:.0}")))
             .child(
-                group()
-                    .child(
-                        button(
-                            "mute",
-                            if state.muted || state.volume <= 0. {
-                                "M4 9h4l5-4v14l-5-4H4z M17 9l5 6 M22 9l-5 6"
-                            } else {
-                                "M4 9h4l5-4v14l-5-4H4z M16.5 9a4 4 0 0 1 0 6 M19 6.5a7.5 7.5 0 0 1 0 11"
-                            },
-                        )
-                        .on_click(cx.listener(|v, _, _, cx| v.transport("m", cx))),
-                    )
-                    .child(meter)
-                    .child(
-                        div()
-                            .w(px(30.))
-                            .text_size(px(12.))
-                            .text_color(rgb(0x9aa3ae))
-                            .child(format!("{level:.0}")),
-                    )
-                    .child(
-                        button(
-                            "fullscreen",
-                            if fullscreen {
-                                "M9 4v5H4 M15 4v5h5 M9 20v-5H4 M15 20v-5h5"
-                            } else {
-                                "M4 9V4h5 M20 9V4h-5 M4 15v5h5 M20 15v5h-5"
-                            },
-                        )
-                        .on_click(|_, window, _| window.toggle_fullscreen()),
-                    ),
-            )
-    }
-
-    fn bar_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        cx.stop_propagation();
-        self.wake(cx);
-        let Some(player) = &self.player else { return };
-        let state = player.playback();
-        let x: f32 = event.position.x.into();
-        let width: f32 = window.viewport_size().width.into();
-        let track_start = BAR_PADDING + BUTTON_WIDTH + BAR_PADDING;
-        let track_end = width - BAR_PADDING - TIME_WIDTH - BAR_PADDING;
-        let result = if x < track_start {
-            player.set_paused(!state.paused)
-        } else if x <= track_end && state.duration > 0.0 && track_end > track_start {
-            player.seek_to(f64::from((x - track_start) / (track_end - track_start)) * state.duration)
-        } else {
-            Ok(())
-        };
-        if let Err(problem) = result {
-            self.notice = Some((problem.to_string(), Instant::now()));
-        }
-        cx.notify();
+                button(
+                    "fullscreen",
+                    if fullscreen {
+                        "M9 4v5H4 M15 4v5h5 M9 20v-5H4 M15 20v-5h5"
+                    } else {
+                        "M4 9V4h5 M20 9V4h-5 M4 15v5h5 M20 15v5h-5"
+                    },
+                )
+                .on_click(|_, window, _| window.toggle_fullscreen()),
+            );
+        bar
     }
 }
 
@@ -693,7 +897,19 @@ impl Render for PlayerView {
         if waiting.is_some() {
             self.show_admin = false;
         }
-        let progress = if state.duration > 0.0 { (state.position / state.duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        // A drag, or a seek the player has not reported yet, wins over the polled position.
+        if self.seek_set.is_some_and(|(target, _)| (state.position - target).abs() < 1.5) {
+            self.seek_set = None;
+        }
+        if self.volume_set.is_some_and(|(v, _)| !self.adjusting_volume && !state.muted && (state.volume - v).abs() < 0.5) {
+            self.volume_set = None;
+        }
+        let progress = match (self.scrub, settled(self.seek_set)) {
+            _ if state.duration <= 0.0 => 0.0,
+            (Some(scrub), _) => scrub.fraction,
+            (None, Some(target)) => (target / state.duration).clamp(0.0, 1.0) as f32,
+            (None, None) => (state.position / state.duration).clamp(0.0, 1.0) as f32,
+        };
 
         let display = &self.scene.display;
         let sharing = waiting.is_none() && !self.show_admin && self.scene.next.is_none()
@@ -780,6 +996,8 @@ impl Render for PlayerView {
         }
         // Loading, metadata updates and the camera move are not requests for
         // controls. Discard earlier activity so the bar cannot flash on landing.
+        // Playback options float over the film rather than replacing it.
+        let overlay = desktop_visible && self.desktop.as_ref().is_some_and(|d| d.read(cx).overlay());
         let was_visible = self.bar_visible;
         let has_video = self.latest.picture.is_some();
         if !state.active || shot.is_some() || self.seen.as_ref().is_none_or(|(prev, _)| !prev.active || state.title != prev.title) {
@@ -829,7 +1047,7 @@ impl Render for PlayerView {
             None => content,
         };
         let stage = match (picture, &self.error, shared) {
-            _ if desktop_visible || self.leaving_desktop => {
+            _ if (desktop_visible && !overlay) || self.leaving_desktop => {
                 // Keep the desktop at its final layout size throughout the aperture reveal.
                 let desktop = div().absolute().left(px((width - w) * 0.5)).top(px((height - h) * 0.5))
                     .w(px(w)).h(px(h)).children(self.desktop.clone());
@@ -929,43 +1147,9 @@ impl Render for PlayerView {
         });
 
         // Laid over the picture, so showing and hiding it never resizes the video.
-        let bar = div()
-            .absolute()
-            .bottom_0()
-            .left_0()
-            .h(px(BAR_HEIGHT))
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(BAR_PADDING))
-            .px(px(BAR_PADDING))
-            .bg(rgba(0x15171ce6))
-            .text_color(rgb(0xe6e8ec))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::bar_click))
-            .child(
-                div()
-                    .w(px(BUTTON_WIDTH))
-                    .h(px(32.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .bg(rgba(0xffffff1a))
-                    .child(if state.paused || !state.active { "▶" } else { "❚❚" }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h(px(6.0))
-                    .rounded_full()
-                    .bg(rgba(0xffffff26))
-                    .child(div().h_full().rounded_full().bg(rgb(0xff334f)).w(gpui::relative(progress))),
-            )
-            .child(div().w(px(TIME_WIDTH)).flex().justify_end().text_sm().child(format!(
-                "{} / {}",
-                clock(state.position),
-                clock(state.duration)
-            )));
+        let rich = self.desktop.is_some()
+            && (self.desktop_mode || self.pointer_at.is_some_and(|at| at.elapsed() < BAR_LINGER));
+        let bar = self.bar_visible.then(|| self.bar(&state, progress, rich, window, cx));
 
         if self.notice.as_ref().is_some_and(|(_, at)| at.elapsed() >= NOTICE_LINGER) {
             self.notice = None;
@@ -992,6 +1176,10 @@ impl Render for PlayerView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::pointer_moved))
+            .on_mouse_up(MouseButton::Left, cx.listener(|v, e: &gpui::MouseUpEvent, _, cx| {
+                v.adjusting_volume = false;
+                v.finish_scrub(Some(e.position), cx);
+            }))
             .on_mouse_exit(cx.listener(|v, _, _, cx| {
                 v.pointer = None;
                 v.projector_cursor.outside = true;
@@ -1002,13 +1190,8 @@ impl Render for PlayerView {
             .children(target)
             .children(cue)
             .children(notice)
-            .children(self.bar_visible.then_some(bar))
-            .children(
-                (self.desktop.is_some()
-                    && self.bar_visible
-                    && (self.desktop_mode || self.pointer_at.is_some_and(|at| at.elapsed() < BAR_LINGER)))
-                .then(|| self.desktop_controls(&state, window, cx)),
-            )
+            .children(bar)
+            .children(overlay.then(|| div().absolute().inset_0().occlude().children(self.desktop.clone())))
             .children(((state.active || sharing) && display.invite).then(|| {
                 div()
                     .absolute()
@@ -1039,6 +1222,26 @@ mod tests {
         assert!(cursor.time_left(start + BAR_LINGER).is_zero());
         cursor.wake();
         assert_eq!(cursor.time_left(start + BAR_LINGER), BAR_LINGER);
+    }
+
+    #[test]
+    fn volume_meter_fills_continuously_between_steps() {
+        assert_eq!(step_fill(0., 5., 5.), 0.);
+        assert_eq!(step_fill(2.5, 5., 5.), 0.5);
+        assert_eq!(step_fill(5., 5., 5.), 1.);
+        assert_eq!(step_fill(47., 50., 5.), 0.4);
+        assert_eq!(step_fill(100., 50., 5.), 1.);
+        assert_eq!(step_fill(30., 50., 5.), 0.);
+    }
+
+    #[test]
+    fn drag_positions_clamp_to_the_track() {
+        let bounds = Bounds::new(gpui::point(px(100.), px(0.)), gpui::size(px(200.), px(28.)));
+        assert_eq!(fraction_in(bounds, gpui::point(px(150.), px(5.))), Some(0.25));
+        assert_eq!(fraction_in(bounds, gpui::point(px(20.), px(5.))), Some(0.));
+        assert_eq!(fraction_in(bounds, gpui::point(px(900.), px(-40.))), Some(1.));
+        let empty = Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(0.), px(28.)));
+        assert_eq!(fraction_in(empty, gpui::point(px(5.), px(5.))), None);
     }
 
     #[test]
