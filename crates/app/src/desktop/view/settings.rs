@@ -498,6 +498,23 @@ impl Ui<'_, '_> {
                     } else {
                         "Check GitHub at startup and daily. This build only announces new releases."
                     }));
+                let yt = &data["ytDlp"];
+                if let Some(active) = yt["active"].as_str() {
+                    let detail = if yt["checking"] == true {
+                        "checking…".to_owned()
+                    } else if yt["active"] != yt["bundled"] {
+                        format!("updated from {}", text(yt, "bundled"))
+                    } else if yt["enabled"] == true {
+                        "updates automatically".to_owned()
+                    } else {
+                        "updates with the app".to_owned()
+                    };
+                    let mut line = row().flex_wrap().child(label(format!("yt-dlp {active} · {detail}")));
+                    if yt["enabled"] == true {
+                        line = line.child(self.button("Update yt-dlp now", Action::UpdateYtDlp));
+                    }
+                    about = about.child(line);
+                }
                 let playback = self.d.diagnostics.snapshot();
                 if let (Some(w), Some(h)) = (playback["width"].as_i64(), playback["height"].as_i64()) {
                     about = about.child(label(format!("Last playback   {w} × {h}   ·   {}   ·   {} output",

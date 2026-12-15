@@ -74,7 +74,7 @@ Update the Homebrew packages and rebuild to refresh the bundled tools. The app u
 
 ### Distribution builds
 
-Run `make mac-installers` to build the app, ZIP, DMG and PKG together. For a public build, set `LICHTSAAL_SIGN_IDENTITY` to your Developer ID Application identity, `LICHTSAAL_INSTALLER_IDENTITY` to your Developer ID Installer identity and `LICHTSAAL_NOTARY_PROFILE` to the Keychain profile for notarytool. The build signs nested tools, notarizes and staples the app, DMG and PKG, and checks the app with Gatekeeper. Leave these variables unset for local tests. CI produces test packages. Verify installation and upgrades on clean machines before distributing them.
+Run `make mac-installers` to build the app, ZIP, DMG and PKG together. For a public build, set `LICHTSAAL_SIGN_IDENTITY` to your Developer ID Application identity, `LICHTSAAL_INSTALLER_IDENTITY` to your Developer ID Installer identity and `LICHTSAAL_NOTARY_PROFILE` to the Keychain profile for notarytool. Instead of a profile, `LICHTSAAL_NOTARY_KEY`, `LICHTSAAL_NOTARY_KEY_ID` and `LICHTSAAL_NOTARY_ISSUER` can name an App Store Connect API key. The build signs nested tools, notarizes and staples the app, DMG and PKG, and checks the app with Gatekeeper. Leave these variables unset for local tests. CI produces test packages. Verify installation and upgrades on clean machines before distributing them.
 
 ### Desktop updates and diagnostics
 
@@ -84,7 +84,7 @@ Under **Settings → Lichtsaal**, choose **Check now** or enable **Automatic upd
 
 #### Preparing a signed update
 
-Use Python 3.11+ and OpenSSL 3. Keep a persistent Ed25519 private key outside the repository. Generate it once and back it up securely. Set `key` to its path. Before building the first updatable release and each subsequent one, export its public key. For CI, configure the same hex value as the repository variable `LICHTSAAL_UPDATE_PUBLIC_KEY`. Never upload the private key.
+Use Python 3.11+ and OpenSSL 3. Keep a persistent Ed25519 private key outside the repository. Generate it once with `openssl genpkey -algorithm ed25519 -out lichtsaal-update.pem` and back it up securely. Installed apps accept only updates signed with it. Set `key` to its path. Before building the first updatable release and each subsequent one, export its public key. For CI, configure the same hex value as the repository variable `LICHTSAAL_UPDATE_PUBLIC_KEY`. Never commit the private key. The release workflow below reads it from a GitHub secret instead of your machine.
 
 ```sh
 export LICHTSAAL_UPDATE_PUBLIC_KEY="$(python3 packaging/sign-updates.py --public-only --key "$key")"
@@ -97,6 +97,47 @@ python3 packaging/sign-updates.py --key "$key" --expected-public-key "$LICHTSAAL
 ```
 
 Attach the unchanged PKG, Windows setup EXE and DEB files along with `Lichtsaal-updates.json` and `Lichtsaal-updates.json.sig` to the same draft GitHub release. Check that the stable tag matches the workspace version (for example `v0.2.1`) before publishing. The ZIP and DMG can be attached for manual installs.
+
+### Releases from CI
+
+The [Release workflow](.github/workflows/release.yml) does the steps above on GitHub.
+
+1. Set `version` in `Cargo.toml`, refresh `Cargo.lock`, commit and push.
+2. Push a matching tag, for example `git tag v0.3.0 && git push origin v0.3.0`.
+3. CI builds the Mac app, ZIP, DMG and PKG and signs and notarizes them. It builds the Windows setup EXE and ZIP and the Debian package. It then signs `Lichtsaal-updates.json` and creates a draft release with `SHA256SUMS.txt`.
+4. Check the draft and publish it. Installed apps see it on their next check.
+
+Without the Apple secrets the Mac build is ad hoc signed and not notarized, so macOS asks users to allow it once under **System Settings → Privacy & Security**. Add the secrets later and the same workflow signs and notarizes. Updates that the app downloads itself are not quarantined, so they open without that prompt. Only Apple Silicon Macs are built in CI. The Windows installer is not Authenticode-signed yet, so SmartScreen warns on first install.
+
+### yt-dlp updates
+
+YouTube changes faster than the app ships, so yt-dlp updates on its own on all three platforms. Every six hours the [yt-dlp workflow](.github/workflows/yt-dlp.yml) looks for a new yt-dlp. It downloads the pure-Python wheels from PyPI and the Windows executable from yt-dlp's release, checking their published hashes. Then it tests them on macOS inside the latest released app, on Ubuntu with the system Python and on Windows. If every test passes, it publishes a list signed with the update key on the `yt-dlp` prerelease.
+
+The app checks that list 20 seconds after launch and then every six hours. It verifies the signature and every SHA-256, refuses native code inside wheels, runs the new yt-dlp once and switches only if it reports the expected version. On the Mac that test also runs the JavaScript challenge solver. The download lives in the app data folder under `yt-dlp`.
+
+| Platform | Updated with                 | Runs as                                                   |
+| -------- | ---------------------------- | --------------------------------------------------------- |
+| macOS    | yt-dlp and yt-dlp-ejs wheels | The app's own launcher, which loads them before its copy  |
+| Linux    | The same wheels              | `/usr/bin/python3` instead of the distribution's `yt-dlp` |
+| Windows  | `yt-dlp.exe` from yt-dlp     | In place of `helpers\yt-dlp.exe`, with the bundled FFmpeg |
+
+The shipped yt-dlp stays as the fallback. When an app or system update ships the same or a newer yt-dlp, the download is removed. `YT_DLP_BIN` turns this off. **Settings → Lichtsaal** shows the yt-dlp version in use, and **Update yt-dlp now** checks immediately.
+
+### Secrets and variables for releases
+
+Add these under **Settings → Secrets and variables → Actions** in GitHub. The jobs that sign updates run in the `release` environment. Put the update key there, and add yourself as a required reviewer if you want to approve each signature. Only the two update key entries are required. The Apple entries turn on signing and notarization.
+
+| Name                           | Type     | Value                                                                                                    |
+| ------------------------------ | -------- | -------------------------------------------------------------------------------------------------------- |
+| `LICHTSAAL_UPDATE_PUBLIC_KEY`  | Variable | The hex key from `sign-updates.py --public-only`. Every build embeds it                                  |
+| `LICHTSAAL_UPDATE_PRIVATE_KEY` | Secret   | The contents of the Ed25519 PEM file. Signs app updates and the yt-dlp list                              |
+| `MACOS_CERTIFICATE_P12`        | Secret   | Base64 of one .p12 that holds both your Developer ID Application and Developer ID Installer certificates |
+| `MACOS_CERTIFICATE_PASSWORD`   | Secret   | The password you chose when exporting that .p12                                                          |
+| `APPLE_API_KEY`                | Secret   | The contents of the App Store Connect API key file `AuthKey_XXXXXXXXXX.p8` (Developer role is enough)    |
+| `APPLE_API_KEY_ID`             | Secret   | The key ID, the `XXXXXXXXXX` in that file name                                                           |
+| `APPLE_API_ISSUER_ID`          | Secret   | The issuer ID shown above the keys list in App Store Connect                                             |
+
+In Keychain Access, select both Developer ID certificates under **My Certificates** and export them together as one .p12. Encode it with `base64 -i Certificates.p12 | pbcopy`.
 
 ## Using the desktop app
 
