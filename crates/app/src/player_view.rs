@@ -3,6 +3,7 @@
 use crate::desktop::{Desktop, Event, Services};
 use crate::frames::{self, Picture, Update};
 use crate::pairing::{self, Camera, Card};
+use lichtsaal_server::screen::Page;
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::{cell::Cell, rc::Rc};
 use std::time::{Duration, Instant};
@@ -499,7 +500,7 @@ impl PlayerView {
     /// An assistant's page is on the TV. Playback always wins the screen.
     fn assistant_page(&self) -> bool {
         let display = &self.scene.display;
-        display.assistant && display.browse.is_some() && !self.latest.state.active
+        display.assistant && display.page.is_some() && !self.latest.state.active
     }
 
     fn desktop_visible(&self) -> bool {
@@ -533,7 +534,7 @@ impl PlayerView {
             return;
         }
         match key {
-            "enter" if !self.latest.state.active && !self.show_admin && self.scene.display.browse.is_none() => {
+            "enter" if !self.latest.state.active && !self.show_admin && self.scene.display.page.is_none() => {
                 return self.show_desktop(false, cx);
             }
             "escape" if self.desktop_mode && self.latest.state.active && !window.is_fullscreen() => return self.show_desktop(false, cx),
@@ -944,7 +945,7 @@ impl Render for PlayerView {
 
         let display = &self.scene.display;
         let sharing = waiting.is_none() && !self.show_admin && self.scene.next.is_none()
-            && (display.phones > 0 || display.assistant) && display.browse.is_some();
+            && (display.phones > 0 || display.assistant) && display.page.is_some();
         let desktop_visible = self.desktop_visible();
         let sharing = sharing && (!self.desktop_mode || self.assistant_page());
         // Keep the desktop inside during buffering, but wait for a frame after a reel change.
@@ -998,7 +999,7 @@ impl Render for PlayerView {
         }
         let picture = if returning { self.last_picture.as_ref() } else { self.latest.picture.as_ref() };
         let scene = self.last_share.as_deref().unwrap_or(&self.scene);
-        let shared = self.last_share.as_ref().and_then(|s| s.display.browse.as_deref());
+        let shared = self.last_share.as_ref().and_then(|s| s.display.page.as_ref());
         // Retire textures only after the final frame of the retreat.
         self.painted_art.retain(|image| {
             let present = scene.images.values().any(|next| Arc::ptr_eq(next, image))
@@ -1088,7 +1089,10 @@ impl Render for PlayerView {
             (_, Some(error), _) => stage.child(div().text_color(rgb(0xff8a80)).child(error.clone())),
             (_, _, Some(page)) => {
                 self.painted_art = scene.images.values().cloned().collect();
-                stage.child(project(scene.render(page, width, height, mono)))
+                stage.child(project(match page {
+                    Page::Titles(titles) => scene.render(titles, width, height, mono),
+                    Page::Board(board) => crate::board::render(board, &scene.images, width, height, mono),
+                }))
             }
             _ if self.scene.next.is_some() => {
                 self.painted_art = self.scene.images.values().cloned().collect();

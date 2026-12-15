@@ -29,6 +29,7 @@ tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+a2ui = { path = "../a2ui" }
 gateway = { path = "../gateway" }
 media = { path = "../media" }
 torrent = { path = "../torrent" }

@@ -140,7 +140,7 @@ async fn an_assistant_finds_plays_and_presents_library_titles() {
         .unwrap();
     assert_eq!(shown, json!({"shown": ["Example", "Second"], "seconds": 600, "visible": true}));
     let display = tv.subscribe().borrow().clone();
-    let page = display.browse.unwrap();
+    let page = display.page.as_ref().unwrap().titles().unwrap();
     assert!(display.assistant && display.phones == 0);
     assert_eq!((page.section.as_str(), page.cards[0].title.as_str(), page.cards[0].meta.as_str()), ("Tonight", "Example", "A calm one"));
     assert!(client.tool(token, "show_on_screen", json!({"items": [{"subtitle": "nameless"}]})).await.unwrap_err().contains("title"));
@@ -286,4 +286,52 @@ async fn the_assistant_picks_the_release_and_guests_cannot_download() {
     let watching = client.tool(token, "watch_request", json!({"request_id": "r1"})).await.unwrap();
     assert_eq!(watching["watch"]["message"], "Starts in about a minute.");
     assert_eq!(client.tool(guest, "watch_status", json!({})).await.unwrap()["watch"]["phase"], "buffering");
+}
+
+#[tokio::test]
+async fn an_assistant_prints_and_refreshes_an_a2ui_board() {
+    let routes = Router::new().route("/api/queue", get(|| async { Json(json!({"nowPlaying": null, "playback": {}, "queue": []})) }));
+    let dir = tempfile::tempdir().unwrap();
+    let tv = Screen::default();
+    let (client, _) = Client::new(dir.path(), routes, Some(tv.clone())).await;
+    let token = client.token.as_str();
+    let board = || match tv.subscribe().borrow().page.clone() {
+        Some(crate::screen::Page::Board(board)) => board,
+        other => panic!("{other:?}"),
+    };
+
+    let (_, listed) = client.post(token, &[], json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": {VERSION_KEY: MODERN}}})).await;
+    let show = listed["result"]["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "show_on_screen").unwrap().clone();
+    assert_eq!(show["inputSchema"]["properties"]["view"]["enum"], json!(["titles", "a2ui"]));
+    assert!(show["inputSchema"]["properties"]["messages"]["description"].as_str().unwrap().contains("subway"));
+
+    let sample: Value = serde_json::from_str(include_str!("../../../../design/boards/sample.json")).unwrap();
+    let shown = client.tool(token, "show_on_screen", sample).await.unwrap();
+    assert_eq!((&shown["shown"]["surfaceId"], &shown["seconds"], &shown["visible"]), (&json!("evening"), &json!(900), &json!(true)));
+    let first = board();
+    assert!(tv.subscribe().borrow().assistant);
+
+    // Refreshing the departures needs only the data, and the page keeps its place.
+    let refresh = json!({"view": "a2ui", "messages": [{"version": "1.0", "updateDataModel": {"surfaceId": "evening", "path": "/transit/departures/0/due", "value": "1 min"}}]});
+    client.tool(token, "show_on_screen", refresh).await.unwrap();
+    let second = board();
+    assert_ne!(first.root, second.root);
+    assert!(second.as_of >= first.as_of);
+    assert!(format!("{:?}", second.root).contains("1 min"));
+
+    let invalid = json!({"view": "a2ui", "messages": [{"version": "1.0", "updateComponents": {"surfaceId": "evening", "components": [{"id": "go", "component": "Button", "child": "x"}]}}]});
+    let error = client.tool(token, "show_on_screen", invalid).await.unwrap_err();
+    assert!(error.contains("\"code\": \"VALIDATION_FAILED\"") && error.contains("/messages/0/updateComponents/components/0/component"), "{error}");
+    assert_eq!(board(), second);
+    assert!(client.tool(token, "show_on_screen", json!({"view": "a2ui"})).await.unwrap_err().contains("messages"));
+
+    let delete = json!({"view": "a2ui", "messages": [{"version": "1.0", "deleteSurface": {"surfaceId": "evening"}}]});
+    assert_eq!(client.tool(token, "show_on_screen", delete.clone()).await.unwrap(), json!({"cleared": true}));
+    assert_eq!(*tv.subscribe().borrow(), crate::screen::Display::default());
+    assert!(client.tool(token, "show_on_screen", delete).await.unwrap_err().contains("createSurface"));
+    // Titles still work as before and replace a board.
+    client.tool(token, "show_on_screen", serde_json::from_str(include_str!("../../../../design/boards/sample.json")).unwrap()).await.unwrap();
+    client.tool(token, "show_on_screen", json!({"items": [{"title": "Second"}]})).await.unwrap();
+    assert!(tv.subscribe().borrow().page.as_ref().unwrap().titles().is_some());
+    assert_eq!(client.tool(token, "clear_screen", json!({})).await.unwrap(), json!({"cleared": true}));
 }

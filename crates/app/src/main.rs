@@ -2,6 +2,7 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod board;
 mod browse;
 mod desktop;
 mod frames;
@@ -60,6 +61,7 @@ fn main() {
         return;
     }
     pairing::prepare();
+    board::prepare();
     // A file named on the command line may be relative to where the app was started.
     let file = std::env::args().nth(1).map(|file| match std::fs::canonicalize(&file) {
         Ok(path) => path.to_string_lossy().into_owned(),
@@ -99,6 +101,7 @@ fn main() {
     application().run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         set_dock_icon();
+        board::fonts(cx);
         let bounds = Bounds::centered(None, size(px(1120.0), px(680.0)), cx);
         let (player, notice, address) = (player.clone(), notice.clone(), address.clone());
         cx.open_window(

@@ -35,7 +35,8 @@ releases with a high score, healthy seeders and a size that fits the asked quali
 one you chose. Follow the download with list_activity. \
 When someone wants to watch a missing title right away and watch_request is offered, use it after request_title: it \
 plays as soon as enough is downloaded and tells you when; pass on its warning. When you suggest titles or want the room to see something, \
-put it on the TV with show_on_screen instead of reading a list aloud, and clear_screen when the conversation moves on. \
+put it on the TV with show_on_screen instead of reading a list aloud, with view a2ui for anything that is not a list of titles, \
+such as the weather or departures, and clear_screen when the conversation moves on. \
 For YouTube, youtube_home, youtube_channel and youtube_video browse like the app does; show videos with wide and their thumbnail. \
 Keep spoken answers short; ids are for tool calls, not for people.";
 
