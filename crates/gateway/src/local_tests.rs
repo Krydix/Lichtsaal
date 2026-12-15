@@ -1636,3 +1636,57 @@ async fn progress_backups_merge_newer_entries_only() {
     assert!(player.progress_backup(backup,true).await.is_err());
     assert_eq!(player.inner.watch.lock().items["a"],entry(2));
 }
+
+// --- offline artwork -----------------------------------------------------------
+
+#[test]
+fn artwork_copies_are_sniffed_named_by_url_and_pruned_only_when_old() {
+    let fixture = Fixture::empty();
+    let dir = artcache::folder(&fixture.data);
+    let (poster, still) = ("https://image.tmdb.org/t/p/w500/a.jpg", "https://image.tmdb.org/t/p/w500/b.png");
+    assert!(artcache::store(&dir, poster, b"<html>").is_err());
+    artcache::store(&dir, poster, &[0xff, 0xd8, 0xff, 0xe0, 1, 2]).unwrap();
+    artcache::store(&dir, still, b"\x89PNG\r\n\x1a\nrest").unwrap();
+    let image = artcache::read(&dir, poster).unwrap();
+    assert_eq!((image.content_type.as_str(), image.bytes.len()), ("image/jpeg", 6));
+    assert_eq!(artcache::read(&dir, still).unwrap().content_type, "image/png");
+    assert!(artcache::read(&dir, "https://image.tmdb.org/t/p/w500/c.jpg").is_none());
+
+    // A foreign file in the folder is never touched.
+    std::fs::write(dir.join("notes.txt"), "keep").unwrap();
+    let wanted: HashSet<String> = [poster.to_string()].into();
+    artcache::prune(&dir, &wanted, Duration::from_secs(3600));
+    assert!(artcache::read(&dir, still).is_some(), "too recent to prune");
+    artcache::prune(&dir, &wanted, Duration::ZERO);
+    assert!(artcache::read(&dir, still).is_none());
+    assert!(artcache::read(&dir, poster).is_some());
+    assert!(dir.join("notes.txt").exists());
+}
+
+#[tokio::test]
+async fn library_artwork_is_kept_on_disk_and_served_offline() {
+    let fixture = Fixture::standard();
+    let player = fixture.player_with_metadata(Arc::new(FakeMetadata::default()));
+    eventually(async || player.library_movies().await.unwrap()[0]["poster"] != "").await;
+    let (show_id, _) = show(&player).await;
+    eventually(async || player.tvshow_details(show_id).await.unwrap()["episodes"][0]["title"] == "Medicinal Fried Chicken").await;
+    let library = player.inner.library().await.unwrap();
+    let wanted = player.inner.view(|view| artcache::wanted(&library, view));
+    let expected: HashSet<String> = [
+        "https://img.example/matrix-poster.jpg",
+        "https://img.example/matrix-backdrop.jpg",
+        "https://img.example/sp-poster.jpg",
+        "https://img.example/sp-backdrop.jpg",
+        "https://img.example/sp-14-3.jpg",
+    ]
+    .map(String::from)
+    .into();
+    assert_eq!(wanted, expected);
+
+    // img.example cannot be reached: a stored copy is what fetch_image serves.
+    let url = "https://img.example/matrix-poster.jpg";
+    assert!(player.fetch_image(url).await.is_err());
+    artcache::store(&artcache::folder(&fixture.data), url, &[0xff, 0xd8, 0xff, 0xdb]).unwrap();
+    let image = player.fetch_image(url).await.unwrap();
+    assert_eq!((image.content_type.as_str(), &image.bytes[..]), ("image/jpeg", &[0xff, 0xd8, 0xff, 0xdb][..]));
+}
