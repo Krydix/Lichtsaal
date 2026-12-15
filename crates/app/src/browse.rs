@@ -60,6 +60,12 @@ pub(crate) async fn fetch(source: &str, http: &reqwest::Client, player: &dyn gat
     let source = local.as_deref().unwrap_or(source);
     let bytes = if local.is_some() && (source.starts_with("image://") || source.starts_with("lichtsaal-art:")) {
         player.fetch_image(source).await.ok()?.bytes.to_vec()
+    } else if let Some(image) = match (local.is_some(), public_art(source)) {
+        // Library artwork: the built-in player keeps an offline copy.
+        (true, Some(url)) => player.fetch_image(url.as_str()).await.ok(),
+        _ => None,
+    } {
+        image.bytes.to_vec()
     } else {
         let mut response = http.get(public_art(source)?).send().await.ok()?.error_for_status().ok()?;
         let mut bytes = Vec::new();
