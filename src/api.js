@@ -76,6 +76,9 @@ export const api = {
     saveVpnConfig: payload => request("/api/vpn/config", { method: "PUT", body: JSON.stringify(payload) }),
     removeVpnConfig: () => request("/api/vpn/config", { method: "DELETE" }),
     reconnectVpn: () => request("/api/vpn/reconnect", { method: "POST" }),
+    downloadSettings: () => request("/api/media/v1/settings/downloads"),
+    saveDownloadSettings: settings =>
+        request("/api/media/v1/settings/downloads", { method: "PUT", body: JSON.stringify(settings) }),
     mediaIndexers: () => request("/api/media/v1/settings/indexers"),
     setBuiltinIndexer: (id, enabled) =>
         request(`/api/media/v1/settings/indexers/builtin/${encodeURIComponent(id)}`, {

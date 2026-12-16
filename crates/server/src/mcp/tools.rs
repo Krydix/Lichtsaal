@@ -686,6 +686,8 @@ impl Mcp {
             "scope": scope,
             "qualityProfile": args["quality"].as_str().unwrap_or("1080p"),
             "requestedBy": "assistant:mcp",
+            // The assistant lists the releases and chooses one with the person.
+            "autoDownload": false,
         });
         let request = self.send("POST", "/api/media/v1/requests", body).await?;
         let mut out = json!({"request": pick(&request, REQUEST)});

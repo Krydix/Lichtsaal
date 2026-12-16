@@ -58,3 +58,8 @@ pub(super) async fn select_release(
     }
     Ok(response)
 }
+
+/// Searches releases for a title without creating a request; for tuning the automatic picker.
+pub(super) async fn preview_releases(State(state): State<SharedState>, JsonBody(command): JsonBody<CreateRequestCommand>) -> ApiResult {
+    ok(&state.service.preview_release_search(command).await?)
+}

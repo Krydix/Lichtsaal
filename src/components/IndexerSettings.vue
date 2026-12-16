@@ -13,6 +13,31 @@
             </span>
         </div>
 
+        <div class="release-picker">
+            <div>
+                <strong>Who picks the release</strong>
+                <small>{{
+                    releasePicker === "manual"
+                        ? "You choose from the list of releases for every request."
+                        : "Lichtsaal downloads the release with the best balance of quality and seeders."
+                }}</small>
+            </div>
+            <div class="segmented" role="tablist" aria-label="Who picks the release">
+                <button
+                    v-for="choice in pickerChoices"
+                    :key="choice.value"
+                    type="button"
+                    role="tab"
+                    :aria-selected="releasePicker === choice.value"
+                    :class="{ active: releasePicker === choice.value }"
+                    :disabled="busy"
+                    @click="choosePicker(choice.value)"
+                >
+                    {{ choice.label }}
+                </button>
+            </div>
+        </div>
+
         <div class="indexer-list">
             <article v-for="indexer in indexers" :key="indexer.id" class="indexer-item">
                 <label v-if="isBuiltin(indexer)" class="switch" :title="indexer.enabled ? 'Turn off' : 'Turn on'">
@@ -97,12 +122,36 @@ const messageError = ref(false);
 const form = reactive({ name: "", type: "torznab", baseUrl: "", apiKey: "", enabled: true });
 const enabledCount = computed(() => indexers.value.filter(indexer => indexer.enabled).length);
 
+const pickerChoices = [
+    { value: "auto", label: "Automatic" },
+    { value: "manual", label: "I choose" },
+];
+const releasePicker = ref("auto");
+
 async function load() {
     try {
         const payload = await api.mediaIndexers();
         indexers.value = payload.items ?? [];
     } catch (error) {
         show(`Couldn’t load indexers. ${error.message}`, true);
+    }
+    try {
+        releasePicker.value = (await api.downloadSettings()).releasePicker ?? "auto";
+    } catch {
+        // Older servers always let the person choose.
+        releasePicker.value = "manual";
+    }
+}
+
+async function choosePicker(value) {
+    if (busy.value || value === releasePicker.value) return;
+    busy.value = true;
+    try {
+        releasePicker.value = (await api.saveDownloadSettings({ releasePicker: value })).releasePicker;
+    } catch (error) {
+        show(`Couldn’t change who picks releases. ${error.message}`, true);
+    } finally {
+        busy.value = false;
     }
 }
 

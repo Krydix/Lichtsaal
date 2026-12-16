@@ -385,6 +385,28 @@ impl Ui<'_, '_> {
                 .child(actions.child(self.button("Import .conf…",Action::ImportVpn)).child(self.button("Paste profile",edit("wireguard",&Value::Null))));
         }
         let mut sources = group("Release sources");
+        let manual = data["downloads"]["releasePicker"] == "manual";
+        sources = sources
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(self.label("Who picks the release"))
+                    .child(self.choice(
+                        "Automatic",
+                        !manual,
+                        put("/api/media/v1/settings/downloads", json!({"releasePicker":"auto"})),
+                    ))
+                    .child(self.choice(
+                        "I choose",
+                        manual,
+                        put("/api/media/v1/settings/downloads", json!({"releasePicker":"manual"})),
+                    )),
+            )
+            .child(self.label(if manual {
+                "You choose from the list of releases for every request."
+            } else {
+                "Lichtsaal downloads the release with the best balance of quality and seeders."
+            }));
         for item in list(&data["sources"]["items"]) {
             let id = encode(text(item, "id"));
             let root = "/api/media/v1/settings/indexers";

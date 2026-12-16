@@ -266,7 +266,7 @@ async fn the_assistant_picks_the_release_and_guests_cannot_download() {
     let requested = client.tool(token, "request_title", wanted).await.unwrap();
     assert_eq!(
         *asked.lock(),
-        json!({"media": {"source": "imdb", "type": "movie", "id": "tt0133093"}, "title": "Film", "scope": {"kind": "movie"}, "qualityProfile": "4k", "requestedBy": "assistant:mcp"})
+        json!({"media": {"source": "imdb", "type": "movie", "id": "tt0133093"}, "title": "Film", "scope": {"kind": "movie"}, "qualityProfile": "4k", "requestedBy": "assistant:mcp", "autoDownload": false})
     );
     let ids: Vec<&str> = requested["releases"].as_array().unwrap().iter().map(|release| release["id"].as_str().unwrap()).collect();
     assert_eq!((ids, &requested["acceptedCount"], &requested["request"]["id"]), (vec!["best", "low", "bad"], &json!(2), &json!("r1")));

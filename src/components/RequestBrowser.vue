@@ -1258,6 +1258,16 @@ function isActive(item) {
     return !["available", "failed", "cancelled"].includes(item.status);
 }
 
+/** The automatic picker is still to search or choose for this request. */
+function pickingAutomatically(item) {
+    return jobs.value.some(
+        job =>
+            job.aggregateId === item.id &&
+            job.type === "auto_select_release" &&
+            ["pending", "running"].includes(job.status),
+    );
+}
+
 function requestJob(item) {
     return jobs.value.find(job => job.aggregateId === item.id);
 }
@@ -1308,6 +1318,7 @@ function requestHint(item) {
         case "searching":
             if (item.scope.kind === "show") return "Request single seasons or episodes to download this show.";
             if (!vpnOpen.value) return "Set up or reconnect the VPN to look for releases.";
+            if (pickingAutomatically(item)) return "Picking the release with the best balance of quality and seeders…";
             return releaseSearches.value[item.id] ? "" : "Press “Find releases” to see what can be downloaded.";
         case "release_selected":
         case "fetching_metadata":

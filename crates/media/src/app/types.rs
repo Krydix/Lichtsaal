@@ -314,8 +314,9 @@ pub struct CreateRequestCommand {
     #[serde(default, deserialize_with = "null_as_default")]
     pub external_ids: ExternalIds,
     /// Find and download the best release without anyone choosing one.
+    /// Left out, the release picker setting decides.
     #[serde(default)]
-    pub auto_download: bool,
+    pub auto_download: Option<bool>,
     #[serde(skip)]
     pub idempotency_key: String,
     #[serde(skip)]
@@ -865,4 +866,20 @@ pub struct KodiScanTask {
     pub title: String,
     pub scope: RequestScope,
     pub relative_paths: Vec<String>,
+}
+
+/// Who chooses the release for a new request: the automatic picker (the
+/// default) or the person, from the list of releases.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReleasePicker {
+    #[default]
+    Auto,
+    Manual,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DownloadSettings {
+    pub release_picker: ReleasePicker,
 }

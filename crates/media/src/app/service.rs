@@ -11,6 +11,9 @@ use crate::{
     store::Store,
 };
 
+/// Stores who picks releases: empty for the automatic picker, `manual` for the person.
+const RELEASE_PICKER_SETTING: &str = "release_picker";
+
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 pub fn system_clock() -> Clock {
@@ -198,10 +201,30 @@ impl Service {
             return Err(AppError::conflict("idempotency key was already used for another request"));
         }
         self.publish(stored_event);
-        if command.auto_download && stored.status == RequestStatus::Requested {
+        let automatic = match command.auto_download {
+            Some(automatic) => automatic,
+            // A whole show has no single release; it is requested season by season.
+            None => stored.scope.kind != ScopeKind::Show && self.download_settings().await?.release_picker == ReleasePicker::Auto,
+        };
+        if automatic && stored.status == RequestStatus::Requested {
             self.download_automatically(&stored.id).await?;
         }
         Ok(stored)
+    }
+
+    pub async fn download_settings(&self) -> AppResult<DownloadSettings> {
+        let stored = self.inner.store.setting(RELEASE_PICKER_SETTING.to_string()).await?;
+        let release_picker = if stored.trim() == "manual" { ReleasePicker::Manual } else { ReleasePicker::Auto };
+        Ok(DownloadSettings { release_picker })
+    }
+
+    pub async fn set_download_settings(&self, settings: DownloadSettings) -> AppResult<DownloadSettings> {
+        let value = match settings.release_picker {
+            ReleasePicker::Auto => "",
+            ReleasePicker::Manual => "manual",
+        };
+        self.inner.store.set_setting(RELEASE_PICKER_SETTING.to_string(), value.to_string()).await?;
+        self.download_settings().await
     }
 
     /// Queues the search for a release and its download. The job survives
