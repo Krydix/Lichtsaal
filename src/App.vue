@@ -211,18 +211,15 @@
                             </button>
                             <p v-else>{{ state.nowPlaying.channelName }}</p>
                         </div>
-                        <input
-                            v-model.number="scrubberPosition"
-                            class="scrubber"
-                            type="range"
-                            min="0"
-                            :max="state.playback.duration || 0"
-                            step="1"
-                            aria-label="Playback position"
-                            :disabled="!state.playback.duration"
-                            :style="{ '--progress': progress + '%', '--segments': segmentGradient }"
-                            @input="scrubbing = true"
-                            @change="commitScrub"
+                        <PlaybackScrubber
+                            :key="state.nowPlaying?.identity ?? state.nowPlaying?.id"
+                            :playback="state.playback"
+                            :position="scrubberPosition"
+                            :progress="progress"
+                            :segments="segmentGradient"
+                            @preview="previewScrub"
+                            @commit="commitScrub"
+                            @cancel="cancelScrub"
                         />
                         <div class="time-row">
                             <span>{{ formatTime(scrubberPosition) }}</span>
@@ -689,18 +686,15 @@
                         </button>
                         <div class="remote-scrub">
                             <span>{{ formatTime(scrubberPosition) }}</span
-                            ><input
-                                v-model.number="scrubberPosition"
-                                class="scrubber"
-                                type="range"
-                                min="0"
-                                :max="state.playback.duration || 0"
-                                step="1"
-                                aria-label="Playback position"
-                                :disabled="!state.playback.duration"
-                                :style="{ '--progress': progress + '%', '--segments': segmentGradient }"
-                                @input="scrubbing = true"
-                                @change="commitScrub"
+                            ><PlaybackScrubber
+                                :key="state.nowPlaying?.identity ?? state.nowPlaying?.id"
+                                :playback="state.playback"
+                                :position="scrubberPosition"
+                                :progress="progress"
+                                :segments="segmentGradient"
+                                @preview="previewScrub"
+                                @commit="commitScrub"
+                                @cancel="cancelScrub"
                             /><span>{{ formatTime(state.playback.duration) }}</span>
                         </div>
                     </template>
@@ -855,6 +849,7 @@
                     @refresh="refreshStatus"
                     @reload-home="loadHome"
                 />
+                <p class="muted remote-address">Remote address · {{ remoteAddress }}</p>
             </section>
         </main>
 
@@ -888,10 +883,42 @@
             <i class="mini-progress" :style="{ width: progress + '%' }" />
         </div>
 
-        <button v-if="playbackCue" class="button primary playback-cue" @click="control(playbackCue.command)">
+        <aside v-if="credits" class="up-next credit-controls" aria-label="Credits">
+            <template v-if="creditNext">
+                <img v-if="creditNext.art" :src="creditNext.art" alt="" />
+                <div class="next-copy">
+                    <strong>{{ creditNext.title }}</strong>
+                    <small>{{ creditNext.meta }}</small>
+                </div>
+                <button
+                    v-if="upNext"
+                    class="text-button"
+                    @click="control({ action: 'cancelNextEpisode', token: creditNext.token })"
+                >
+                    Cancel · {{ upNext.seconds }}s
+                </button>
+            </template>
+            <div class="next-actions" :class="{ single: !creditNext }">
+                <button class="button secondary" @click="control(playbackCue.command)">
+                    Watch credits full screen
+                </button>
+                <button
+                    v-if="creditNext"
+                    class="button primary"
+                    @click="control({ action: 'playNextEpisode', token: creditNext.token })"
+                >
+                    Next episode
+                </button>
+            </div>
+        </aside>
+        <button
+            v-else-if="playbackCue && !upNext"
+            class="button primary playback-cue"
+            @click="control(playbackCue.command)"
+        >
             {{ playbackCue.label }}
         </button>
-        <aside v-if="upNext" class="up-next" aria-label="Next episode">
+        <aside v-else-if="upNext" class="up-next" aria-label="Next episode">
             <img v-if="upNext.art" :src="upNext.art" alt="" />
             <div class="next-copy">
                 <strong>{{ upNext.title }}</strong
@@ -969,6 +996,7 @@
 
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import PlaybackScrubber from "./components/PlaybackScrubber.vue";
 import ChoicePicker from "./components/ChoicePicker.vue";
 import SearchField from "./components/SearchField.vue";
 import ScreenControl from "./components/ScreenControl.vue";
@@ -993,6 +1021,7 @@ import { api } from "./api.js";
 import { createNowPlayingSession } from "./nowPlayingSession.js";
 import RequestBrowser from "./components/RequestBrowser.vue";
 import SettingsView from "./components/SettingsView.vue";
+const remoteAddress = location.origin;
 const view = ref("home");
 const previousView = ref("home");
 import { youtubeLink, looksLikeLink, rememberQuery } from "./youtube.js";
@@ -1064,7 +1093,15 @@ const playbackCue = computed(() => {
     }
     return null;
 });
-const upNext = computed(() => (offline.value || state.value.nowPlaying ? null : state.value.playback.nextEpisode));
+const upNext = computed(() => {
+    const next = state.value.playback.nextEpisode;
+    return offline.value || (state.value.nowPlaying && !next?.duringCredits) ? null : next;
+});
+const credits = computed(() => playbackCue.value?.command.action === "watchCredits");
+const creditNext = computed(() => {
+    const offer = upNext.value ?? state.value.playback.creditNext;
+    return credits.value && offer?.token === state.value.playback.creditsToken ? offer : null;
+});
 const { enqueue, remove, move, moveTo } = useQueue(applyState, showToast);
 const playerInfo = ref({ player: "builtin", builtinAvailable: true, screenAttached: false });
 const playerError = ref("");
@@ -1562,17 +1599,26 @@ async function control(payload) {
         showToast(error.message, true);
     }
 }
-async function commitScrub() {
-    const seconds = Math.min(
-        Math.max(Number(scrubberPosition.value) || 0, 0),
-        Number(state.value.playback.duration) || 0,
-    );
+let scrubRevision = 0;
+function previewScrub(value) {
+    scrubRevision++;
     scrubbing.value = true;
-    scrubberPosition.value = seconds;
+    scrubberPosition.value = value;
+}
+function cancelScrub() {
+    scrubRevision++;
+    scrubbing.value = false;
+    scrubberPosition.value = state.value.playback.currentTime;
+}
+async function commitScrub(value, token) {
+    if (token !== state.value.playback.playToken) return cancelScrub();
+    const seconds = Math.min(Math.max(Number(value) || 0, 0), Number(state.value.playback.duration) || 0);
+    previewScrub(seconds);
+    const revision = scrubRevision;
     state.value.playback.currentTime = seconds;
     nowPlayingSession?.sync();
-    await control({ action: "seek", seconds });
-    scrubbing.value = false;
+    await control({ action: "seek", seconds, startToken: token });
+    if (revision === scrubRevision) scrubbing.value = false;
 }
 function normalizedVolume() {
     const volume = Math.min(Math.max(Math.round(Number(volumePosition.value) || 0), 0), 100);

@@ -163,7 +163,7 @@ impl Installer {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) enum State {
     #[default]
     Idle,
@@ -241,10 +241,10 @@ impl Desktop {
     }
 
     pub(super) fn check_update(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.update_state, State::Checking | State::Opening) {
+        if matches!(self.live.update_state, State::Checking | State::Opening) {
             return;
         }
-        self.update_state = State::Checking;
+        self.live.update_state = State::Checking;
         let task = self.services.runtime.spawn(check());
         cx.spawn(async move |view, cx| {
             let state = match task.await {
@@ -252,7 +252,7 @@ impl Desktop {
                 _ => State::Error,
             };
             let _ = view.update(cx, |d, cx| {
-                d.update_state = state;
+                d.live.update_state = state;
                 cx.notify();
             });
         })
@@ -260,11 +260,11 @@ impl Desktop {
     }
 
     pub(super) fn install_update(&mut self, cx: &mut Context<Self>) {
-        let State::Ready(package) = &self.update_state else {
+        let State::Ready(package) = &self.live.update_state else {
             return;
         };
         let package = package.clone();
-        self.update_state = State::Opening;
+        self.live.update_state = State::Opening;
         let task = self.services.runtime.spawn_blocking(move || package.launch());
         cx.spawn(async move |view, cx| {
             let opened = matches!(task.await, Ok(Ok(())));
@@ -272,7 +272,7 @@ impl Desktop {
                 if opened {
                     cx.quit();
                 } else {
-                    d.update_state = State::Error;
+                    d.live.update_state = State::Error;
                     cx.notify();
                 }
             });

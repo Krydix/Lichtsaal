@@ -297,6 +297,12 @@ impl Player {
     }
 
     /// `None` turns the track type off (only meaningful for subtitles).
+    /// Initial choice while the library reads the track list and applies
+    /// any explicit per-series, preferred or known original language.
+    pub fn prefer_audio(&self, locale: &str) -> Result<()> {
+        self.set("alang", locale.split(['-', '_']).next().unwrap_or("en"))
+    }
+
     pub fn select_track(&self, kind: &str, id: Option<i64>) -> Result<()> {
         let property = match kind {
             "audio" => "aid",

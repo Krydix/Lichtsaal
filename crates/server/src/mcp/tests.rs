@@ -170,7 +170,7 @@ async fn an_assistant_finds_plays_and_presents_library_titles() {
 async fn an_assistant_browses_youtube_beyond_search() {
     let video = |id: &str| json!({"id": id, "title": format!("Video {id}"), "channelName": "Channel", "channelId": "UCabc", "duration": 61, "thumbnail": "https://i.ytimg.com/x.jpg", "source": "youtube"});
     let (first, second) = (video("aaaaaaaaaaa"), video("bbbbbbbbbbb"));
-    let (home, results, uploads, related) = (json!([first, second]), json!([first]), json!([second]), json!([first, second]));
+    let (home, results, uploads, related) = (json!([first, second]), json!([first, second]), json!([second, first]), json!([first, second]));
     let query = |uri: &axum::http::Uri| uri.query().unwrap_or_default().to_string();
     let routes = Router::new()
         .route("/api/catalog/home", get(move |uri: axum::http::Uri| async move { Json(json!({"personalized": true, "items": home, "nextPageToken": format!("after:{}", query(&uri))})) }))
@@ -185,7 +185,7 @@ async fn an_assistant_browses_youtube_beyond_search() {
             "/api/catalog/watch/aaaaaaaaaaa",
             get(move || async move {
                 Json(json!({"recommendations": related, "commentsDisabled": false, "nextPageToken": "more",
-                    "comments": [{"id": "c", "author": "@ann", "text": "Great", "likeCount": "12", "replyCount": 2, "avatar": "https://x/a.jpg"}]}))
+                    "comments": [{"id": "c", "author": "@ann", "text": "Great", "likeCount": "12", "replyCount": 2, "avatar": "https://x/a.jpg"}, {"author": "@two", "text": "Second"}]}))
             }),
         )
         .route("/api/catalog/watch/aaaaaaaaaaa/continuation", post(|Json(body): Json<Value>| async move { Json(json!({"comments": [{"author": "@bo", "text": body["continuation"]}], "nextPageToken": null})) }));
@@ -194,18 +194,21 @@ async fn an_assistant_browses_youtube_beyond_search() {
     let token = client.token.as_str();
 
     let home = client.tool(token, "youtube_home", json!({"limit": 1, "page": "p 2"})).await.unwrap();
-    assert_eq!((&home["personalized"], home["items"].as_array().unwrap().len(), &home["nextPage"]), (&json!(true), 1, &json!("after:continuation=p+2")));
+    assert_eq!((&home["personalized"], home["items"].as_array().unwrap().len(), &home["nextPage"]), (&json!(true), 2, &json!("after:continuation=p+2")));
     assert_eq!(home["items"][0], json!({"id": "aaaaaaaaaaa", "title": "Video aaaaaaaaaaa", "channelName": "Channel", "channelId": "UCabc", "duration": 61, "thumbnail": "https://i.ytimg.com/x.jpg"}));
 
-    let found = client.tool(token, "search_youtube", json!({"query": "the channel", "offset": 24})).await.unwrap();
+    let found = client.tool(token, "search_youtube", json!({"query": "the channel", "offset": 24, "limit": 1})).await.unwrap();
     assert_eq!((&found["channel"]["channelId"], &found["nextOffset"], found.get("asked")), (&json!("UCabc"), &json!(24), None));
 
-    let channel = client.tool(token, "youtube_channel", json!({"channel": "@name", "offset": 30})).await.unwrap();
+    assert_eq!(found["items"][1]["id"], "bbbbbbbbbbb");
+
+    let channel = client.tool(token, "youtube_channel", json!({"channel": "@name", "offset": 30, "limit": 1})).await.unwrap();
     assert_eq!((&channel["id"], &channel["nextOffset"], &channel["items"][0]["id"]), (&json!("@name"), &json!("offset=30"), &json!("bbbbbbbbbbb")));
     assert_eq!(channel["description"].as_str().unwrap().chars().count(), 400);
+    assert_eq!(channel["items"][1]["id"], "aaaaaaaaaaa");
 
     let about = client.tool(token, "youtube_video", json!({"video_id": "aaaaaaaaaaa", "limit": 1})).await.unwrap();
-    assert_eq!(about["comments"], json!([{"author": "@ann", "text": "Great", "likeCount": "12", "replyCount": 2}]));
+    assert_eq!(about["comments"], json!([{"author": "@ann", "text": "Great", "likeCount": "12", "replyCount": 2}, {"author": "@two", "text": "Second"}]));
     assert_eq!((about["related"].as_array().unwrap().len(), &about["nextCommentsPage"], &about["commentsDisabled"]), (1, &json!("more"), &json!(false)));
     let more = client.tool(token, "youtube_video", json!({"video_id": "aaaaaaaaaaa", "comments_page": "more"})).await.unwrap();
     assert_eq!(more, json!({"comments": [{"author": "@bo", "text": "more"}]}));

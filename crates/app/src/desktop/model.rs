@@ -260,7 +260,7 @@ mod tests {
 }
 
 /// Only keep what the card controls need from the shared queue.
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct VideoStatus {
     pub playing: String,
     pub next: String,

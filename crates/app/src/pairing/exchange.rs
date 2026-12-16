@@ -20,7 +20,15 @@ const STOW: Point = (-150., 555.);
 const LIFT: f32 = 3.15;
 const SEATED: f32 = 6.55;
 const RESTART: f32 = 7.65;
-static EMPTY: LazyLock<Arc<RenderImage>> = LazyLock::new(|| plate(include_bytes!("spindle.jpg")));
+// Left, top, width and height of the patch in plate pixels.
+pub(super) const PATCH: (u32, u32, u32, u32) = (132, 236, 176, 288);
+pub(super) static EMPTY: LazyLock<Arc<RenderImage>> =
+    LazyLock::new(|| plate(include_bytes!("spindle.jpg")));
+
+/// Whether the supply reel is off the spindle at this point of the exchange.
+pub(super) fn reel_lifted(elapsed: f32) -> bool {
+    Threader::at((elapsed * 24.).floor() / 24.).detached
+}
 
 fn ease(t: f32, from: f32, to: f32) -> f32 {
     let v = ((t - from) / (to - from)).clamp(0., 1.);
@@ -142,7 +150,9 @@ impl Pose {
 }
 
 impl Layout {
-    pub(super) fn exchange(self, mut stage: Div, elapsed: f32) -> Div {
+    /// `plate` is the opacity of the lit plate under the machine. The empty
+    /// spindle patch is cut from that plate, so it fades with it.
+    pub(super) fn exchange(self, mut stage: Div, elapsed: f32, plate: f32) -> Div {
         let u = self.0;
         let t = (elapsed * 24.).floor() / 24.;
         let pose = Pose::at(t);
@@ -205,14 +215,18 @@ impl Layout {
             ));
         let center = if pose.carried { pose.wrist } else { HUB };
         if feed.detached {
-            stage = stage.child(
-                img(EMPTY.clone())
-                    .absolute()
-                    .left(px(132. * u))
-                    .top(px(236. * u))
-                    .w(px(176. * u))
-                    .h(px(288. * u)),
-            );
+            let (left, top, w, h) = PATCH;
+            stage = stage.when(plate > 0., |d| {
+                d.child(
+                    img(EMPTY.clone())
+                        .absolute()
+                        .left(px(left as f32 * u))
+                        .top(px(top as f32 * u))
+                        .w(px(w as f32 * u))
+                        .h(px(h as f32 * u))
+                        .opacity(plate),
+                )
+            });
             let (x, y) = feed.tip;
             let (gx, gy) = SUPPLY.guide;
             let span = length(feed.tip, SUPPLY.guide);

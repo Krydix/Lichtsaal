@@ -16,6 +16,7 @@ type Artwork = Arc<RenderImage>;
 enum Response {
     Episode(u64, bool),
     Cue(u64, Option<f64>),
+    Following(u64),
 }
 
 #[derive(Clone, Default)]
@@ -24,6 +25,8 @@ pub struct Scene {
     pub loading_title: Option<String>,
     pub next: Option<gateway::NextEpisode>,
     pub next_started: Option<Instant>,
+    /// Known while the current episode plays, for the poster over the credits.
+    pub following: Option<gateway::NextEpisode>,
     pub segments: gateway::Segments,
     answer: Option<tokio::sync::mpsc::Sender<Response>>,
     screen: Option<lichtsaal_server::screen::Screen>,
@@ -113,6 +116,7 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
     let player = server.artwork_player();
     let gateway = server.playback_gateway();
     let mut next = gateway.upcoming();
+    let mut following = gateway.following();
     let mut segments = gateway.segments();
     let stills = gateway.clone();
     let mut loading_title = gateway.loading_title();
@@ -122,6 +126,7 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
             let result = match response {
                 Response::Episode(token, play) => gateway.answer_next(token, play).await,
                 Response::Cue(token, end) => gateway.respond_to_cue(token, end).await,
+                Response::Following(token) => gateway.play_following(token).await,
             };
             if let Err(e) = result { eprintln!("Playback: {e}"); }
         }
@@ -138,6 +143,7 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
             loading_title: loading_title.borrow_and_update().clone(),
             next: next.borrow_and_update().clone(),
             next_started: Some(Instant::now()),
+            following: following.borrow_and_update().clone(),
             segments: segments.borrow_and_update().clone(),
             answer: Some(answer),
             screen: Some(screen),
@@ -147,16 +153,24 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
         let mut attempted = HashSet::new();
         let mut pending = HashMap::<String, tokio::task::AbortHandle>::new();
         loop {
-            let art: Vec<String> = match (&scene.next, &scene.display.page) {
-                (Some(next), _) => vec![format!("next:{}", next.token)],
-                (None, Some(Page::Titles(page))) => page.cards.iter().map(|c| c.art.clone()).collect(),
-                (None, Some(Page::Board(board))) => {
-                    let mut urls = Vec::new();
-                    pictures(&board.root, &mut urls);
-                    urls
+            let offer = next.borrow_and_update().clone();
+            if offer.as_ref().map(|n| n.token) != scene.next.as_ref().map(|n| n.token) {
+                scene.next_started = offer.as_ref().map(|_| Instant::now());
+            }
+            scene.next = offer;
+            scene.loading_title = loading_title.borrow_and_update().clone();
+            // The countdown owns the screen. Before it, the poster's still is
+            // one more picture beside whatever the phones or a board show.
+            let upcoming = scene.upcoming().map(|n| format!("next:{}", n.token));
+            let mut art = Vec::new();
+            if scene.next.is_none() {
+                match &scene.display.page {
+                    Some(Page::Titles(page)) => art.extend(page.cards.iter().map(|c| c.art.clone())),
+                    Some(Page::Board(board)) => pictures(&board.root, &mut art),
+                    None => {}
                 }
-                (None, None) => Vec::new(),
-            };
+            }
+            art.splice(0..0, upcoming.clone());
             let wanted = |url: &String| art.contains(url);
             pending.retain(|url, job| {
                 if !wanted(url) {
@@ -176,7 +190,7 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
                         continue;
                     }
                     let (url, http, player) = (source.clone(), http.clone(), player.clone());
-                    let offer = scene.next.clone();
+                    let offer = scene.upcoming().filter(|_| upcoming.as_ref() == Some(source)).cloned();
                     let stills = stills.clone();
                     let job = jobs.spawn(async move {
                         if let Some(n) = offer {
@@ -203,20 +217,13 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
                 break;
             }
             tokio::select! {
-                result = loading_title.changed() => {
+                result = loading_title.changed() => if result.is_err() { break; },
+                result = next.changed() => if result.is_err() { break; },
+                result = following.changed() => {
                     if result.is_err() { break; }
-                    scene.loading_title = loading_title.borrow_and_update().clone();
+                    scene.following = following.borrow_and_update().clone();
                 },
-                result=next.changed()=>{
-                    if result.is_err(){break;}
-                    let offer = next.borrow_and_update().clone();
-                    if offer.as_ref().map(|n| n.token) != scene.next.as_ref().map(|n| n.token) {
-                        scene.next_started = offer.as_ref().map(|_| Instant::now());
-                    }
-                    scene.next = offer;
-                    scene.loading_title = loading_title.borrow_and_update().clone();
-                },
-                result=segments.changed() => {
+                result = segments.changed() => {
                     if result.is_err() { break; }
                     scene.segments = segments.borrow_and_update().clone();
                 },
@@ -258,7 +265,7 @@ fn label(text: impl Into<String>, size: f32, color: u32) -> Div {
 }
 
 // Restore the TV palette as the camera passes through the screen.
-fn tint(color: u32, mono: f32) -> u32 {
+pub(crate) fn tint(color: u32, mono: f32) -> u32 {
     if mono == 0. { return color; }
     let [_, r, g, b] = color.to_be_bytes();
     let grey = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
@@ -277,6 +284,26 @@ impl Scene {
     pub fn respond_to_cue(&self, token: u64, end: Option<f64>) {
         if let Some(answer) = &self.answer {
             let _ = answer.try_send(Response::Cue(token, end));
+        }
+    }
+
+    /// The countdown offer, or before it the episode that will follow.
+    pub fn upcoming(&self) -> Option<&gateway::NextEpisode> {
+        self.next.as_ref().or(self.following.as_ref())
+    }
+
+    /// From the poster: start the next episode without waiting.
+    pub fn play_upcoming(&self) {
+        if self.next.is_some() {
+            self.respond(true);
+        } else if let (Some(next), Some(answer)) = (&self.following, &self.answer) {
+            let _ = answer.try_send(Response::Following(next.token));
+        }
+    }
+
+    pub fn play_successor(&self, token: u64) {
+        if let Some(answer) = &self.answer {
+            let _ = answer.try_send(Response::Episode(token, true));
         }
     }
 

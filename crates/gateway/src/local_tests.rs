@@ -1417,6 +1417,24 @@ async fn library_cues_still_and_handoff_follow_one_playback() {
     eventually(async || cues.borrow().intro.is_some()).await;
     let token = cues.borrow().token;
     assert_eq!(core.snapshot()["playback"]["intro"], json!({"start":3.0,"end":20.0,"token":token}));
+    // The poster over the credits knows the next episode long before the end.
+    let following = gateway.following();
+    eventually(async || following.borrow().is_some()).await;
+    assert_eq!(following.borrow().as_ref().map(|n| (n.token, n.id, n.seconds)), Some((token, episodes[1]["id"].as_i64().unwrap(), 0)));
+    assert!(gateway.next_still(token).await.unwrap().starts_with(&[0xff, 0xd8]));
+    gateway.play_following(token + 1).await.unwrap();
+    assert_eq!(cues.borrow().token, token);
+    assert_eq!(core.snapshot()["playback"]["previewToken"], token);
+    assert_eq!(core.snapshot()["playback"]["credits"][0][0], 100.);
+    let before = fixture.output.calls();
+    assert!(core.preview(token, 121).await.is_none());
+    assert!(core.preview(token + 1, 15).await.is_none());
+    let frame = core.preview(token, 15).await.unwrap();
+    assert!(frame.starts_with(&[0xff, 0xd8]));
+    assert_eq!(core.preview(token, 15).await.unwrap(), frame);
+    assert_ne!(core.preview(token, 65).await.unwrap(), frame);
+    assert_eq!(fixture.output.calls(), before);
+    assert_eq!(fixture.output.state().position, 5.);
     gateway.respond_to_cue(token, Some(20.)).await.unwrap();
     assert_eq!(fixture.output.state().position, 20.);
     age(&local,60);
@@ -1434,10 +1452,88 @@ async fn library_cues_still_and_handoff_follow_one_playback() {
     assert!(gateway.next_still(token).await.unwrap().starts_with(&[0xff,0xd8]));
     gateway.answer_next(token,true).await.unwrap();
     assert!(gateway.next_still(token).await.is_none());
+    assert!(following.borrow().is_none());
+    assert!(core.preview(token, 15).await.is_none());
     gateway.respond_to_cue(token,Some(20.)).await.unwrap();
     assert_eq!(fixture.output.state().position,0.);
     core.stop().await.unwrap();
     assert_eq!(cues.borrow().token,0);
+}
+
+#[tokio::test]
+async fn live_credits_follow_the_playhead_and_only_advance_once_on_eof() {
+    let fixture = Fixture::standard();
+    let server = Server::start(&fixture.data, Some(fixture.config(true, None))).await;
+    let gateway = &server.gateway;
+    let core = &gateway.core;
+    let local = gateway.local_player().unwrap();
+    let (_, episodes) = show(&local).await;
+    let first = episodes[0]["id"].as_i64().unwrap();
+    let next = gateway.upcoming();
+    let tick = async |time| {
+        fixture.output.set(true, time, 120.);
+        core.poll().await;
+    };
+    for cancel in [true, false] {
+        core.play_library(LibraryKind::Episodes, first, false).await.unwrap();
+        tick(1.).await;
+        age(&local, 60);
+        // No decoder required for this test. Simulate a mid-credit scene
+        // followed by a final roll with a contiguous successor.
+        core.runtime.lock().segments.send_modify(|cues| cues.credits = vec![(80., 92.), (97., 121.)]);
+        tick(85.).await;
+        assert!(next.borrow().is_none());
+        assert_eq!(core.snapshot()["playback"]["creditNext"]["id"], episodes[1]["id"]);
+        tick(110.2).await;
+        let token = next.borrow().as_ref().unwrap().token;
+        assert_eq!(core.snapshot()["playback"]["nextEpisode"]["duringCredits"], true);
+        let before = fixture.output.calls();
+        tick(114.1).await;
+        fixture.output.state.lock().paused = true;
+        core.poll().await;
+        assert_eq!(next.borrow().as_ref().unwrap().seconds, 6);
+        fixture.output.state.lock().paused = false;
+        tick(95.).await;
+        assert!(next.borrow().is_none());
+        assert!(core.snapshot()["playback"]["creditNext"].is_null());
+        gateway.answer_next(token, true).await.unwrap();
+        assert_eq!(fixture.output.calls(), before);
+        tick(110.5).await;
+        if cancel {
+            let following = gateway.following();
+            eventually(async || following.borrow().is_some()).await;
+            gateway.answer_next(token, false).await.unwrap();
+            // The poster leaves with the offer.
+            assert!(following.borrow().is_none());
+        }
+        tick(119.95).await;
+        assert_eq!(next.borrow().is_none(), cancel);
+        assert_eq!(fixture.output.calls(), before);
+        fixture.output.finished.store(true, Ordering::Release);
+        fixture.output.set(false, 0., 0.);
+        core.poll().await;
+        assert!(next.borrow().is_none());
+        assert_eq!(fixture.output.calls().len(), before.len() + usize::from(!cancel));
+        if !cancel {
+            assert!(fixture.output.calls().last().unwrap().contains("S14E04"));
+            gateway.answer_next(token, true).await.unwrap();
+            assert_eq!(fixture.output.calls().len(), before.len() + 1);
+        }
+    }
+    core.play_library(LibraryKind::Episodes, first, false).await.unwrap();
+    tick(1.).await;
+    age(&local,60);
+    core.runtime.lock().segments.send_modify(|c| c.credits = vec![(80.,121.)]);
+    tick(81.).await;
+    let token = core.snapshot()["playback"]["creditNext"]["token"].as_u64().unwrap();
+    let before = fixture.output.calls().len();
+    for _ in 0..2 {
+        core.control(&json!({"action":"playNextEpisode","token":token})).await.unwrap();
+    }
+    assert_eq!(fixture.output.calls().len(), before + 1);
+    assert!(fixture.output.calls().last().unwrap().contains("S14E04"));
+    assert!(core.snapshot()["playback"]["creditNext"].is_null());
+
 }
 
 #[tokio::test]

@@ -123,7 +123,7 @@ async function withRemote(t, run, screenAttached = false) {
             createElement: element,
             getElementById: () => null,
         }),
-        location: { hash: "#/youtube", href: "http://localhost/" },
+        location: { hash: "#/youtube", origin: "http://localhost", href: "http://localhost/" },
         history: { replaceState: noop, pushState: (_, __, hash) => (location.hash = hash) },
         localStorage: { getItem: () => null, setItem: noop },
         WebSocket: class {
@@ -602,6 +602,36 @@ test("player menus preserve numeric speeds and track IDs, subtitle Off and resol
         assert.ok(button("YouTube quality: Up to 2160p · 4K"));
     }));
 
+test("credit actions precede the countdown and only target the current episode", t =>
+    withRemote(t, async ({ button, win, calls }) => {
+        const push = (type, payload) => win.socket.onmessage({ data: JSON.stringify({ type, payload }) });
+        const offer = { token: 9, meta: "Test · S1 E2", title: "Next", seconds: 0, art: "", duringCredits: true };
+        push("state", {
+            nowPlaying: { source: "builtin", mediaType: "episode", title: "Current" },
+            playback: { creditNext: offer, creditsToken: 9 },
+        });
+        await nextTick();
+        assert.ok(button("Watch credits full screen"));
+        assert.ok(button("Next episode"));
+        assert.equal(button("Cancel · 0s"), undefined);
+        await button("Next episode").props.onClick();
+        const command = () => JSON.parse(calls.findLast(c => c.path === "/api/playback/control").options.body);
+        assert.deepEqual(command(), { action: "playNextEpisode", token: 9 });
+        push("playback", { nextEpisode: { ...offer, seconds: 6 } });
+        await nextTick();
+        assert.ok(button("Next episode"));
+        assert.ok(button("Watch credits full screen"));
+        await button("Cancel · 6s").props.onClick();
+        assert.deepEqual(command(), { action: "cancelNextEpisode", token: 9 });
+        push("playback", { nextEpisode: null, creditsToken: 10 });
+        await nextTick();
+        assert.equal(button("Next episode"), undefined);
+        assert.ok(button("Watch credits full screen"));
+        push("playback", { creditsToken: null });
+        await nextTick();
+        assert.equal(button("Watch credits full screen"), undefined);
+    }));
+
 test("the TV countdown is shared across tabs and disappears on cancellation", t =>
     withRemote(t, async ({ button, win, calls }) => {
         const push = (type, payload) => win.socket.onmessage({ data: JSON.stringify({ type, payload }) });
@@ -823,6 +853,8 @@ test("Mac remotes can upgrade from guest to household and owner without showing 
                 .props.onSubmit({ preventDefault: noop });
             await flush();
         };
+        assert.ok(all(root).some(n => n.text?.includes("Settings → Pair phone")));
+        assert.ok(all(root).some(n => n.text === "Remote address · http://localhost"));
         await upgrade(false);
         assert.ok(all(root).some(n => n.text?.includes("Household access active")));
         assert.ok(!button("Forget other devices"));
@@ -854,4 +886,55 @@ test("intro and credit controls apply only to the matching playback", t =>
         push({ creditsToken: null });
         await nextTick();
         assert.equal(button("Watch credits full screen"), undefined);
+    }));
+
+test("phone drag previews locally, paints muted ranges and seeks once on release", t =>
+    withRemote(t, async ({ root, win, button, calls }) => {
+        button("Remote").props.onClick();
+        const push = payload => win.socket.onmessage({ data: JSON.stringify({ type: "playback", payload }) });
+        push({
+            duration: 100,
+            currentTime: 9,
+            playToken: 42,
+            previewToken: 42,
+            intro: { start: 5, end: 15, token: 42 },
+            credits: [
+                [75, 85],
+                [90, 100],
+            ],
+        });
+        await flush();
+        const slider = () => all(root).find(n => n.props["aria-label"] === "Playback position").props;
+        const seeks = () => calls.filter(c => c.path === "/api/playback/control").map(c => JSON.parse(c.options.body));
+        const event = seconds => ({
+            button: 0,
+            pointerId: 7,
+            preventDefault: noop,
+            clientX: 8 + seconds,
+            currentTarget: { setPointerCapture: noop, getBoundingClientRect: () => ({ left: 0, width: 116 }) },
+        });
+        assert.match(slider().style["--cues"], /5% 15%.*75% 85%.*90% 100%/);
+        slider().onPointerdown(event(24));
+        slider().onPointermove(event(60));
+        push({ currentTime: 10 });
+        await new Promise(resolve => setTimeout(resolve, 85));
+        assert.equal(slider().value, 60);
+        assert.ok(all(root).some(n => n.props.src === "/api/playback/preview?token=42&seconds=60"));
+        assert.deepEqual(seeks(), []);
+        slider().onPointerup(event(68));
+        slider().onLostpointercapture(event(68));
+        await flush();
+        assert.deepEqual(seeks(), [{ action: "seek", seconds: 68, startToken: 42 }]);
+        assert.ok(!all(root).some(n => n.props.src?.includes("/playback/preview")));
+        slider().onPointerdown(event(50));
+        slider().onPointercancel(event(50));
+        await nextTick();
+        assert.equal(slider().value, 68);
+        slider().onPointerdown(event(75));
+        push({ playToken: 43, previewToken: null, currentTime: 1 });
+        await nextTick();
+        slider().onPointerup(event(80));
+        await flush();
+        assert.equal(slider().value, 1);
+        assert.equal(seeks().length, 1);
     }));

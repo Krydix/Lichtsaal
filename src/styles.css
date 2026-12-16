@@ -2752,6 +2752,14 @@ a.button.secondary {
 .narrow-page {
     padding-bottom: 110px;
 }
+.remote-address {
+    margin: 20px 0;
+    font-size: 13px;
+    text-align: center;
+    overflow-wrap: anywhere;
+    -webkit-user-select: text;
+    user-select: text;
+}
 
 .vpn-banner {
     display: flex;
@@ -3280,12 +3288,14 @@ input[type="range"]:focus-visible {
 .scrubber::-webkit-slider-runnable-track {
     height: 6px;
     background:
+        var(--cues, linear-gradient(transparent, transparent)),
         linear-gradient(to right, var(--fill) var(--progress), transparent var(--progress)),
         var(--segments, linear-gradient(transparent, transparent)), #343a42;
 }
 .scrubber::-moz-range-track {
     height: 6px;
     background:
+        var(--cues, linear-gradient(transparent, transparent)),
         linear-gradient(to right, var(--fill) var(--progress), transparent var(--progress)),
         var(--segments, linear-gradient(transparent, transparent)), #343a42;
 }
@@ -4440,6 +4450,23 @@ input[type="range"]:focus-visible {
     grid-template-columns: 1fr 1.65fr;
     gap: 8px;
     width: 100%;
+}
+.credit-controls .next-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.credit-controls .next-actions.single {
+    grid-template-columns: 1fr;
+}
+.credit-controls .button {
+    min-height: 52px;
+    white-space: normal;
+    text-wrap: balance;
+    line-height: 1.2;
+}
+.credit-controls .text-button {
+    min-height: 44px;
+    font-size: 13px;
+    padding: 0 4px;
 }
 .next-actions button {
     min-height: 44px;

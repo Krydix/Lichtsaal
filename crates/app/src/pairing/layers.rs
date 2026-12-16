@@ -1,9 +1,9 @@
 //! Multiplane artwork. The clean auditorium fills the space revealed behind
 //! the original machine. Cut the silhouettes once, never on a playback frame.
 use super::{
-    Card, HEIGHT, LIT, Layout, WIDTH,
+    Card, HEIGHT, LIT, Layout, Poster, WIDTH,
     camera::{Plane, Shot},
-    plate,
+    exchange, plate,
 };
 use gpui::{Div, RenderImage, div, img, prelude::*, px, rgb};
 use std::sync::{Arc, LazyLock};
@@ -11,6 +11,8 @@ use std::sync::{Arc, LazyLock};
 struct Layers {
     room: Arc<RenderImage>,
     machine: Arc<RenderImage>,
+    // The same silhouette with the supply reel lifted off its spindle.
+    spindle: Arc<RenderImage>,
     curtain: Arc<RenderImage>,
     right: Arc<RenderImage>,
     light: Arc<RenderImage>,
@@ -26,10 +28,27 @@ fn mask(
     alpha: impl Fn(u32, u32, u8) -> (u8, u8),
 ) -> Arc<RenderImage> {
     let source = LIT.as_bytes(0).unwrap();
+    mask_from(
+        |x, y| source[4 * (y * WIDTH as u32 + x) as usize],
+        x0,
+        y0,
+        w,
+        h,
+        alpha,
+    )
+}
+
+fn mask_from(
+    source: impl Fn(u32, u32) -> u8,
+    x0: u32,
+    y0: u32,
+    w: u32,
+    h: u32,
+    alpha: impl Fn(u32, u32, u8) -> (u8, u8),
+) -> Arc<RenderImage> {
     let buf = image::RgbaImage::from_fn(w, h, |i, j| {
         let (x, y) = (x0 + i, y0 + j);
-        let value = source[4 * (y * WIDTH as u32 + x) as usize];
-        let (v, a) = alpha(x, y, value);
+        let (v, a) = alpha(x, y, source(x, y));
         image::Rgba([v, v, v, a])
     });
     Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
@@ -39,7 +58,7 @@ fn mask(
 
 static LAYERS: LazyLock<Layers> = LazyLock::new(|| {
     let room = plate(include_bytes!("auditorium.jpg"));
-    let machine = mask(0, 240, 480, 700, |x, y, l| {
+    let silhouette = |x: u32, y: u32, l: u8| {
         let cut = match y {
             240..=316 => (134..312).contains(&x),
             317..=455 => (134..454).contains(&x),
@@ -68,7 +87,27 @@ static LAYERS: LazyLock<Layers> = LazyLock::new(|| {
             0
         };
         (l, alpha)
-    });
+    };
+    let machine = mask(0, 240, 480, 700, silhouette);
+    // Cut the empty spindle with the same thresholds, so the balcony shows
+    // through where the reel was instead of the lit plate's sky.
+    let lit = LIT.as_bytes(0).unwrap();
+    let empty = exchange::EMPTY.as_bytes(0).unwrap();
+    let (left, top, pw, ph) = exchange::PATCH;
+    let spindle = mask_from(
+        |x, y| {
+            if (left..left + pw).contains(&x) && (top..top + ph).contains(&y) {
+                empty[4 * ((y - top) * pw + x - left) as usize]
+            } else {
+                lit[4 * (y * WIDTH as u32 + x) as usize]
+            }
+        },
+        0,
+        240,
+        480,
+        700,
+        silhouette,
+    );
     let edge = |l: u8| (l, 68u8.saturating_sub(l).saturating_mul(9));
     let curtain = mask(0, 0, 320, 450, |x, y, l| {
         if (x < 145 || y < 157) && x + y / 2 < 323 && !(x < 58 && y < 55) {
@@ -126,6 +165,7 @@ static LAYERS: LazyLock<Layers> = LazyLock::new(|| {
         grain,
         room,
         machine,
+        spindle,
         curtain,
         right,
         light,
@@ -154,7 +194,7 @@ fn sprite(art: &Arc<RenderImage>, plane: Plane, x: f32, y: f32) -> impl IntoElem
 }
 
 impl Shot {
-    pub fn compose(self, content: Div, card: Option<&Card>) -> Div {
+    pub fn compose(self, content: Div, card: Option<&Card>, poster: Option<&Poster>, live_exchange: Option<f32>) -> Div {
         let l = &*LAYERS;
         let room = self.room;
         let booth = self.booth;
@@ -183,8 +223,12 @@ impl Shot {
                     .object_fit(gpui::ObjectFit::Fill),
             );
         }
+        let lifted = card
+            .and_then(Card::exchange_time)
+            .is_some_and(exchange::reel_lifted);
         if booth.x(490.) > 0. {
-            stage = stage.child(sprite(&l.machine, booth, 0., 240.));
+            let machine = if lifted { &l.spindle } else { &l.machine };
+            stage = stage.child(sprite(machine, booth, 0., 240.));
         }
         // Dust close to the camera travels more quickly than the projected image.
         if room.x(810.) > 0. {
@@ -205,6 +249,18 @@ impl Shot {
                     );
                 }
             }
+        }
+        // In front of the beam, behind the drapes it was lowered past.
+        if let Some(poster) = poster {
+            stage = stage.child(
+                div()
+                    .absolute()
+                    .left(px(room.x))
+                    .top(px(room.y))
+                    .w(px(WIDTH * room.scale))
+                    .h(px(HEIGHT * room.scale))
+                    .child(Layout(room.scale).poster(poster)),
+            );
         }
         stage = stage
             .child(sprite(&l.curtain, self.drape, 0., 0.))
@@ -250,8 +306,8 @@ impl Shot {
                 .when(self.plate > 0., |d| {
                     d.child(img(LIT.clone()).absolute().size_full().opacity(self.plate))
                 });
-            let foreground = if let Some(elapsed) = card.and_then(Card::exchange_time) {
-                layout.exchange(foreground, elapsed)
+            let foreground = if let Some(elapsed) = live_exchange.or_else(|| card.and_then(Card::exchange_time)) {
+                layout.exchange(foreground, elapsed, self.plate)
             } else {
                 layout.transport(foreground, true)
             };
@@ -261,5 +317,31 @@ impl Shot {
             }));
         }
         stage
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifted_reel_reveals_the_room_instead_of_the_lit_sky() {
+        let l = &*LAYERS;
+        let (machine, spindle) = (
+            l.machine.as_bytes(0).unwrap(),
+            l.spindle.as_bytes(0).unwrap(),
+        );
+        let alpha = |bytes: &[u8], x: u32, y: u32| bytes[4 * ((y - 240) * 480 + x) as usize + 3];
+        // Inside the wound coil, clear of the arm: opaque reel, then open sky.
+        assert_eq!(alpha(machine, 271, 291), 255);
+        assert_eq!(alpha(spindle, 271, 291), 0);
+        // The arm under the reel and the projector body stay solid.
+        assert_eq!(alpha(spindle, 200, 470), alpha(machine, 200, 470));
+        let (left, top, w, h) = exchange::PATCH;
+        let differs = (240..700 + 240)
+            .flat_map(|y| (0..480).map(move |x| (x, y)))
+            .filter(|&(x, y)| alpha(machine, x, y) != alpha(spindle, x, y))
+            .all(|(x, y)| (left..left + w).contains(&x) && (top..top + h).contains(&y));
+        assert!(differs, "only the spindle patch may change the silhouette");
     }
 }
