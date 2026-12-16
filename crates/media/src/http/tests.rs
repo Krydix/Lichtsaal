@@ -160,6 +160,11 @@ fn movie_body(id: &str, title: &str) -> Value {
 #[tokio::test]
 async fn create_and_read_request() {
     let api = api().await;
+    // The automatic picker is the default; here the person chooses, so no job is queued.
+    let picker = api.get("/api/media/v1/settings/downloads").await;
+    assert_eq!((picker.status, picker.text.as_str()), (StatusCode::OK, r#"{"releasePicker":"auto"}"#));
+    let manual = api.send("PUT", "/api/media/v1/settings/downloads", &[], Some(serde_json::json!({"releasePicker": "manual"}))).await;
+    assert_eq!((manual.status, manual.text.as_str()), (StatusCode::OK, r#"{"releasePicker":"manual"}"#));
     let created = api.send("POST", "/api/media/v1/requests", &[("Idempotency-Key", "http-test-1"), ("X-Correlation-ID", "corr-42")], Some(movie_body("335984", "Blade Runner 2049"))).await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
     let request = created.json();

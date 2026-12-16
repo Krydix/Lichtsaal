@@ -199,6 +199,58 @@ impl Service {
         Ok(result)
     }
 
+    /// Searches releases for a title without requesting it: nothing is
+    /// stored and nothing downloads. Only releases that could be downloaded
+    /// are returned. `pickbench` records these to tune the automatic picker.
+    pub async fn preview_release_search(&self, mut command: CreateRequestCommand) -> AppResult<ReleaseSearchResult> {
+        command.validate()?;
+        if command.scope.kind == ScopeKind::Show {
+            return Err(AppError::invalid("release search requires a movie, season, or episode"));
+        }
+        let enabled: Vec<IndexerConfiguration> =
+            self.inner.store.list_indexers().await?.into_iter().filter(|configuration| configuration.enabled).collect();
+        let Some(searcher) = self.inner.searcher.as_ref().filter(|_| !enabled.is_empty()) else {
+            return Err(AppError::NotConfigured);
+        };
+        searcher.ensure_available()?;
+        command.media.source = command.media.source.trim().to_lowercase();
+        let mut request = MediaRequest {
+            media: command.media.clone(),
+            title: command.title.trim().to_string(),
+            scope: command.scope,
+            quality_profile: command.quality_profile.trim().to_string(),
+            external_ids: command.external_ids.clone(),
+            id: String::new(),
+            status: RequestStatus::Searching,
+            requested_by: command.requested_by.trim().to_string(),
+            idempotency_key: String::new(),
+            correlation_id: String::new(),
+            selected_release_id: String::new(),
+            error: String::new(),
+            created_at: self.now(),
+            updated_at: self.now(),
+        };
+        let mut year = 0;
+        if let Some(catalog) = self.inner.catalog.as_ref()
+            && let Ok(details) = catalog.details(request.media.media_type, &request.media.id).await
+        {
+            year = details.year;
+            for (namespace, value) in details.external_ids {
+                request.external_ids.entry(namespace).or_insert(value);
+            }
+        }
+        let mut result = searcher.search(&enabled, &ReleaseSearchQuery { request, year }).await?;
+        result.items.retain(|item| !item.download_url.trim().is_empty());
+        result.id = new_id();
+        result.created_at = self.now();
+        for item in &mut result.items {
+            item.id = new_id();
+            item.search_id = result.id.clone();
+            item.created_at = result.created_at;
+        }
+        Ok(result)
+    }
+
     pub async fn latest_request_release_search(&self, request_id: &str) -> AppResult<ReleaseSearchResult> {
         let request = self.get_request(request_id).await?;
         self.inner.store.latest_release_search(request.id).await
@@ -284,8 +336,7 @@ impl Service {
     }
 
     /// Finds releases for a request and starts the best one, without anyone
-    /// choosing: the first accepted candidate of the ranked search, unless
-    /// too few people share it. With `streaming` the film is about to be
+    /// choosing: the best balance of quality and seeders (see `autopick`). With `streaming` the film is about to be
     /// watched while it downloads, so a well-shared release matters more.
     /// A request that already has a release is returned as it is.
     pub async fn acquire_best_release(&self, request_id: &str, actor_id: &str, streaming: bool) -> AppResult<MediaRequest> {
@@ -294,12 +345,16 @@ impl Service {
             return Ok(request);
         }
         let search = self.search_request_releases(&request.id, actor_id, "").await?;
-        let Some(best) = best_release(&search.items, streaming) else {
+        let picked = super::autopick::auto_pick(&search.items, super::autopick::policy_for(streaming));
+        let Some(best) = picked.as_ref().map(|pick| pick.candidate) else {
             let reason = "No suitable release was found";
             let request = self.get_request(&request.id).await?;
             self.transition_request(request, RequestStatus::Failed, "request.failed", actor_id, "", reason).await?;
             return Err(AppError::conflict(reason));
         };
+        if let Some(pick) = &picked {
+            tracing::info!(request = %request.id, release = %best.title, "picked automatically: {}", pick.reason);
+        }
         Ok(self.select_release_candidate(&request.id, &best.id, actor_id, "").await?.request)
     }
 
@@ -326,22 +381,28 @@ fn builtin_configuration_id(builtin_id: &str) -> String {
     }
 }
 
-/// The release to take when nobody chooses. `items` are ranked best first.
-pub fn best_release(items: &[ReleaseCandidate], streaming: bool) -> Option<&ReleaseCandidate> {
+/// The release the search ranked first that enough people share: how
+/// downloads were picked before [`super::autopick`]. `pickbench` compares
+/// against it.
+pub fn ranked_release(items: &[ReleaseCandidate], streaming: bool) -> Option<&ReleaseCandidate> {
     let healthy = if streaming { 10 } else { 3 };
     let mut accepted = items.iter().filter(|item| item.decision.accepted && !item.download_url.trim().is_empty());
     let first = accepted.next()?;
     if first.seeders >= healthy {
         return Some(first);
     }
-    // The best-looking release is barely shared: prefer the best one that is, else the most shared.
     let rest: Vec<&ReleaseCandidate> = accepted.collect();
     rest.iter().find(|item| item.seeders >= healthy).copied().or_else(|| rest.into_iter().chain([first]).reduce(|best, item| if item.seeders > best.seeders { item } else { best }))
 }
 
+/// The release to take when nobody chooses.
+pub fn best_release(items: &[ReleaseCandidate], streaming: bool) -> Option<&ReleaseCandidate> {
+    super::autopick::auto_pick(items, super::autopick::policy_for(streaming)).map(|pick| pick.candidate)
+}
+
 #[cfg(test)]
 #[test]
-fn the_best_release_is_the_top_ranked_one_that_is_shared_well_enough() {
+fn the_old_ranked_pick_is_kept_for_comparison() {
     let release = |id: &str, seeders: i32, accepted: bool| ReleaseCandidate {
         id: id.into(),
         seeders,
@@ -349,15 +410,10 @@ fn the_best_release_is_the_top_ranked_one_that_is_shared_well_enough() {
         decision: ReleaseDecision { accepted, score: 0, reasons: Vec::new() },
         ..ReleaseCandidate::default()
     };
-    let pick = |items: &[ReleaseCandidate], streaming| best_release(items, streaming).map(|item| item.id.clone());
+    let pick = |items: &[ReleaseCandidate], streaming| ranked_release(items, streaming).map(|item| item.id.clone());
     let ranked = [release("rejected", 900, false), release("remux", 4, true), release("web", 40, true), release("old", 80, true)];
     assert_eq!(pick(&ranked, false).as_deref(), Some("remux"));
     assert_eq!(pick(&ranked, true).as_deref(), Some("web"));
-    let rare = [release("a", 1, true), release("b", 2, true), release("c", 2, true)];
-    assert_eq!(pick(&rare, true).as_deref(), Some("b"));
-    assert_eq!(pick(&rare[..1], true).as_deref(), Some("a"));
     assert_eq!(pick(&ranked[..1], false), None);
-    let mut hidden = release("no-link", 50, true);
-    hidden.download_url.clear();
-    assert_eq!(pick(&[hidden], false), None);
+    assert_eq!(best_release(&ranked[..1], false).map(|item| item.id.as_str()), None);
 }

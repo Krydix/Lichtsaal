@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::*;
-use crate::app::SaveIndexerCommand;
+use crate::app::{DownloadSettings, SaveIndexerCommand};
 
 fn tmdb(state: &HttpState) -> Result<&Arc<tmdb::Provider>, ApiError> {
     state.tmdb.as_ref().ok_or(ApiError(AppError::NotConfigured))
@@ -87,4 +87,12 @@ pub(super) async fn set_builtin_indexer(State(state): State<SharedState>, Path(i
 
 pub(super) async fn test_builtin_indexer(State(state): State<SharedState>, Path(id): Path<String>) -> ApiResult {
     ok(&state.service.test_builtin_indexer(&id).await?)
+}
+
+pub(super) async fn download_settings(State(state): State<SharedState>) -> ApiResult {
+    ok(&state.service.download_settings().await?)
+}
+
+pub(super) async fn set_download_settings(State(state): State<SharedState>, JsonBody(settings): JsonBody<DownloadSettings>) -> ApiResult {
+    ok(&state.service.set_download_settings(settings).await?)
 }

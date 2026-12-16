@@ -180,7 +180,7 @@ pub async fn load(api: &DesktopApi, page: &Page, query: &str, continuation: &str
         Page::Main(Tracks) => "/api/player/options".into(),
         Page::Devices => "/api/devices/discover".into(),
         Page::Main(Settings) => {
-            let (langs, options, player, account, vpn, tmdb, sources, imports, browser, snapshot, folders) = tokio::join!(
+            let (langs, options, player, account, vpn, tmdb, sources, imports, browser, snapshot, folders, downloads) = tokio::join!(
                 api.get("/api/settings/languages"),
                 api.get("/api/player/options"),
                 api.get("/api/player"),
@@ -191,11 +191,12 @@ pub async fn load(api: &DesktopApi, page: &Page, query: &str, continuation: &str
                 api.get("/api/account/import"),
                 api.get("/api/account/browser"),
                 api.get("/api/queue"),
-                api.library_settings()
+                api.library_settings(),
+                api.get("/api/media/v1/settings/downloads")
             );
             return Ok(
                 json!({"folders":folders?, "languages":langs?, "options":options.ok(),"player":player?["player"],"account":account.ok(),
-                "vpn":vpn.ok(),"tmdb":tmdb.ok(),"sources":sources.ok(),"imports":imports.ok(),"browser":browser.ok(),"kodi":snapshot?["kodi"],
+                "vpn":vpn.ok(),"tmdb":tmdb.ok(),"sources":sources.ok(),"downloads":downloads.ok(),"imports":imports.ok(),"browser":browser.ok(),"kodi":snapshot?["kodi"],
                 "ytDlp":api.yt_dlp_updates().map(|updates| updates.status())}),
             );
         }

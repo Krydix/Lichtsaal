@@ -82,7 +82,7 @@ pub(crate) fn request_command(media_type: MediaType, id: &str, title: &str, scop
         quality_profile: "1080p".to_string(),
         requested_by: "user:test".to_string(),
         external_ids: ExternalIds::new(),
-        auto_download: false,
+        auto_download: Some(false),
         idempotency_key: String::new(),
         correlation_id: String::new(),
     }

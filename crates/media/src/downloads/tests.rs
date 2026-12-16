@@ -653,7 +653,7 @@ async fn requested_films_download_without_anyone_choosing_a_release() {
     let h = harness(TestGate::closed()).await;
     h.service.create_indexer(torznab_command("Fixture")).await.unwrap();
     let mut command = movie_command("329865", "Arrival");
-    command.auto_download = true;
+    command.auto_download = Some(true);
     let request = h.service.create_request(command).await.unwrap();
     let jobs = h.service.list_jobs(&request.id, 10).await.unwrap();
     assert_eq!((jobs.len(), jobs[0].job_type.as_str(), jobs[0].status), (1, JOB_TYPE_AUTO_SELECT, JobStatus::Pending));
@@ -673,4 +673,24 @@ async fn requested_films_download_without_anyone_choosing_a_release() {
     // Running again after the choice was made changes nothing.
     assert!(matches!(handler.handle(&jobs[0]).await, JobResult::Succeeded));
     assert_eq!(h.service.get_request(&request.id).await.unwrap().selected_release_id, selected.selected_release_id);
+}
+
+#[tokio::test]
+async fn the_release_picker_setting_decides_when_the_request_does_not() {
+    let h = harness(TestGate::closed()).await;
+    assert_eq!(h.service.download_settings().await.unwrap().release_picker, ReleasePicker::Auto);
+    let mut command = movie_command("329865", "Arrival");
+    command.auto_download = None;
+    let automatic = h.service.create_request(command).await.unwrap();
+    assert_eq!(h.service.list_jobs(&automatic.id, 10).await.unwrap()[0].job_type, JOB_TYPE_AUTO_SELECT);
+
+    let manual = DownloadSettings { release_picker: ReleasePicker::Manual };
+    assert_eq!(h.service.set_download_settings(manual.clone()).await.unwrap(), manual);
+    let mut command = movie_command("27205", "Inception");
+    command.auto_download = None;
+    let chosen = h.service.create_request(command).await.unwrap();
+    assert!(h.service.list_jobs(&chosen.id, 10).await.unwrap().is_empty());
+
+    h.service.set_download_settings(DownloadSettings::default()).await.unwrap();
+    assert_eq!(h.service.download_settings().await.unwrap().release_picker, ReleasePicker::Auto);
 }
