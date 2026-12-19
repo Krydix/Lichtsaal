@@ -8,6 +8,7 @@ use gpui::{
 };
 use std::cell::{Cell, RefCell};
 
+mod activity;
 mod settings;
 mod videos;
 
@@ -1129,52 +1130,6 @@ impl Ui<'_, '_> {
             Action::Send("POST", "/api/media/v1/requests".into(), body, After::Activity),
         ))
     }
-    fn activity(&self) -> Div {
-        let mut body = column();
-        let requests = list(&self.page.data["requests"]);
-        if requests.is_empty() {
-            return body.child(self.label("No requests yet."));
-        }
-        for item in requests {
-            let id = text(item, "id");
-            let path = format!("/api/media/v1/requests/{}", encode(id));
-            let status = text(item, "status");
-            let scope = &item["scope"];
-            let subtitle = match text(scope, "kind") {
-                "season" => format!("Season {}", scope["season"]),
-                "episode" => format!("S{} E{}", scope["season"], scope["episode"]),
-                _ => text(item, "qualityProfile").into(),
-            };
-            let mut line = row().flex_wrap().child(
-                column()
-                    .flex_1()
-                    .min_w(unit(130.))
-                    .gap_1()
-                    .child(text(item, "title").to_owned())
-                    .child(self.label(format!("{subtitle}   ·   {}", status.replace('_', " ")))),
-            );
-            if let Some(download) = list(&self.page.data["downloads"])
-                .iter()
-                .find(|row| row["requestId"] == id)
-            {
-                line = line.child(self.label(format!("{:.0}%", 100. * progress(download))));
-            }
-            if matches!(status, "requested" | "searching") && scope["kind"] != "show" {
-                line = line
-                    .child(self.button("Search releases", post(format!("{path}/releases/search"), Value::Null)))
-                    .child(self.button("Results", Action::Open(Page::Releases(id.into()))));
-            }
-            if !matches!(
-                status,
-                "kodi_scanning" | "seeding" | "available" | "failed" | "cancelled"
-            ) {
-                line = line.child(self.button("Cancel", confirm("Cancel this request?", remove(path))));
-            }
-            body = body.child(line);
-        }
-        body
-    }
-
     fn content(&self) -> Div {
         let loc = &self.d.location;
         let data = &self.page.data;

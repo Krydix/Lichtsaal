@@ -694,3 +694,32 @@ async fn the_release_picker_setting_decides_when_the_request_does_not() {
     h.service.set_download_settings(DownloadSettings::default()).await.unwrap();
     assert_eq!(h.service.download_settings().await.unwrap().release_picker, ReleasePicker::Auto);
 }
+
+#[tokio::test]
+async fn waiting_requests_join_the_automatic_pipeline_and_fail_visibly() {
+    let h = harness(TestGate::closed()).await;
+    let mut command = movie_command("329865", "Arrival");
+    command.auto_download = Some(false);
+    let request = h.service.create_request(command).await.unwrap();
+    assert!(h.service.list_jobs(&request.id, 10).await.unwrap().is_empty());
+
+    // Someone who picks releases themselves keeps their waiting requests.
+    h.service.set_download_settings(DownloadSettings { release_picker: ReleasePicker::Manual }).await.unwrap();
+    assert_eq!(h.service.resume_automatic_downloads().await.unwrap(), 0);
+    h.service.set_download_settings(DownloadSettings::default()).await.unwrap();
+    assert_eq!(h.service.resume_automatic_downloads().await.unwrap(), 1);
+    h.service.resume_automatic_downloads().await.unwrap();
+    let jobs = h.service.list_jobs(&request.id, 10).await.unwrap();
+    assert_eq!((jobs.len(), jobs[0].job_type.as_str()), (1, JOB_TYPE_AUTO_SELECT));
+
+    // No source can be searched. The last attempt fails the request with the reason instead of leaving it waiting.
+    h.gate.set_open();
+    let handler = AutoSelectHandler::new(h.service.clone(), h.gate.clone());
+    assert!(matches!(handler.handle(&jobs[0]).await, JobResult::Failed(_)));
+    assert_eq!(h.status(&request.id).await, RequestStatus::Requested);
+    let mut last = jobs[0].clone();
+    last.attempts = last.max_attempts;
+    assert!(matches!(handler.handle(&last).await, JobResult::Failed(_)));
+    let failed = h.service.get_request(&request.id).await.unwrap();
+    assert!(failed.status == RequestStatus::Failed && !failed.error.is_empty(), "{failed:?}");
+}

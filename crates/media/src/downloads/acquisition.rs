@@ -112,7 +112,17 @@ impl JobHandler for AutoSelectHandler {
             Err(AppError::VpnClosed(_)) => waiting(),
             // No release fits. The request was failed with that reason; searching again at once finds the same.
             Err(AppError::Conflict(_)) => JobResult::Succeeded,
-            Err(error) => JobResult::fail(error),
+            Err(error) => {
+                let message = error.to_string();
+                // Out of attempts: fail the request so it does not sit in "searching".
+                if job.attempts >= job.max_attempts
+                    && let Err(mark_error) =
+                        self.service.fail_request_search(&payload.request_id, "system:auto-download", &message).await
+                {
+                    return JobResult::fail(format!("{message}; {mark_error}"));
+                }
+                JobResult::Failed(message)
+            }
         }
     }
 }

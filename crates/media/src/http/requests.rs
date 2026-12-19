@@ -41,6 +41,11 @@ pub(super) async fn search_releases(State(state): State<SharedState>, Extension(
     ok(&state.service.search_request_releases(&id, &actor_id(&headers), &correlation.0).await?)
 }
 
+/// Searches and starts the best release now, as the automatic picker would.
+pub(super) async fn download_best(State(state): State<SharedState>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    ok(&state.service.acquire_best_release(&id, &actor_id(&headers), false).await?)
+}
+
 pub(super) async fn latest_releases(State(state): State<SharedState>, Path(id): Path<String>) -> ApiResult {
     ok(&state.service.latest_request_release_search(&id).await?)
 }

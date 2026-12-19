@@ -213,7 +213,7 @@ const TOOLS: &[Tool] = &[
     tool(
         "request_title",
         "Request a title",
-        "Asks Lichtsaal to get a film, a season or an episode that is not in the library, and searches for releases. Returns the request and its releases, best first; nothing downloads until choose_release.",
+        "Asks Lichtsaal to get a film, a season or an episode that is not in the library. Lichtsaal then finds the best release and downloads it on its own; follow it with list_activity. With choose, or when the person picks releases themselves in settings, it returns the releases instead, best first, and nothing downloads until choose_release.",
         || {
             json!({
                 "type": catalog_type(),
@@ -222,6 +222,7 @@ const TOOLS: &[Tool] = &[
                 "season": {"type": "integer", "minimum": 0, "description": "Series only. Alone it requests the whole season."},
                 "episode": {"type": "integer", "minimum": 1, "description": "Series only, together with season."},
                 "quality": {"type": "string", "enum": ["1080p", "4k", "any"], "default": "1080p"},
+                "choose": {"type": "boolean", "default": false, "description": "List the releases to pick one with choose_release, instead of downloading the best one automatically."},
             })
         },
         &["type", "id", "title"],
@@ -680,17 +681,28 @@ impl Mcp {
             ("tv", ..) => bail!("Name the season, or the season and episode, to request from a series."),
             _ => bail!("type must be movie or tv."),
         };
-        let body = json!({
+        let mut body = json!({
             "media": {"source": if id.starts_with("tt") { "imdb" } else { "tmdb" }, "type": kind, "id": id},
             "title": text(args, "title")?,
             "scope": scope,
             "qualityProfile": args["quality"].as_str().unwrap_or("1080p"),
             "requestedBy": "assistant:mcp",
-            // The assistant lists the releases and chooses one with the person.
-            "autoDownload": false,
         });
+        // By default the whole way to the download is automatic, as for a
+        // request made in the app. Only on request does the assistant list
+        // the releases and choose one with the person.
+        let choose = args["choose"] == true;
+        if choose {
+            body["autoDownload"] = json!(false);
+        }
         let request = self.send("POST", "/api/media/v1/requests", body).await?;
         let mut out = json!({"request": pick(&request, REQUEST)});
+        let manual = choose
+            || self.get("/api/media/v1/settings/downloads").await.is_ok_and(|settings| settings["releasePicker"] == "manual");
+        if !manual {
+            out["download"] = json!("Lichtsaal picks the best release and downloads it automatically. list_activity shows the progress.");
+            return Ok(out);
+        }
         // The request stands even when no indexer answers; the assistant can retry the search.
         match self.search_releases(request["id"].as_str().unwrap_or_default()).await {
             Ok(search) => out.as_object_mut().unwrap().extend(releases(&search).as_object().cloned().unwrap_or_default()),
