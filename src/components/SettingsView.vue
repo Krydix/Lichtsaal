@@ -22,24 +22,27 @@
                 <button
                     type="button"
                     role="tab"
-                    :aria-selected="playerInfo.player === 'builtin'"
-                    :class="{ active: playerInfo.player === 'builtin' }"
+                    :aria-selected="playerInfo.player === 'builtin' && !kodiSetup"
+                    :class="{ active: playerInfo.player === 'builtin' && !kodiSetup }"
                     :disabled="!playerInfo.builtinAvailable"
-                    @click="$emit('choose-player', 'builtin')"
+                    @click="
+                        kodiSetup = false;
+                        $emit('choose-player', 'builtin');
+                    "
                 >
                     Built-in player
                 </button>
                 <button
                     type="button"
                     role="tab"
-                    :aria-selected="playerInfo.player === 'kodi'"
-                    :class="{ active: playerInfo.player === 'kodi' }"
-                    @click="$emit('choose-player', 'kodi')"
+                    :aria-selected="showKodi"
+                    :class="{ active: showKodi }"
+                    @click="chooseKodi"
                 >
                     Kodi
                 </button>
             </div>
-            <p v-if="playerInfo.player === 'builtin'" class="muted player-hint">
+            <p v-if="playerInfo.player === 'builtin' && !kodiSetup" class="muted player-hint">
                 {{
                     playerInfo.screenAttached
                         ? "Videos play in the Lichtsaal window on this computer."
@@ -49,7 +52,14 @@
             <PlaybackLanguages />
             <PlayerOptions v-if="!kodiRemote" quality />
             <p v-if="playerError" class="error-text">{{ playerError }}</p>
-            <template v-if="playerInfo.player === 'kodi' && !identity.nativeSettings">
+            <p v-if="kodiSetup" class="muted player-hint">
+                {{
+                    identity.nativeSettings
+                        ? "Configure Kodi in the Lichtsaal app on this computer first."
+                        : "Set up Kodi first. Lichtsaal switches to it once the settings are saved."
+                }}
+            </p>
+            <template v-if="showKodi && !identity.nativeSettings">
                 <div class="discovery-row">
                     <div>
                         <strong>Find Kodi automatically</strong
@@ -292,7 +302,7 @@
     </div>
 </template>
 <script setup>
-import { onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { api } from "../api.js";
 import { forget, identity } from "../stores/pairing.ts";
 import UiIcon from "./UiIcon.js";
@@ -314,6 +324,14 @@ const props = defineProps({
 });
 const emit = defineEmits(["choose-player", "notify", "refresh", "reload-home", "scanned"]);
 const kodiForm = ref({ address: "", username: "", password: "" });
+// Kodi only becomes the player once it is configured; until then its tab opens the setup.
+const kodiSetup = ref(false);
+const kodiConfigured = computed(() => props.playerInfo.kodiConfigured !== false);
+const showKodi = computed(() => props.playerInfo.player === "kodi" || kodiSetup.value);
+function chooseKodi() {
+    if (kodiConfigured.value || !props.playerInfo.builtinAvailable) emit("choose-player", "kodi");
+    else kodiSetup.value = true;
+}
 const settingsMessage = ref("");
 const settingsError = ref(false);
 const saving = ref(false);
@@ -372,6 +390,10 @@ async function saveKodi() {
         await api.saveKodi(kodiForm.value);
         settingsError.value = false;
         settingsMessage.value = "Kodi settings saved locally.";
+        if (kodiSetup.value) {
+            kodiSetup.value = false;
+            emit("choose-player", "kodi");
+        }
         emit("refresh");
     } catch (error) {
         settingsError.value = true;

@@ -130,6 +130,9 @@ pub struct AppState {
     /// The `"player"` key: `"builtin"` or `"kodi"`. None until a choice is
     /// saved, which means the built-in player when the host provides one.
     pub player: Option<PlayerChoice>,
+    /// The `"kodiConfigured"` key: true once Kodi settings were saved. Only a
+    /// configured Kodi can be chosen as the player.
+    pub kodi_configured: bool,
     /// Unknown top-level keys are preserved across load/save.
     pub extra: Map<String, Value>,
 }
@@ -144,13 +147,14 @@ impl Default for AppState {
             sponsor_segments: Vec::new(),
             playback: Playback::default(),
             player: None,
+            kodi_configured: false,
             extra: Map::new(),
         }
     }
 }
 
-const KNOWN_KEYS: [&str; 7] =
-    ["installationSecret", "kodi", "queue", "nowPlaying", "sponsorSegments", "playback", "player"];
+const KNOWN_KEYS: [&str; 8] =
+    ["installationSecret", "kodi", "queue", "nowPlaying", "sponsorSegments", "playback", "player", "kodiConfigured"];
 
 impl AppState {
     /// Shallow-merge a parsed state file over the defaults, like the Node
@@ -185,6 +189,12 @@ impl AppState {
         if let Some(value) = object.remove("player") {
             self.player = value.as_str().and_then(PlayerChoice::parse);
         }
+        // Files from before the flag count Kodi as configured once its
+        // settings differ from the defaults.
+        self.kodi_configured = match object.remove("kodiConfigured") {
+            Some(Value::Bool(configured)) => configured,
+            _ => self.kodi != KodiConfig::default(),
+        };
         self.extra = object;
         self
     }
@@ -199,6 +209,10 @@ impl AppState {
         object.insert("playback".into(), json!(self.playback));
         if let Some(player) = self.player {
             object.insert("player".into(), json!(player.as_str()));
+        }
+        // Only written where the settings alone would say otherwise.
+        if self.kodi_configured != (self.kodi != KodiConfig::default()) {
+            object.insert("kodiConfigured".into(), json!(self.kodi_configured));
         }
         for (key, value) in &self.extra {
             if !KNOWN_KEYS.contains(&key.as_str()) {
@@ -287,6 +301,20 @@ pub fn serialize(state: &AppState) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kodi_counts_as_configured_once_saved_or_changed() {
+        let fresh = AppState::default().merge(json!({}));
+        assert!(!fresh.kodi_configured);
+        assert!(fresh.to_file_value().get("kodiConfigured").is_none());
+        let changed = AppState::default().merge(json!({ "kodi": { "address": "http://tv.local:8080/jsonrpc" } }));
+        assert!(changed.kodi_configured);
+        assert!(changed.to_file_value().get("kodiConfigured").is_none());
+        let saved_default = AppState { kodi_configured: true, ..AppState::default() };
+        let file = saved_default.to_file_value();
+        assert_eq!(file["kodiConfigured"], json!(true));
+        assert!(AppState::default().merge(file).kodi_configured);
+    }
+
     use super::*;
 
     /// A state file exactly as the Node server writes it.

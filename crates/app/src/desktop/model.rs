@@ -194,8 +194,9 @@ pub async fn load(api: &DesktopApi, page: &Page, query: &str, continuation: &str
                 api.library_settings(),
                 api.get("/api/media/v1/settings/downloads")
             );
+            let player = player?;
             return Ok(
-                json!({"folders":folders?, "languages":langs?, "options":options.ok(),"player":player?["player"],"account":account.ok(),
+                json!({"folders":folders?, "languages":langs?, "options":options.ok(),"player":player["player"],"kodiConfigured":player["kodiConfigured"],"account":account.ok(),
                 "vpn":vpn.ok(),"tmdb":tmdb.ok(),"sources":sources.ok(),"downloads":downloads.ok(),"imports":imports.ok(),"browser":browser.ok(),"kodi":snapshot?["kodi"],
                 "ytDlp":api.yt_dlp_updates().map(|updates| updates.status())}),
             );

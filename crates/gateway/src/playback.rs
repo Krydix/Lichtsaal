@@ -324,6 +324,7 @@ impl Core {
         json!({
             "player": self.player_choice().as_str(),
             "builtinAvailable": self.switch.is_some(),
+            "kodiConfigured": self.runtime.lock().app.kodi_configured,
             "screenAttached": self.switch.as_ref().is_some_and(|switch| switch.local().screen_attached()),
         })
     }
@@ -352,6 +353,9 @@ impl Core {
     pub async fn choose_player(&self, choice: PlayerChoice) -> Result<()> {
         if choice == PlayerChoice::Builtin && self.switch.is_none() {
             bail!("The built-in player is not available on this server.");
+        }
+        if choice == PlayerChoice::Kodi && self.switch.is_some() && !self.runtime.lock().app.kodi_configured {
+            bail!("Configure Kodi before choosing it as the player.");
         }
         let _command = self.commands.lock().await;
         let changed = self.player_choice() != choice;
