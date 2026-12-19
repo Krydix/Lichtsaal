@@ -263,6 +263,12 @@ async fn the_assistant_picks_the_release_and_guests_cannot_download() {
     assert!(asked.lock().is_null());
     assert!(client.tool(guest, "list_activity", json!({})).await.is_ok());
 
+    // The whole way to the download is automatic unless the assistant asks to choose.
+    let automatic = client.tool(token, "request_title", wanted.clone()).await.unwrap();
+    assert!(asked.lock().get("autoDownload").is_none() && automatic.get("releases").is_none(), "{automatic}");
+    assert_eq!((&automatic["request"]["id"], automatic["download"].is_string()), (&json!("r1"), true));
+    let mut wanted = wanted;
+    wanted["choose"] = json!(true);
     let requested = client.tool(token, "request_title", wanted).await.unwrap();
     assert_eq!(
         *asked.lock(),

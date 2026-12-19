@@ -92,6 +92,7 @@ pub fn router(state: HttpState) -> Router {
         .route("/requests/{id}", get(requests::get).delete(requests::cancel))
         .route("/requests/{id}/releases", get(requests::latest_releases))
         .route("/requests/{id}/releases/search", post(requests::search_releases))
+        .route("/requests/{id}/releases/best", post(requests::download_best))
         .route("/requests/{id}/releases/{candidate_id}/select", post(requests::select_release))
         .route("/events", get(events::stream))
         .merge(no_store);

@@ -178,6 +178,7 @@ impl Media {
             .with_fast_result_grace(config.indexer_fast_result_grace);
         let service = Service::new(store, Some(active_catalog.clone()), Some(Arc::new(flow)), bus.clone());
         service.seed_builtin_indexers().await.context("seed built-in indexers")?;
+        service.resume_automatic_downloads().await.context("resume automatic downloads")?;
 
         let mut downloads = DownloadsConfig::new(absolute(&config.torrent_dir)?);
         downloads.min_free_bytes = config.min_free_bytes;

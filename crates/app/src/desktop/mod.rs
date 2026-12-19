@@ -91,6 +91,8 @@ enum After {
     Queued,
     Watch,
     Activity,
+    /// Open the releases found for this request.
+    Releases(String),
 }
 #[derive(Clone)]
 enum Action {
@@ -154,7 +156,7 @@ impl Action {
                 | Action::Match(_)
                 | Action::Quality(_)
                 | Action::LibrarySettings
-                | Action::Send(_, _, _, After::Watch | After::Activity)
+                | Action::Send(_, _, _, After::Watch | After::Activity | After::Releases(_))
         )
     }
 }
@@ -565,6 +567,9 @@ impl Desktop {
                         }
                         After::Activity if generation == v.generation => {
                             v.act(Action::Open(Page::Main(Section::Activity)), cx)
+                        }
+                        After::Releases(id) if generation == v.generation => {
+                            v.act(Action::Open(Page::Releases(id)), cx)
                         }
                         After::Refresh if generation == v.generation => v.refresh(cx),
                         _ => {}

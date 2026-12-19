@@ -257,6 +257,35 @@ impl Service {
         self.inner.store.enqueue_job(job).await
     }
 
+    /// Queues the automatic search and download for every film, season or
+    /// episode still waiting for a release, when releases are picked
+    /// automatically. Picks up requests made before automatic downloads, or
+    /// by someone who meant to choose. Requests that already had a job keep it.
+    pub async fn resume_automatic_downloads(&self) -> AppResult<usize> {
+        if self.download_settings().await?.release_picker != ReleasePicker::Auto {
+            return Ok(0);
+        }
+        let mut queued = 0;
+        for request in self.inner.store.list_requests(500).await? {
+            if request.scope.kind != ScopeKind::Show
+                && matches!(request.status, RequestStatus::Requested | RequestStatus::Searching)
+            {
+                self.download_automatically(&request.id).await?;
+                queued += 1;
+            }
+        }
+        Ok(queued)
+    }
+
+    /// Gives up on a request that never got a release, with the reason shown in Activity.
+    pub async fn fail_request_search(&self, request_id: &str, actor_id: &str, reason: &str) -> AppResult<MediaRequest> {
+        let request = self.get_request(request_id).await?;
+        if !matches!(request.status, RequestStatus::Requested | RequestStatus::Searching) {
+            return Ok(request);
+        }
+        self.transition_request(request, RequestStatus::Failed, "request.failed", actor_id, "", reason.trim()).await
+    }
+
     pub async fn get_request(&self, id: &str) -> AppResult<MediaRequest> {
         self.inner.store.get_request(id.trim().to_string()).await
     }
