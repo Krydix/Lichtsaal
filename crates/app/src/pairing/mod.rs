@@ -1,12 +1,12 @@
 //! The screen supplies the light behind the transparent guest QR code.
 mod camera;
 mod exchange;
+mod ghost_light;
 mod intermission;
 mod layers;
-mod poster;
 pub use camera::{Camera, View};
+pub use ghost_light::{GhostLight, Projection, develop};
 pub use layers::{grain, prepare};
-pub use poster::{HOIST_AT, Poster, SETTLED};
 
 pub enum Card {
     Next(Arc<crate::browse::Scene>),
@@ -315,7 +315,7 @@ impl Projector {
         frame.min(READY)
     }
 
-    pub fn render(&mut self, window: &Window, card: Card, reduced: bool, poster: Option<&Poster>) -> Div {
+    pub fn render(&mut self, window: &Window, card: Card, reduced: bool, projection: Option<&Projection>) -> Div {
         let size = window.viewport_size();
         let layout = Layout::fit(f32::from(size.width), f32::from(size.height));
         let u = layout.0;
@@ -385,7 +385,7 @@ impl Projector {
         // The player state already refers to the first live frame on entry.
         let stage = stage
             .child(card.draw(layout))
-            .children(poster.map(|poster| layout.poster(poster)));
+            .children(projection.map(|p| layout.ghost_light(p, window)));
         self.card = Some(card);
         stage
     }
@@ -403,8 +403,7 @@ impl Card {
         let stage = div().absolute().inset_0();
         let u = layout.0;
         let code = match self {
-            // The poster beside the screen announces the episode. The
-            // paper stays empty for the reel change.
+            // The next episode appears in the beam during the reel change.
             Card::Next(_) => return stage,
             Card::Connected(n) => return stage.child(layout.intertitle(*n)),
             Card::Waiting { title, status } => {

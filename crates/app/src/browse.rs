@@ -25,7 +25,7 @@ pub struct Scene {
     pub loading_title: Option<String>,
     pub next: Option<gateway::NextEpisode>,
     pub next_started: Option<Instant>,
-    /// Known while the current episode plays, for the poster over the credits.
+    /// Known while the current episode plays, for the projection beside the credits.
     pub following: Option<gateway::NextEpisode>,
     pub segments: gateway::Segments,
     answer: Option<tokio::sync::mpsc::Sender<Response>>,
@@ -108,6 +108,30 @@ fn decode(bytes: &[u8]) -> Option<Artwork> {
     Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)])))
 }
 
+// The compact intermission still uses the original. Develop the second
+// texture off the UI thread, falling back to a video frame on a blank cover.
+async fn episode_art(
+    original: Option<Artwork>,
+    stills: &gateway::Gateway,
+    token: u64,
+) -> (Option<Artwork>, Option<Artwork>) {
+    if let Some(still) = original.clone()
+        && let Ok(Some(ghost)) = tokio::task::spawn_blocking(move || crate::pairing::develop(&still)).await
+    {
+        return (original, Some(ghost));
+    }
+    if let Some(bytes) = stills.next_still(token).await
+        && let Ok(Some((still, ghost))) = tokio::task::spawn_blocking(move || {
+            let still = decode(&bytes)?;
+            let ghost = crate::pairing::develop(&still)?;
+            Some((still, ghost))
+        }).await
+    {
+        return (Some(still), Some(ghost));
+    }
+    (original, None)
+}
+
 // Publish text immediately. Limit work to three fetches and the current row,
 // even when the owner scrolls faster than the artwork service can respond.
 pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Receiver<Scene> {
@@ -159,9 +183,10 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
             }
             scene.next = offer;
             scene.loading_title = loading_title.borrow_and_update().clone();
-            // The countdown owns the screen. Before it, the poster's still is
-            // one more picture beside whatever the phones or a board show.
+            // Only the original is a fetch job. The small, feathered projection
+            // shares its lifetime and is never fetched or rebuilt on a frame.
             let upcoming = scene.upcoming().map(|n| format!("next:{}", n.token));
+            let projection = scene.upcoming().map(|n| format!("ghost:{}", n.token));
             let mut art = Vec::new();
             if scene.next.is_none() {
                 match &scene.display.page {
@@ -180,7 +205,7 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
                 !job.is_finished()
             });
             attempted.retain(wanted);
-            scene.images.retain(|url, _| wanted(url));
+            scene.images.retain(|url, _| wanted(url) || projection.as_ref() == Some(url));
             if let Some(http) = &client {
                 for source in &art {
                     if jobs.len() >= 3 {
@@ -194,21 +219,16 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
                     let stills = stills.clone();
                     let job = jobs.spawn(async move {
                         if let Some(n) = offer {
-                            // Prefer episode artwork. A library without metadata still
-                            // gets an actual frame from the upcoming local file.
                             let image = tokio::time::timeout(Duration::from_secs(2), fetch(&n.art, &http, player.as_ref()))
                                 .await.ok().flatten();
-                            if image.is_some() { return (url, image); }
-                            let image = if let Some(bytes) = stills.next_still(n.token).await {
-                                tokio::task::spawn_blocking(move || decode(&bytes)).await.ok().flatten()
-                            } else { None };
-                            return (url, image);
+                            let (still, ghost) = episode_art(image, &stills, n.token).await;
+                            return (url, still, ghost);
                         }
                         let image = tokio::time::timeout(Duration::from_secs(7), fetch(&url, &http, player.as_ref()))
                             .await
                             .ok()
                             .flatten();
-                        (url, image)
+                        (url, image, None)
                     });
                     pending.insert(source.clone(), job);
                 }
@@ -232,7 +252,12 @@ pub fn start(runtime: &tokio::runtime::Runtime, server: &Server) -> watch::Recei
                     scene.display = display.borrow_and_update().clone();
                 },
                 Some(done) = jobs.join_next(), if !jobs.is_empty() => {
-                    if let Ok((url,Some(image)))=done {scene.images.insert(url,image);}
+                    if let Ok((url, Some(image), ghost)) = done {
+                        if upcoming.as_ref() == Some(&url) {
+                            scene.images.extend(projection.zip(ghost));
+                        }
+                        scene.images.insert(url, image);
+                    }
                 },
                 _ = tx.closed() => break,
             }
@@ -292,7 +317,7 @@ impl Scene {
         self.next.as_ref().or(self.following.as_ref())
     }
 
-    /// From the poster: start the next episode without waiting.
+    /// Click the projection to start the next episode without waiting.
     pub fn play_upcoming(&self) {
         if self.next.is_some() {
             self.respond(true);

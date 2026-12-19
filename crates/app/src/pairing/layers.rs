@@ -1,7 +1,7 @@
 //! Multiplane artwork. The clean auditorium fills the space revealed behind
 //! the original machine. Cut the silhouettes once, never on a playback frame.
 use super::{
-    Card, HEIGHT, LIT, Layout, Poster, WIDTH,
+    Card, HEIGHT, LIT, Layout, Projection, WIDTH,
     camera::{Plane, Shot},
     exchange, plate,
 };
@@ -194,7 +194,7 @@ fn sprite(art: &Arc<RenderImage>, plane: Plane, x: f32, y: f32) -> impl IntoElem
 }
 
 impl Shot {
-    pub fn compose(self, content: Div, card: Option<&Card>, poster: Option<&Poster>, live_exchange: Option<f32>) -> Div {
+    pub fn compose(self, window: &gpui::Window, content: Div, card: Option<&Card>, projection: Option<&Projection>, live_exchange: Option<f32>) -> Div {
         let l = &*LAYERS;
         let room = self.room;
         let booth = self.booth;
@@ -250,8 +250,8 @@ impl Shot {
                 }
             }
         }
-        // In front of the beam, behind the drapes it was lowered past.
-        if let Some(poster) = poster {
+        // The beam and its projection sit behind the live credit screen.
+        if let Some(projection) = projection {
             stage = stage.child(
                 div()
                     .absolute()
@@ -259,7 +259,7 @@ impl Shot {
                     .top(px(room.y))
                     .w(px(WIDTH * room.scale))
                     .h(px(HEIGHT * room.scale))
-                    .child(Layout(room.scale).poster(poster)),
+                    .child(Layout(room.scale).ghost_light(projection, window)),
             );
         }
         stage = stage

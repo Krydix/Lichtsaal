@@ -201,7 +201,9 @@ During built-in library playback, Lichtsaal reads named chapters first. When mar
 
 The camera pulls back when credits begin. Video and sound continue uninterrupted. **Watch credits full screen** keeps the rest of the title at full size. The camera moves back in for detected mid- or post-credit scenes.
 
-When a consecutive episode is available, a poster for it hangs beside the projector while the credits roll. Click it to start that episode at once. The two arms change the reel over the final ten seconds of detected credits. Pausing pauses the exchange. **Cancel** keeps the current episode playing and disables autoplay for that viewing. Automatic playback waits until the file ends, then the camera zooms in on the next episode’s first frames. If the ending is unknown, contains a final scene, or you choose full screen, the reel change takes place after playback with a still of the next episode.
+When a consecutive episode is available, **Ghost light** projects its artwork and title into the beam beside the credits. If the artwork and a frame from the next episode are both unavailable, a film countdown takes their place. Click the projection to start the episode at once.
+
+The two arms change the reel over the final ten seconds of detected credits. Pausing pauses the exchange. **Cancel** keeps the current episode playing and disables autoplay for that viewing. Automatic playback waits until the file ends, then the camera zooms in on the next episode’s first frames. If the ending is unknown, contains a final scene, or you choose full screen, the reel change takes place after playback.
 
 In TV mode the projector is the home screen. A silent countdown plays once at startup, then the QR code appears. Pairing replaces it with “What should we watch?” and a live count of connected remotes. Everyone can browse privately.
 
