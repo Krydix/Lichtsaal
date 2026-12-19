@@ -30,6 +30,25 @@ impl Ui<'_, '_> {
             self.button(name, action)
         }
     }
+    /// Looks like a button but does nothing, and arrows skip it.
+    fn unavailable(&self, name: &str) -> Div {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(unit(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .h(unit(38.))
+            .px_4()
+            .rounded(unit(12.))
+            .border(unit(2.))
+            .border_color(self.rgba(LINE))
+            .bg(self.rgb(SURFACE))
+            .text_color(self.rgb(DIM))
+            .opacity(0.5)
+            .child(name.to_owned())
+    }
     pub(super) fn form(&self, form: &Form) -> Div {
         let mut body = column()
             .p_4()
@@ -233,11 +252,13 @@ impl Ui<'_, '_> {
                     data["player"] == "builtin",
                     put("/api/player", json!({"player":"builtin"})),
                 ))
-                .child(self.choice(
-                    "Kodi",
-                    data["player"] == "kodi",
-                    put("/api/player", json!({"player":"kodi"})),
-                ))
+                .child(if data["kodiConfigured"] == false && data["player"] != "kodi" {
+                    // Kodi can only be chosen once it is configured.
+                    self.unavailable("Kodi").into_any_element()
+                } else {
+                    self.choice("Kodi", data["player"] == "kodi", put("/api/player", json!({"player":"kodi"})))
+                        .into_any_element()
+                })
                 .child(self.button("Configure Kodi", edit("kodi", &data["kodi"])))
                 .child(self.button("Discover", Action::Open(Page::Devices))),
         );

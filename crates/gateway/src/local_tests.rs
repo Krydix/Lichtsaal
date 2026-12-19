@@ -1116,8 +1116,8 @@ async fn the_built_in_player_is_the_default_and_the_choice_is_saved() {
     let kodi = mock_kodi().await;
     write_state(&fixture.data, &kodi.address());
     let server = Server::start(&fixture.data, Some(fixture.config(true, None))).await;
-    let builtin = json!({ "player": "builtin", "builtinAvailable": true, "screenAttached": true });
-    let chose_kodi = json!({ "player": "kodi", "builtinAvailable": true, "screenAttached": true });
+    let builtin = json!({ "player": "builtin", "builtinAvailable": true, "kodiConfigured": true, "screenAttached": true });
+    let chose_kodi = json!({ "player": "kodi", "builtinAvailable": true, "kodiConfigured": true, "screenAttached": true });
 
     assert_eq!(server.get("/api/player").await, (200, builtin.clone()));
     // Nothing was chosen yet, so nothing is written.
@@ -1183,6 +1183,34 @@ async fn the_built_in_player_is_the_default_and_the_choice_is_saved() {
 }
 
 #[tokio::test]
+async fn kodi_can_only_be_chosen_once_it_is_configured() {
+    let fixture = Fixture::standard();
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    // Kodi was picked by accident and never set up.
+    std::fs::write(state::state_file(&fixture.data), json!({ "player": "kodi" }).to_string()).unwrap();
+    let server = Server::start(&fixture.data, Some(fixture.config(true, None))).await;
+    let builtin = json!({ "player": "builtin", "builtinAvailable": true, "kodiConfigured": false, "screenAttached": true });
+    assert_eq!(server.get("/api/player").await, (200, builtin.clone()));
+    assert_eq!(saved_state(&fixture.data)["player"], json!("builtin"));
+
+    let put = async |path: &str, body: Value| server.send(reqwest::Method::PUT, path, body).await;
+    assert_eq!(
+        put("/api/player", json!({ "player": "kodi" })).await,
+        (400, json!({ "error": "Configure Kodi before choosing it as the player." }))
+    );
+    assert_eq!(server.get("/api/player").await.1, builtin);
+
+    // Saving the settings, even the default address, makes Kodi a choice.
+    let kodi = mock_kodi().await;
+    assert_eq!(put("/api/settings/kodi", json!({ "address": kodi.address() })).await.0, 200);
+    assert_eq!(server.get("/api/player").await.1["kodiConfigured"], json!(true));
+    assert_eq!(put("/api/player", json!({ "player": "kodi" })).await.0, 200);
+    drop(server);
+    let server = Server::start(&fixture.data, Some(fixture.config(true, None))).await;
+    assert_eq!(server.get("/api/player").await.1["player"], json!("kodi"));
+}
+
+#[tokio::test]
 async fn the_player_is_ready_without_kodi_and_headless_reports_no_screen() {
     let fixture = Fixture::standard();
     // Nothing listens on this Kodi address.
@@ -1190,7 +1218,7 @@ async fn the_player_is_ready_without_kodi_and_headless_reports_no_screen() {
     let server = Server::start(&fixture.data, Some(fixture.config(false, None))).await;
     assert_eq!(
         server.get("/api/player").await.1,
-        json!({ "player": "builtin", "builtinAvailable": true, "screenAttached": false })
+        json!({ "player": "builtin", "builtinAvailable": true, "kodiConfigured": true, "screenAttached": false })
     );
     assert_eq!(server.get("/api/status").await.1["kodiConnected"], json!(true));
     let id = server.get("/api/kodi/library/movies").await.1["items"][0]["id"].clone();
@@ -1213,7 +1241,7 @@ async fn without_a_local_config_the_gateway_only_knows_kodi() {
     let kodi = mock_kodi().await;
     write_state(&fixture.data, &kodi.address());
     let server = Server::start(&fixture.data, None).await;
-    let only_kodi = json!({ "player": "kodi", "builtinAvailable": false, "screenAttached": false });
+    let only_kodi = json!({ "player": "kodi", "builtinAvailable": false, "kodiConfigured": true, "screenAttached": false });
     assert_eq!(server.get("/api/player").await, (200, only_kodi.clone()));
     assert_eq!(server.get("/api/status").await.1["player"], json!("kodi"));
     assert_eq!(server.get("/api/kodi/library/movies").await.1["items"][0]["title"], json!("Kodi Film"));
@@ -1348,6 +1376,7 @@ async fn stop_cancels_pending_youtube() {
 async fn switching_output_cancels_pending_youtube() {
     let fixture = Fixture::standard();
     let (g, yt) = delayed_playback(&fixture).await;
+    g.core.runtime.lock().app.kodi_configured = true;
     g.core.choose_player(crate::state::PlayerChoice::Kodi).await.unwrap();
     assert_eq!(yt.await.unwrap().unwrap().status(), 200);
     assert!(!fixture.output.calls().iter().any(|call| call.starts_with("play ")));

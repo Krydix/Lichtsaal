@@ -538,6 +538,7 @@ async fn settings_kodi(State(core): Shared, body: Body) -> ApiResult {
         let config = sanitize_kodi_config(&body, &runtime.app.kodi)?;
         core.kodi.set_config(config.clone());
         runtime.app.kodi = config;
+        runtime.app.kodi_configured = true;
         runtime.app.kodi.public()
     };
     core.persist().await?;

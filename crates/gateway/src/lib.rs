@@ -115,7 +115,11 @@ impl Gateway {
         let http = reqwest::Client::builder()
             .user_agent(concat!("Lichtsaal/", env!("CARGO_PKG_VERSION")))
             .build()?;
-        let app = state::load(&config.data_dir).await;
+        let mut app = state::load(&config.data_dir).await;
+        if config.local.is_some() && app.player == Some(PlayerChoice::Kodi) && !app.kodi_configured {
+            // Kodi was chosen but never set up, most likely by accident.
+            app.player = Some(PlayerChoice::Builtin);
+        }
         let kodi = Arc::new(KodiPlayer::new(http.clone(), app.kodi.clone(), settings.kodi_timeout));
         let switch = config.local.clone().map(|local| {
             let local = Arc::new(LocalPlayer::new(http.clone(), config.data_dir.clone(), local));

@@ -34,7 +34,12 @@ export interface Playback {
 }
 export interface Snapshot {
     youtubeProgress?: Record<string, [number, number]> | null;
-    playerInfo?: { player: "builtin" | "kodi"; builtinAvailable: boolean; screenAttached: boolean };
+    playerInfo?: {
+        player: "builtin" | "kodi";
+        builtinAvailable: boolean;
+        kodiConfigured?: boolean;
+        screenAttached: boolean;
+    };
     playback: Playback;
     queue: (Video & { queueId: string })[];
     nowPlaying: Video | null;
