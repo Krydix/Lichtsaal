@@ -165,9 +165,7 @@ pub struct PlayerView {
     last_picture: Option<Picture>,
     last_share: Option<Arc<crate::browse::Scene>>,
     return_gray: Option<Arc<RenderImage>>,
-    /// The episode on the hanging poster and when it was lowered.
-    hang: Option<(u64, Instant, Arc<crate::browse::Scene>)>,
-    lift: Option<Instant>,
+    ghost_light: pairing::GhostLight,
     painted_art: Vec<Arc<RenderImage>>,
     /// Guest QR code, for opening the remote on a phone.
     code: Option<Arc<RenderImage>>,
@@ -357,8 +355,7 @@ impl PlayerView {
             last_picture: None,
             last_share: None,
             return_gray: None,
-            hang: None,
-            lift: None,
+            ghost_light: pairing::GhostLight::default(),
             painted_art: Vec::new(),
             code,
             latest: Update::default(),
@@ -1044,75 +1041,38 @@ impl Render for PlayerView {
         {
             self.return_gray = frame.monochrome().map(|pixels| Arc::new(RenderImage::new(smallvec![Frame::new(pixels)])));
         }
-        // Lowered when the credits start, kept through the reel change and
-        // hoisted as the film restarts. Play now takes it up at once.
-        let now = Instant::now();
-        // Wait for the camera: the poster belongs to the wide shot only.
-        let wide_shot = credits && matches!(self.camera, Camera::Projected);
-        let hoisting = exchange.is_some_and(|t| t >= pairing::HOIST_AT);
-        // Once the new reel runs, only a poster that already hangs may move.
-        // The handoff to the next file must not lower it a second time.
-        let hangs = self.hang.is_some();
-        let wide = wide_shot && self.scene.upcoming().is_some() && (hangs || !hoisting);
-        let announced = if wide || (!live && self.scene.next.as_ref().is_some_and(|n| hangs || !n.during_credits)) {
-            // Seeking back out of the reel change lowers it again.
-            if preview.is_some() && self.lift.is_some() && !hoisting {
-                self.hang = None;
-            }
-            Some(self.scene.clone())
-        } else if wide_shot && self.hang.is_some() {
-            // Cancelled: the stagehands take it away, the credits keep rolling.
-            self.lift.get_or_insert(now);
-            self.hang.as_ref().map(|(_, _, scene)| scene.clone())
-        } else if hangs && waiting.is_some() && matches!(self.camera, Camera::Home) && let Some(Card::Next(scene)) = &self.projector.card {
-            self.lift.get_or_insert(now);
-            Some(scene.clone())
-        } else {
-            self.hang = None;
-            self.lift = None;
-            None
-        };
-        let poster = announced.and_then(|scene| {
-            let token = scene.upcoming()?.token;
-            if self.hang.as_ref().is_none_or(|(hung, _, _)| *hung != token) {
-                self.hang = Some((token, now, scene.clone()));
-                self.lift = None;
-            } else if let Some((_, _, hung)) = &mut self.hang {
-                // Artwork can arrive after the poster.
-                *hung = scene.clone();
-            }
-            let seconds = match &scene.next {
-                Some(next) => {
-                    // The live reel change follows the playhead, also through a pause.
-                    let hoisting = if next.during_credits { hoisting } else {
-                        next.seconds == 0 || scene.next_started.is_some_and(|at| at.elapsed().as_secs_f32() >= pairing::HOIST_AT)
-                    };
-                    if hoisting {
-                        self.lift.get_or_insert(now);
-                    }
-                    u32::from(next.seconds)
-                }
-                // Final credits change the reel as they roll. Otherwise the
-                // ten-second change follows the last frame.
+        // Project only in the wide shot or during the separate reel change.
+        // A cancelled offer fades over the live credits without restarting.
+        let wide = credits && matches!(self.camera, Camera::Projected);
+        let intermission = !live && self.scene.next.as_ref().is_some_and(|n| !n.during_credits);
+        let loading_next = waiting.is_some() && matches!(self.camera, Camera::Home)
+            && matches!(self.projector.card, Some(Card::Next(_)));
+        let projection = if (wide || intermission || loading_next) && pairing::has_room(w, h) {
+            let announced = ((wide || intermission) && self.scene.upcoming().is_some()).then_some(&self.scene);
+            let seconds = match &self.scene.next {
+                Some(next) => u32::from(next.seconds),
                 None => {
+                    // With a stinger, the reel change starts after the last frame.
                     let terminal = cues.credits.iter().any(|&(a, b)| a <= state.position && b >= state.duration);
                     (state.duration - state.position).clamp(0., 5989.).ceil() as u32 + if terminal { 0 } else { 10 }
                 }
             };
-            let since = |at: Instant| now.duration_since(at).as_secs_f32();
-            let poster = pairing::Poster {
-                hung: if reduced { pairing::SETTLED } else { since(self.hang.as_ref()?.1) },
-                lifting: self.lift.map(since),
-                seconds,
-                scene,
+            let now = Instant::now();
+            let reel_time = if intermission {
+                self.scene.next_started.map(|at| now.saturating_duration_since(at).as_secs_f32())
+            } else {
+                exchange
             };
-            (!poster.gone()).then_some(poster)
-        });
-        if let Some(poster) = &poster {
-            if poster.moving() {
+            self.ghost_light.frame(now, announced, seconds, reel_time, reduced)
+        } else {
+            self.ghost_light = pairing::GhostLight::default();
+            None
+        };
+        if let Some(projection) = &projection {
+            if projection.moving {
                 window.request_animation_frame();
             }
-            for art in poster.scene.images.values() {
+            for art in projection.scene.images.values() {
                 if !self.painted_art.iter().any(|seen| Arc::ptr_eq(seen, art)) {
                     self.painted_art.push(art.clone());
                 }
@@ -1124,7 +1084,7 @@ impl Render for PlayerView {
         // Retire textures only after the final frame of the retreat.
         self.painted_art.retain(|image| {
             let present = scene.images.values().any(|next| Arc::ptr_eq(next, image))
-                || poster.as_ref().is_some_and(|p| p.scene.images.values().any(|next| Arc::ptr_eq(next, image)))
+                || projection.as_ref().is_some_and(|p| p.scene.images.values().any(|next| Arc::ptr_eq(next, image)))
                 || ((shot.is_some() || waiting.is_some() && !live)
                     && matches!(self.projector.card, Some(Card::Next(_))));
             if !present {
@@ -1192,7 +1152,7 @@ impl Render for PlayerView {
             self.projector.card = home_card();
         }
         let project = |content| match shot {
-            Some(s) => s.compose(content, self.projector.card.as_ref(), poster.as_ref(), exchange),
+            Some(s) => s.compose(window, content, self.projector.card.as_ref(), projection.as_ref(), exchange),
             None => content,
         };
         let stage = match (picture, &self.error, shared) {
@@ -1216,7 +1176,7 @@ impl Render for PlayerView {
             }
             _ if self.scene.next.is_some() => {
                 self.painted_art = self.scene.images.values().cloned().collect();
-                stage.child(self.projector.render(window, Card::Next(self.scene.clone()), reduced, poster.as_ref()))
+                stage.child(self.projector.render(window, Card::Next(self.scene.clone()), reduced, projection.as_ref()))
             }
             _ if let Some((title, status)) = waiting => {
                 if matches!(self.camera, Camera::Home) && let Some(Card::Next(scene)) = &self.projector.card {
@@ -1226,7 +1186,7 @@ impl Render for PlayerView {
                         // Explicit Play now skips the remainder of the exchange.
                         starting.next_started = None;
                     }
-                    stage.child(self.projector.render(window, Card::Next(Arc::new(starting)), reduced, poster.as_ref()))
+                    stage.child(self.projector.render(window, Card::Next(Arc::new(starting)), reduced, projection.as_ref()))
                 } else if matches!(self.camera, Camera::Home) {
                     stage.child(self.projector.render(window, Card::Waiting { title: title.to_owned(), status }, reduced, None))
                 } else {
