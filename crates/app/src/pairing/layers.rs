@@ -1,7 +1,7 @@
 //! Multiplane artwork. The clean auditorium fills the space revealed behind
 //! the original machine. Cut the silhouettes once, never on a playback frame.
 use super::{
-    Card, HEIGHT, LIT, Layout, Projection, WIDTH,
+    Card, HEIGHT, LIT, Layout, Projection, Reels, WIDTH,
     camera::{Plane, Shot},
     exchange, exchange_time, plate,
 };
@@ -194,7 +194,7 @@ fn sprite(art: &Arc<RenderImage>, plane: Plane, x: f32, y: f32) -> impl IntoElem
 }
 
 impl Shot {
-    pub fn compose(self, window: &gpui::Window, content: Div, card: Option<&Card>, projection: Option<&Projection>, live_exchange: Option<f32>) -> Div {
+    pub fn compose(self, window: &gpui::Window, content: Div, card: Option<&Card>, projection: Option<&Projection>, live_exchange: Option<f32>, reels: Reels) -> Div {
         let l = &*LAYERS;
         let room = self.room;
         let booth = self.booth;
@@ -309,9 +309,9 @@ impl Shot {
                     d.child(img(LIT.clone()).absolute().size_full().opacity(self.plate))
                 });
             let foreground = if let Some(elapsed) = exchange_time {
-                layout.exchange(foreground, elapsed, self.plate)
+                layout.exchange(foreground, elapsed, self.plate, reels)
             } else {
-                layout.transport(foreground, true)
+                layout.transport(foreground, true, reels)
             };
             let foreground = layout.beam(foreground, self.plate);
             stage = stage.child(foreground.when(self.ink > 0., |d| {

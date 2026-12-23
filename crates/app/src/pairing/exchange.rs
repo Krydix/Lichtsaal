@@ -31,6 +31,36 @@ pub(super) fn reel_lifted(elapsed: f32) -> bool {
     Threader::at(elapsed).detached
 }
 
+/// The film path outlives a single scene. The idle transport runs on the
+/// compositor clock, so a reel change takes over at the distance reached
+/// there, and the idle transport continues from where the change stopped.
+#[derive(Clone, Copy, Default)]
+pub struct Reels {
+    /// Film distance of the idle transport ahead of the compositor clock.
+    pub(super) offset: f64,
+    /// Distance before the change began, and the last time drawn in it.
+    change: Option<(f64, f32)>,
+}
+
+impl Reels {
+    pub(super) fn follow(&mut self, clock: f64, exchange: Option<f32>) {
+        let run = |t| f64::from(Pose::at(t).distance);
+        match (exchange, self.change) {
+            (Some(t), None) => self.change = Some((clock + self.offset - run(t), t)),
+            (Some(t), Some((base, _))) => self.change = Some((base, t)),
+            (None, Some((base, t))) => {
+                self.offset = base + run(t) - clock;
+                self.change = None;
+            }
+            (None, None) => {}
+        }
+    }
+
+    fn base(self) -> f64 {
+        self.change.map_or(self.offset, |(base, _)| base)
+    }
+}
+
 /// The player reports its position with each film frame at best. Run between
 /// those reports, and lean towards them instead of stepping.
 #[derive(Default)]
@@ -54,6 +84,14 @@ impl ReelClock {
         self.0 = time.map(|time| (now, time));
         time
     }
+}
+
+pub(super) fn turn(distance: f64, roll: f32) -> f32 {
+    (distance / f64::from(roll)).rem_euclid(std::f64::consts::TAU) as f32
+}
+
+pub(super) fn pitch(distance: f64) -> f32 {
+    (distance.rem_euclid(f64::from(PITCH)) / f64::from(PITCH)) as f32
 }
 
 fn ease(t: f32, from: f32, to: f32) -> f32 {
@@ -178,7 +216,7 @@ impl Pose {
 impl Layout {
     /// `plate` is the opacity of the lit plate under the machine. The empty
     /// spindle patch is cut from that plate, so it fades with it.
-    pub(super) fn exchange(self, mut stage: Div, t: f32, plate: f32) -> Div {
+    pub(super) fn exchange(self, mut stage: Div, t: f32, plate: f32, reels: Reels) -> Div {
         let u = self.0;
         let pose = Pose::at(t);
         let feed = Threader::at(t);
@@ -225,14 +263,15 @@ impl Layout {
                 .child(disc(p, r * 0.10, 0xa0a0a0))
         };
         let reel = include_bytes!("reel.svg");
-        let travel = pose.distance + feed.take_up;
+        let distance = reels.base() + f64::from(pose.distance);
+        let travel = distance + f64::from(feed.take_up);
         stage = stage
-            .child(self.strip(&TAKE_UP, false, (travel % PITCH) / PITCH))
+            .child(self.strip(&TAKE_UP, false, pitch(travel)))
             .child(part(
                 reel,
                 (409., 363.),
                 150.,
-                travel / TAKE_UP.roll,
+                turn(travel, TAKE_UP.roll),
                 0x0d0d0d,
             ));
         let center = if pose.carried { pose.wrist } else { HUB };
@@ -289,7 +328,7 @@ impl Layout {
                 0x333333,
             ));
         } else {
-            stage = stage.child(self.strip(&SUPPLY, false, (pose.distance % PITCH) / PITCH));
+            stage = stage.child(self.strip(&SUPPLY, false, pitch(distance)));
         }
         let twist = if pose.new {
             0.
@@ -301,7 +340,7 @@ impl Layout {
                 reel,
                 center,
                 232.,
-                pose.distance / SUPPLY.roll + twist,
+                turn(distance, SUPPLY.roll) + twist,
                 0x0d0d0d,
             ))
             .child(disc(center, 10., 0x303030))
@@ -381,6 +420,33 @@ impl Layout {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn reels_never_jump_into_or_out_of_a_change() {
+        let mut reels = Reels::default();
+        let idle = |reels: &Reels, clock: f64| clock + reels.offset;
+        let clock = 98_765.4;
+        let before = idle(&reels, clock);
+        // An offer can also begin late in the change, after a seek.
+        for t in [0., 4.2] {
+            reels.follow(clock, Some(t));
+            assert!((reels.base() + f64::from(Pose::at(t).distance) - before).abs() < 0.001);
+            reels.follow(clock, None);
+            assert!((idle(&reels, clock) - before).abs() < 0.001);
+        }
+        reels.follow(clock, Some(0.));
+        reels.follow(clock + 480., Some(4.));
+        let stopped = reels.base() + f64::from(Pose::at(4.).distance);
+        reels.follow(clock + 480., None);
+        assert!((idle(&reels, clock + 480.) - stopped).abs() < 0.001);
+        // Once released, the reels run at full speed again.
+        assert!((idle(&reels, clock + 600.) - stopped - 120.).abs() < 0.001);
+        for roll in [SUPPLY.roll, TAKE_UP.roll] {
+            let (a, b) = (turn(before, roll), turn(before + 1., roll));
+            let moved = (b - a + PI).rem_euclid(2. * PI) - PI;
+            assert!((moved - 1. / roll).abs() < 0.001);
+        }
+    }
 
     #[test]
     fn reel_clock_runs_between_reports_and_follows_pause_and_seek() {

@@ -1170,8 +1170,11 @@ impl Render for PlayerView {
         if returning && shot.is_some_and(|s| s.ink > 0.) {
             self.projector.card = home_card();
         }
+        if shot.is_some() {
+            self.projector.follow(exchange);
+        }
         let project = |content| match shot {
-            Some(s) => s.compose(window, content, self.projector.card.as_ref(), projection.as_ref(), exchange),
+            Some(s) => s.compose(window, content, self.projector.card.as_ref(), projection.as_ref(), exchange, self.projector.reels),
             None => content,
         };
         let stage = match (picture, &self.error, shared) {

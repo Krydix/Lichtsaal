@@ -5,7 +5,7 @@ mod ghost_light;
 mod intermission;
 mod layers;
 pub use camera::{Camera, View};
-pub use exchange::ReelClock;
+pub use exchange::{ReelClock, Reels};
 pub use ghost_light::{GhostLight, Projection, develop};
 pub use layers::{grain, prepare};
 
@@ -24,7 +24,7 @@ use gpui::{
     prelude::*, px, radians, rgb, size, svg,
 };
 use std::f32::consts::TAU;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 const WIDTH: f32 = 1672.;
@@ -37,6 +37,18 @@ const FILM_SPEED: f32 = 120.;
 const PITCH: f32 = 14.;
 // The idle scene only moves sprites, without drawing the view again.
 const IDLE_FPS: f32 = 60.;
+
+static CLOCK: OnceLock<Instant> = OnceLock::new();
+
+/// Call right after creating the application. GPUI starts its animation clock
+/// there, and this one has to agree with it when a reel change takes over.
+pub fn start_clock() {
+    CLOCK.get_or_init(Instant::now);
+}
+
+fn film_clock() -> f64 {
+    CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64() * f64::from(FILM_SPEED)
+}
 
 struct FilmRun {
     // First visible point outside the winding, then the guide wheel center.
@@ -79,6 +91,7 @@ pub struct Projector {
     started: Option<Instant>,
     finished: bool,
     pub card: Option<Card>,
+    pub reels: Reels,
 }
 
 fn plate(bytes: &[u8]) -> Arc<RenderImage> {
@@ -225,12 +238,14 @@ impl Layout {
         }
     }
 
-    fn transport(self, stage: Div, motion: bool) -> Div {
+    fn transport(self, stage: Div, motion: bool, reels: Reels) -> Div {
+        let pitch = exchange::pitch(reels.offset);
+        let turn = |roll| exchange::turn(reels.offset, roll);
         stage
-            .child(self.strip(&SUPPLY, motion, 0.))
-            .child(self.strip(&TAKE_UP, motion, 0.))
-            .child(self.reel((221., 321.), 116., SUPPLY.roll, motion, 0.))
-            .child(self.reel((409., 363.), 75., TAKE_UP.roll, motion, 0.))
+            .child(self.strip(&SUPPLY, motion, pitch))
+            .child(self.strip(&TAKE_UP, motion, pitch))
+            .child(self.reel((221., 321.), 116., SUPPLY.roll, motion, turn(SUPPLY.roll)))
+            .child(self.reel((409., 363.), 75., TAKE_UP.roll, motion, turn(TAKE_UP.roll)))
     }
 
     fn beam(self, stage: Div, exposure: f32) -> Div {
@@ -337,6 +352,12 @@ impl Layout {
 }
 
 impl Projector {
+    /// Carries the film across the camera shot, where the video position can
+    /// drive the reel change instead of a card.
+    pub fn follow(&mut self, live_exchange: Option<f32>) {
+        self.reels.follow(film_clock(), exchange_time(live_exchange, self.card.as_ref()));
+    }
+
     pub fn skip_intro(&mut self) {
         self.finished = true;
     }
@@ -407,11 +428,13 @@ impl Projector {
                 d.child(img(DARK.clone()).absolute().size_full())
             })
             .child(img(LIT.clone()).absolute().size_full().opacity(exposure));
-        let stage = if motion && let Some(elapsed) = card.exchange_time() {
+        let elapsed = card.exchange_time().filter(|_| motion);
+        self.reels.follow(film_clock(), elapsed);
+        let stage = if let Some(elapsed) = elapsed {
             window.request_animation_frame();
-            layout.exchange(stage, elapsed, 1.)
+            layout.exchange(stage, elapsed, 1., self.reels)
         } else {
-            layout.transport(stage, motion)
+            layout.transport(stage, motion, self.reels)
         };
         let stage = layout.beam(stage, if motion && frame >= 8 { 1. } else { 0. });
         if frame < READY {
