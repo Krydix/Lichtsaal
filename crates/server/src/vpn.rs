@@ -6,6 +6,7 @@
 //! "gate closed" means "no socket exists", not "please do not send".
 
 use std::{
+    net::Ipv4Addr,
     path::PathBuf,
     sync::{
         Arc,
@@ -32,6 +33,24 @@ use vpnnet::{HttpClient, SharedNet};
 mod storage;
 
 const IP_ECHO_SERVICES: &[&str] = &["https://api.ipify.org", "https://icanhazip.com", "https://ifconfig.me/ip"];
+const TRACE: &str = "https://www.cloudflare.com/cdn-cgi/trace";
+
+fn parse_exit(body: &str, trace: bool) -> Result<(Ipv4Addr, Option<String>)> {
+    let field = |key| body.lines().find_map(|line| line.strip_prefix(key));
+    let ip = if trace { field("ip=").unwrap_or_default() } else { body.trim() };
+    let country = field("loc=")
+        .filter(|s| trace && s.len() == 2 && s.bytes().all(|c| c.is_ascii_uppercase()) && *s != "XX")
+        .map(str::to_owned);
+    Ok((ip.parse().context("Expected an IPv4 address")?, country))
+}
+
+fn check_exit(direct: Ipv4Addr, exit: Ipv4Addr) -> Result<()> {
+    if direct == exit {
+        bail!("The VPN exit matches your normal address. Try another VPN server.");
+    }
+    Ok(())
+}
+
 const NORD_API: &str = "https://api.nordvpn.com";
 const RECHECK_EVERY: Duration = Duration::from_secs(300);
 const RECOVERY_GRACE: Duration = Duration::from_secs(25);
@@ -66,6 +85,7 @@ pub struct VpnStatus {
     pub gate_open: bool,
     pub reason: String,
     pub server: String,
+    pub exit_country: Option<String>,
     pub tunnel_ip: Option<String>,
     pub direct_ip: Option<String>,
     pub last_handshake_secs: Option<u64>,
@@ -99,6 +119,7 @@ struct View {
     server: String,
     tunnel_ip: Option<String>,
     direct_ip: Option<String>,
+    exit_country: Option<String>,
     verified_at: Option<Instant>,
 }
 
@@ -135,6 +156,7 @@ impl VpnManager {
                 server: String::new(),
                 tunnel_ip: None,
                 direct_ip: None,
+                exit_country: None,
                 verified_at: None,
             }),
             changed: watch::channel(0).0,
@@ -181,7 +203,8 @@ impl VpnManager {
             gate_open,
             reason: if gate_open { String::new() } else { view.reason.clone() },
             server: view.server.clone(),
-            tunnel_ip: view.tunnel_ip.clone(),
+            exit_country: view.exit_country.clone().filter(|_| gate_open),
+            tunnel_ip: view.tunnel_ip.clone().filter(|_| gate_open),
             direct_ip: view.direct_ip.clone(),
             last_handshake_secs: tunnel.as_ref().and_then(|t| t.last_handshake_secs),
             rx_bytes: tunnel.as_ref().map(|t| t.rx_bytes).unwrap_or(0),
@@ -195,9 +218,6 @@ impl VpnManager {
             let mut view = self.inner.view.lock();
             view.phase = phase;
             view.reason = reason.into();
-            if phase != Phase::Protected {
-                view.verified_at = None;
-            }
         }
         self.inner.changed.send_modify(|generation| *generation += 1);
     }
@@ -211,6 +231,12 @@ impl VpnManager {
         let mut current = self.inner.stored.lock();
         storage::save(&self.inner.path, stored.as_ref())?;
         *current = stored;
+        {
+            let mut view = self.inner.view.lock();
+            view.verified_at = None;
+            view.direct_ip = None;
+            view.server.clear();
+        }
         self.inner.epoch.fetch_add(1, Ordering::SeqCst);
         self.close_tunnel();
         self.set(Phase::Connecting, "Applying the new VPN settings.");
@@ -343,52 +369,72 @@ impl VpnManager {
         }
     }
 
-    async fn direct_ip(&self) -> Option<String> {
-        for service in IP_ECHO_SERVICES {
-            if let Ok(response) = self.inner.direct.get(*service).send().await
-                && let Ok(text) = response.text().await
-                && let Ok(ip) = text.trim().parse::<std::net::IpAddr>()
-            {
-                return Some(ip.to_string());
-            }
+    fn progress(&self, message: String) {
+        let mut view = self.inner.view.lock();
+        if matches!(view.phase, Phase::Verifying | Phase::Reconnecting) {
+            view.reason = message;
         }
-        None
     }
 
-    async fn tunnel_ip(net: &SharedNet) -> Result<String> {
+    async fn direct_ip(&self) -> Result<Ipv4Addr> {
+        let mut last = anyhow!("No address service answered");
+        for service in IP_ECHO_SERVICES {
+            let result = async {
+                let text = self.inner.direct.get(*service).send().await?.error_for_status()?.text().await?;
+                Ok::<_, anyhow::Error>(text.trim().parse::<Ipv4Addr>()?)
+            }.await;
+            match result {
+                Ok(ip) => return Ok(ip),
+                Err(e) => {
+                    last = e;
+                    self.progress(format!("Normal connection check failed at {service} ({last}). Trying another service."));
+                }
+            }
+        }
+        Err(last.context("Could not check your normal IPv4 address"))
+    }
+
+    async fn tunnel_ip(&self, net: &SharedNet) -> Result<(Ipv4Addr, Option<String>)> {
         let http = HttpClient::new(net.clone()).with_timeout(Duration::from_secs(10)).with_max_body(4096);
-        let mut last = anyhow!("no address service answered through the tunnel");
-        for service in IP_ECHO_SERVICES {
-            match http.get(service).await {
-                Ok(response) => match response.text().trim().parse::<std::net::IpAddr>() {
-                    Ok(ip) => return Ok(ip.to_string()),
-                    Err(_) => last = anyhow!("{service} returned something that is not an address"),
-                },
-                Err(error) => last = anyhow!("{error}"),
+        let mut last = anyhow!("No address service answered");
+        // Country is optional. Only the tunnel contacts the trace endpoint.
+        for service in std::iter::once(TRACE).chain(IP_ECHO_SERVICES.iter().copied()) {
+            let result = async {
+                let response = http.get(service).await?.ok()?;
+                parse_exit(&response.text(), service == TRACE)
+            }.await;
+            match result {
+                Ok(exit) => return Ok(exit),
+                Err(e) => {
+                    last = e;
+                    self.progress(format!("VPN check failed at {service} ({last}). Trying another service."));
+                }
             }
         }
-        Err(last)
+        Err(last.context("Could not check the VPN exit address"))
     }
 
-    /// Proves that traffic leaving through the tunnel exits somewhere other
-    /// than this machine's own connection. Fails closed.
-    async fn verify(&self, net: &SharedNet) -> Result<()> {
-        let (tunnel_ip, direct_ip) = tokio::join!(Self::tunnel_ip(net), self.direct_ip());
-        let tunnel_ip = tunnel_ip.context("The VPN tunnel is up but carries no traffic")?;
-        {
-            let mut view = self.inner.view.lock();
-            view.tunnel_ip = Some(tunnel_ip.clone());
-            if direct_ip.is_some() {
-                view.direct_ip = direct_ip.clone();
-            }
+    async fn verify(&self, net: &SharedNet, epoch: u64) -> Result<()> {
+        let tunnel = async {
+            let exit = self.tunnel_ip(net).await?;
+            self.progress("VPN exit received. Waiting for your normal IPv4 address.".into());
+            Ok::<_, anyhow::Error>(exit)
+        };
+        let normal = async {
+            let ip = self.direct_ip().await?;
+            self.progress("Normal address received. Waiting for the VPN exit address.".into());
+            Ok::<_, anyhow::Error>(ip)
+        };
+        let ((exit, country), direct) = tokio::try_join!(tunnel, normal)?;
+        check_exit(direct, exit)?;
+        let mut view = self.inner.view.lock();
+        if self.inner.epoch.load(Ordering::SeqCst) != epoch {
+            bail!("VPN settings changed during verification");
         }
-        match direct_ip {
-            Some(direct) if direct == tunnel_ip => {
-                bail!("The VPN exit address is the same as your normal address, so it would not hide downloads.")
-            }
-            Some(_) => Ok(()),
-            None => bail!("Could not determine your normal public address to compare against the VPN exit."),
-        }
+        view.tunnel_ip = Some(exit.to_string());
+        view.exit_country = country;
+        view.direct_ip = Some(direct.to_string());
+        Ok(())
     }
 
     async fn run(self) {
@@ -408,7 +454,7 @@ impl VpnManager {
                 Ok(()) => backoff = Duration::from_secs(3),
                 Err(error) => {
                     self.close_tunnel();
-                    self.set(Phase::Error, format!("{error:#}"));
+                    self.set(Phase::Error, format!("{error:#}. Retrying in {}s.", backoff.as_secs()));
                     tracing::warn!(error = %format!("{error:#}"), "VPN is not protected; downloads stay blocked");
                     tokio::select! {
                         _ = self.inner.kick.notified() => backoff = Duration::from_secs(3),
@@ -425,15 +471,18 @@ impl VpnManager {
         let superseded = || self.inner.epoch.load(Ordering::SeqCst) != epoch;
         let mut last = anyhow!("no VPN server is available");
         let mut connected = None;
-        for (label, config) in self.candidates(stored).await? {
+        let candidates = self.candidates(stored).await?;
+        let count = candidates.len();
+        for (index, (label, config)) in candidates.into_iter().enumerate() {
             if superseded() { return Ok(()); }
             self.inner.view.lock().server = label.clone();
-            self.set(Phase::Connecting, "Connecting to the VPN.");
+            let attempt = format!("Server {} of {count}", index + 1);
+            self.set(Phase::Connecting, format!("{attempt} · Waiting for a WireGuard handshake."));
             match Tunnel::connect(&config).await {
                 Ok(tunnel) => {
                     if superseded() { return Ok(()); }
-                    self.set(Phase::Verifying, "Checking that the VPN hides your address.");
-                    if let Err(error) = self.verify(&tunnel.net()).await {
+                    self.set(Phase::Verifying, format!("{attempt} · Comparing normal and VPN IPv4 addresses."));
+                    if let Err(error) = self.verify(&tunnel.net(), epoch).await {
                         last = error.context(format!("server {label}"));
                         continue;
                     }
@@ -475,18 +524,19 @@ impl VpnManager {
                     if !recovered {
                         bail!("The VPN server stopped answering.");
                     }
-                    self.verify(&net).await?;
+                    self.set(Phase::Reconnecting, "Handshake restored. Checking both IPv4 addresses.");
+                    self.verify(&net, epoch).await?;
                     if superseded() { return Ok(()); }
                     self.inner.view.lock().verified_at = Some(Instant::now());
                     self.set(Phase::Protected, "");
                 }
                 _ = recheck.tick() => {
-                    if let Err(error) = self.verify(&net).await {
+                    if let Err(error) = self.verify(&net, epoch).await {
                         // Close the gate while the check is repeated: one failed lookup may be a
                         // hiccup, but downloads must not run on an unproven tunnel meanwhile.
-                        self.set(Phase::Reconnecting, "Checking the VPN again. Downloads are paused until it is confirmed.");
+                        self.set(Phase::Reconnecting, format!("{error:#} · Checking again in 5s."));
                         tokio::time::sleep(Duration::from_secs(5)).await;
-                        self.verify(&net).await.map_err(|_| error)?;
+                        self.verify(&net, epoch).await?;
                         if superseded() {
                             return Ok(());
                         }
@@ -562,6 +612,41 @@ async fn reconnect_route(State(vpn): State<VpnManager>) -> Json<VpnStatus> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn exit_checks_require_distinct_ipv4_addresses_and_country_is_optional() {
+        let (ip, country) = parse_exit("ip=203.0.113.1\nloc=DE\n", true).unwrap();
+        assert_eq!(country.as_deref(), Some("DE"));
+        assert!(check_exit(ip, ip).is_err());
+        let (other, country) = parse_exit("198.51.100.1\n", false).unwrap();
+        assert!(country.is_none());
+        assert!(check_exit(ip, other).is_ok());
+        assert!(parse_exit("ip=::1", true).is_err());
+        assert!(parse_exit("loc=DE", true).is_err());
+        assert!(parse_exit("ip=203.0.113.1\nloc=invalid", true).unwrap().1.is_none());
+    }
+
+    #[tokio::test]
+    async fn paused_status_retains_check_age_but_hides_exit_and_blocks_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let vpn = VpnManager::start(dir.path().into()).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        {
+            let mut view = vpn.inner.view.lock();
+            view.verified_at = Some(Instant::now());
+            view.exit_country = Some("DE".into());
+            view.tunnel_ip = Some("203.0.113.1".into());
+        }
+        vpn.set(Phase::Reconnecting, "Waiting");
+        vpn.progress("Waiting for the VPN exit address.".into());
+        let status = vpn.status();
+        assert!(status.verified_secs_ago.is_some());
+        assert_eq!(status.reason, "Waiting for the VPN exit address.");
+        assert!(status.exit_country.is_none() && status.tunnel_ip.is_none());
+        assert!(!status.gate_open && vpn.net().is_none());
+        vpn.clear().unwrap();
+        assert!(vpn.status().verified_secs_ago.is_none());
+    }
+
     #[tokio::test]
     async fn gate_is_closed_without_configuration_and_rejects_bad_configs() {
         let dir = tempfile::tempdir().unwrap();
@@ -589,7 +674,7 @@ mod tests {
         assert_eq!(profiles[1].0,"second.example:51820");
         assert!(vpn.net().is_none());
         let Json(status) = status_route(State(vpn),Some(axum::Extension(Remote))).await;
-        for key in ["directIp","tunnelIp","server","provider"] { assert!(status.get(key).is_none()); }
+        for key in ["directIp","tunnelIp","exitCountry","verifiedSecsAgo","server","provider"] { assert!(status.get(key).is_none()); }
     }
 
     #[tokio::test]

@@ -365,10 +365,19 @@ impl Ui<'_, '_> {
         let mut network = group("Download VPN")
             .child(self.label("Only downloads and release searches use this tunnel. Playback and YouTube use your regular connection."))
             .child(self.label(if vpn["gateOpen"] == true {
-                format!("Verified · {} · {}", text(vpn, "server"), text(vpn, "tunnelIp"))
+                let country = vpn["exitCountry"].as_str().map(|code| format!(" · Exit country {code}")).unwrap_or_default();
+                format!("Verified · {} · {}{country}", text(vpn, "server"), text(vpn, "tunnelIp"))
             } else {
                 format!("Downloads paused · {}", text(vpn, "reason"))
             }));
+        if let Some(seconds) = vpn["verifiedSecsAgo"].as_u64() {
+            let age = match seconds {
+                0..=59 => format!("{seconds}s"),
+                60..=3599 => format!("{}m {}s", seconds / 60, seconds % 60),
+                _ => format!("{}h {}m", seconds / 3600, seconds / 60 % 60),
+            };
+            network = network.child(self.label(format!("Last successful check · {age} ago")));
+        }
         if vpn["configured"] == true {
             network = network.child(
                 row()

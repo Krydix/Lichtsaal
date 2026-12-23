@@ -381,14 +381,17 @@ mod tests {
         };
         let server = Tunnel::start(&base, server_udp, None).unwrap();
         let listener_net = server.net.clone();
+        let dns = listener_net.stack.udp_bind("10.9.0.1:53".parse().unwrap()).await.unwrap();
         let mut listener = listener_net.stack.tcp_bind("10.9.0.1:7000".parse().unwrap()).await.unwrap();
         let echo_udp = listener_net.stack.udp_bind("10.9.0.1:7001".parse().unwrap()).await.unwrap();
-        tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
+        let peer_task = tokio::spawn(async move {
+            let (mut stream, peer) = listener.accept().await.unwrap();
+            assert_eq!(peer.ip(), Ipv4Addr::new(10, 9, 0, 2));
             let mut payload = vec![0u8; 300_000];
             stream.read_exact(&mut payload).await.unwrap();
             stream.write_all(&payload).await.unwrap();
             stream.flush().await.unwrap();
+            stream
         });
         tokio::spawn(async move {
             let mut buf = [0u8; 64];
@@ -398,7 +401,20 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(2)).await;
         });
 
+        let dns_task = tokio::spawn(async move {
+            let mut query = [0u8; 512];
+            let (n, from) = dns.recv_from(&mut query).await.unwrap();
+            assert_eq!(from.ip(), Ipv4Addr::new(10, 9, 0, 2));
+            assert_eq!(&query[12..n], b"\x04peer\x07invalid\0\0\x01\0\x01");
+            let mut reply = query[..n].to_vec();
+            reply[2..4].copy_from_slice(&[0x81, 0x80]);
+            reply[7] = 1;
+            reply.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 9, 0, 1]);
+            dns.send_to(&reply, from).await.unwrap();
+            dns
+        });
         let client_config = WgConfig {
+            dns: vec![Ipv4Addr::new(10, 9, 0, 1)],
             private_key: client_secret,
             peer_public_key: server_public,
             endpoint: server_addr.to_string(),
@@ -409,7 +425,12 @@ mod tests {
         assert!(client.status().up);
         let net = client.net();
 
-        let mut stream = net.tcp_connect("10.9.0.1:7000".parse().unwrap()).await.unwrap();
+        let resolver = vpnnet::Resolver::new(net.clone());
+        let addr = resolver.resolve("peer.invalid").await.unwrap()[0];
+        let _dns = dns_task.await.unwrap();
+        assert_eq!(addr, Ipv4Addr::new(10, 9, 0, 1));
+        assert!(net.tcp_connect("[::1]:7000".parse().unwrap()).await.is_err());
+        let mut stream = net.tcp_connect(SocketAddr::new(addr.into(), 7000)).await.unwrap();
         let payload: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         let expected = payload.clone();
         let (mut reader, mut writer) = tokio::io::split(stream.as_mut());
@@ -444,8 +465,15 @@ mod tests {
         assert!(rejected.net().udp_bind().await.is_err());
 
         // Handles kept after the tunnel is gone refuse to create sockets.
+        let mut peer = peer_task.await.unwrap();
         drop(client);
+        // Existing streams may buffer writes, but cannot deliver data after teardown.
+        let _ = tokio::time::timeout(Duration::from_millis(100), stream.write_all(b"blocked")).await;
+        let received = tokio::time::timeout(Duration::from_millis(300), peer.read(&mut buf)).await;
+        assert!(!matches!(received, Ok(Ok(n)) if n > 0));
         assert!(!net.is_up());
+        assert!(net.udp_bind().await.is_err());
+        assert!(resolver.resolve("another.invalid").await.is_err());
         assert!(net.tcp_connect("10.9.0.1:7000".parse().unwrap()).await.is_err());
     }
 }

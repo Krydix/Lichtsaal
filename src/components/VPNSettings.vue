@@ -28,12 +28,16 @@
                 <span>Address seen by others</span>
                 <strong>{{ status.tunnelIp }}</strong>
             </div>
+            <div v-if="status.gateOpen && status.exitCountry">
+                <span>Estimated exit country</span>
+                <strong>{{ status.exitCountry }}</strong>
+            </div>
             <div v-if="status.directIp">
                 <span>Your real address</span>
                 <strong>{{ status.directIp }}</strong>
             </div>
-            <div v-if="status.gateOpen && status.verifiedSecsAgo != null">
-                <span>Last checked</span>
+            <div v-if="status.verifiedSecsAgo != null">
+                <span>Last successful check</span>
                 <strong>{{ ago(status.verifiedSecsAgo) }}</strong>
             </div>
         </div>
