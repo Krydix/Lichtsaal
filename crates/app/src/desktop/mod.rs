@@ -126,6 +126,8 @@ enum Action {
     InstallUpdate,
     Match(Option<String>),
     ChooseFolder(Option<FolderKind>),
+    /// Show a folder in the system's file manager.
+    Browse(PathBuf),
     EditFolder(FolderEdit),
     Theatre,
     Watch,
@@ -191,7 +193,8 @@ impl Choice {
 }
 
 struct Menu {
-    position: gpui::Point<gpui::Pixels>,
+    /// What it opens beside: a control, or the point that was pressed.
+    target: gpui::Bounds<gpui::Pixels>,
     items: Vec<Choice>,
     selected: Option<usize>,
     /// The control that opened it, which gets keyboard focus back.
@@ -832,6 +835,7 @@ impl Desktop {
                 self.guide = if self.guide == Some(index) { None } else { Some(index) };
             }
             Action::Visit(url) => cx.open_url(url),
+            Action::Browse(folder) => cx.open_with_system(&folder),
             Action::ImportVpn => self.import_vpn(cx),
             Action::Backup(restore) => self.backup(restore, cx),
             Action::LibrarySettings => {

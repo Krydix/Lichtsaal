@@ -5,12 +5,14 @@
 use super::*;
 use crate::desktop::languages;
 
+const FOLDER: &str = "M3 7h7l2 2h9v10H3z";
+
 /// Categories by the name kept in `Desktop::setup`, with their icon. The
 /// first one has no name: General, or the welcome page on a first launch.
 const TABS: [(Option<&str>, &str); 6] = [
     (None, "M4 7h9 M17 7h3 M4 17h3 M11 17h9 M13 5v4h4V5z M7 15v4h4v-4z"),
     (Some("Playback"), "M3 5h18v14H3z M10 9l5 3-5 3z"),
-    (Some("Library"), "M3 7h7l2 2h9v10H3z"),
+    (Some("Library"), FOLDER),
     (Some("YouTube"), "M2 5Q12 3 22 5v14Q12 21 2 19z M10 9l5 3-5 3z"),
     (Some("Downloads"), "M12 4v11 M7 11l5 5 5-5 M5 20h14"),
     (Some("Pair phone"), "M7 2h10v20H7z M11 18h2"),
@@ -47,6 +49,14 @@ fn ago(seconds: u64) -> String {
         _ => format!("{} days ago", seconds / 86_400),
     }
 }
+/// Names the file manager as the system does.
+const BROWSE: &str = if cfg!(target_os = "macos") {
+    "Open in Finder"
+} else if cfg!(windows) {
+    "Open in Explorer"
+} else {
+    "Open folder"
+};
 fn controls() -> Div {
     row().flex_wrap()
 }
@@ -336,6 +346,9 @@ impl Ui<'_, '_> {
                         } else {
                             self.label("Offline").text_color(self.rgb(0xff8494))
                         })
+                        .when(online, |r| {
+                            r.child(self.icon_button(FOLDER, BROWSE, Action::Browse(path.into())))
+                        })
                         .child(self.button(
                             "Remove",
                             confirm(
@@ -374,7 +387,15 @@ impl Ui<'_, '_> {
         if !overridden && !data["pending"].is_string() {
             note.push_str("\nChoose an empty folder to change it.");
         }
-        let mut rows = vec![self.setting("Downloads and imports", note, control)];
+        let mut rows = vec![self.setting(
+            "Downloads and imports",
+            note,
+            controls()
+                .when(data["managedOnline"] != false, |r| {
+                    r.child(self.button(BROWSE, Action::Browse(text(data, "managed").into())))
+                })
+                .child(control),
+        )];
         if let Some(next) = data["pending"].as_str().filter(|_| !overridden) {
             rows.push(self.note(format!("Moves to {next} after a restart, when storage is online and downloads are idle.")));
         }

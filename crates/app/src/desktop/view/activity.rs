@@ -94,7 +94,7 @@ pub(super) fn tip(control: Stateful<Div>, words: impl Into<gpui::SharedString>) 
 
 impl Ui<'_, '_> {
     /// A square button that shows only an icon; the words appear on hover.
-    fn icon_button(&self, path: &str, words: &'static str, action: Action) -> Stateful<Div> {
+    pub(super) fn icon_button(&self, path: &str, words: &'static str, action: Action) -> Stateful<Div> {
         tip(
             self.click(action)
                 .flex_none()

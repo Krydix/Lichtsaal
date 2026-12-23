@@ -42,7 +42,7 @@ impl Desktop {
         items.push(Choice::new("Details", false, Action::Open(Page::Video(item.clone()))));
         items.push(Choice::new("Copy link", false, Action::CopyLink(id.into())));
         self.menu = Some(Menu {
-            position,
+            target: gpui::Bounds::new(position, Default::default()),
             items,
             selected: keyboard.then_some(0),
             opener: None,
@@ -67,7 +67,8 @@ impl Desktop {
         window.focus(&self.focus, cx);
         let current = items.iter().position(|item| item.checked).unwrap_or(0);
         let mut menu = Menu {
-            position: bounds.bottom_left() + gpui::point(gpui::px(0.), gpui::px(4.)),
+            // A control records the area inside its focus ring.
+            target: bounds.dilate(window.rem_size() * (RING / 16.)),
             items,
             selected: None,
             opener: Some(opener),
@@ -192,11 +193,16 @@ impl Ui<'_, '_> {
     }
 
     pub(super) fn menu(&self, menu: &Menu) -> Div {
+        // Open below, or above where there is more room, and scroll rather
+        // than cover the control: it shows the current choice.
+        let gap = self.window.rem_size() * 0.25;
+        let below = self.window.viewport_size().height - menu.target.bottom();
+        let room = below.max(menu.target.top()) - gap * 2.;
         let mut list = column()
             .id("menu")
             .gap(unit(2.))
             .w(unit(MENU))
-            .max_h(unit(340.))
+            .max_h(room.min(self.window.rem_size() * (340. / 16.)))
             .overflow_y_scroll()
             .track_scroll(&menu.scroll)
             .p_1()
@@ -241,8 +247,9 @@ impl Ui<'_, '_> {
             }))
             .child(
                 anchored()
-                    .position(menu.position)
-                    .snap_to_window_with_margin(gpui::px(8.))
+                    .attach(menu.target, gpui::Anchor::BottomLeft)
+                    .offset(gpui::point(gpui::px(0.), gap))
+                    .snap_to_window()
                     .child(list),
             )
     }

@@ -34,6 +34,8 @@ const ACCENT_HOVER: u32 = 0xff4b64;
 const GOOD: u32 = 0x35d07f;
 const INK: u32 = 0x111418;
 
+/// The border that marks keyboard focus.
+const RING: f32 = 2.;
 /// The width of a menu, and of the control in Settings that opens one.
 const MENU: f32 = 220.;
 
@@ -225,7 +227,7 @@ impl Ui<'_, '_> {
             .id(("desktop", id))
             .track_focus(&handle)
             .tab_index(id as isize + 1)
-            .border(unit(2.))
+            .border(unit(RING))
             .border_color(transparent())
             .focus_visible(|s| s.border_color(self.rgb(TEXT)))
             .child(
@@ -1307,6 +1309,10 @@ impl Ui<'_, '_> {
             );
         }
         header = header.child(spacer());
+        // A saved setting must not shift the page under the pointer.
+        if section == Settings && self.page.busy {
+            header = header.child(self.label("Working…"));
+        }
         let settings = matches!(loc.page, Page::Main(Settings));
         if settings && d.welcome {
             header = header
@@ -1405,7 +1411,7 @@ impl Ui<'_, '_> {
                     .child(self.button("Cancel", Action::Dismiss))
                     .child(self.primary("Confirm", action.clone())),
             );
-        } else if self.page.busy || (self.page.loading && self.page.data.is_null()) {
+        } else if (self.page.busy && section != Settings) || (self.page.loading && self.page.data.is_null()) {
             main = main.child(self.label(if self.page.busy { "Working…" } else { "Loading…" }));
         } else if !self.page.message.is_empty() {
             main = main.child(
