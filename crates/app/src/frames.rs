@@ -112,7 +112,12 @@ pub fn start(player: Player, projecting: Arc<AtomicBool>, diagnostics: Diagnosti
     player.enable_video(move || {
         let _ = wake.try_send(());
     })?;
-    player.on_event(move |_| {
+    let failure = Arc::new(std::sync::Mutex::new(None));
+    let failed = failure.clone();
+    player.on_event(move |event| {
+        if let player::PlayerEvent::Failed(reason) = event {
+            *failed.lock().unwrap() = Some(format!("This video could not be played ({reason})."));
+        }
         let _ = events.try_send(());
     });
     let (send, receive) = watch::channel(Update::default());
@@ -129,6 +134,10 @@ pub fn start(player: Player, projecting: Arc<AtomicBool>, diagnostics: Diagnosti
             let state = player.playback();
             let size = (state.width.clamp(0, 7680) as usize, state.height.clamp(0, 4320) as usize);
             let mut changed = state != update.state;
+            if let Some(reason) = failure.lock().unwrap().take() {
+                update.error = Some(reason);
+                changed = true;
+            }
             if !state.active || state.paused || state.buffering { metrics = None; }
             if !state.active || size.0 == 0 || size.1 == 0 {
                 if !state.active {

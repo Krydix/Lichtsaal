@@ -127,7 +127,7 @@ impl Inner {
             "managed-{:x}",
             Sha256::digest(self.library_dir.as_os_str().as_encoded_bytes())
         );
-        let mut own = self.snapshot(&managed_id, library.managed_online, || {
+        let mut own = self.snapshot(&managed_id, &self.library_dir, &mut library.managed_online, || {
             let mut items = Library::default();
             let movies = self.library_dir.join(&self.movies_folder);
             let series = self.library_dir.join(&self.series_folder);
@@ -144,8 +144,8 @@ impl Inner {
         for source in folders.sources {
             let path = &source.path;
             let prefix = source.prefix();
-            let online = path.canonicalize().is_ok_and(|p| p == *path) && fs::read_dir(path).is_ok();
-            let mut part = self.snapshot(&prefix, online, || {
+            let mut online = path.canonicalize().is_ok_and(|p| p == *path) && fs::read_dir(path).is_ok();
+            let mut part = self.snapshot(&prefix, path, &mut online, || {
                 let mut part = Library::default();
                 match source.kind {
                     FolderKind::Movies => part.movies = scan_movies(path, path, path),
@@ -186,16 +186,20 @@ impl Inner {
         Ok(assign_library_ids(library))
     }
 
-    fn snapshot(&self, id: &str, online: bool, scan: impl FnOnce() -> Library) -> Library {
+    fn snapshot(&self, id: &str, root: &Path, online: &mut bool, scan: impl FnOnce() -> Library) -> Library {
         let path = self.data_dir.join("library-index").join(format!("{id}.json"));
-        if !online {
-            let mut cached: Library = load_json(&path);
+        let mut cached: Library = load_json(&path);
+        // Linux leaves the empty mount point behind when a drive is gone, and
+        // its titles are only away. The same goes for a drive that came back empty.
+        let gone = || (!cached.movies.is_empty() || !cached.shows.is_empty()) && fs::read_dir(root).map_or(true, |mut entries| entries.next().is_none());
+        if !*online || gone() {
             for movie in &mut cached.movies {
                 movie.offline = true;
             }
             for show in &mut cached.shows {
                 show.offline = true;
             }
+            *online = false;
             return cached;
         }
         let items = scan();

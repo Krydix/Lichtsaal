@@ -88,10 +88,12 @@ fn main() {
     if let Some(player) = &player {
         match start_backend(player.clone()) {
             Ok((runtime, server)) => {
-                pairing_url = lichtsaal_server::network::addresses(server.addr)
-                    .into_iter()
-                    .next()
-                    .map(|url| format!("{url}/#pair={}", server.pairing.remote));
+                // Looked up again while the app runs, because the network changes.
+                let (addr, code) = (server.addr, server.pairing.remote.clone());
+                pairing_url = Some(Arc::new(move || {
+                    let url = lichtsaal_server::network::addresses(addr).into_iter().next()?;
+                    Some(format!("{url}/#pair={code}"))
+                }) as player_view::PairingUrl);
                 backend = Some((runtime, server));
             }
             Err(problem) => notice = Some(format!("{problem:#}")),

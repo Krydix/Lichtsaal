@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use bytes::Bytes;
+use futures::StreamExt;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -53,6 +54,9 @@ const WATCH_SAVE_INTERVAL: Duration = Duration::from_secs(10);
 /// A failed (or empty) metadata lookup is retried after this long.
 const METADATA_RETRY_SECONDS: u64 = 600;
 const METADATA_TIMEOUT: Duration = Duration::from_secs(20);
+/// Titles looked up at the same time.
+const METADATA_LOOKUPS: usize = 6;
+const METADATA_SAVE_INTERVAL: Duration = Duration::from_secs(15);
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(10);
 const IMAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Positions below this are not worth resuming.
@@ -104,6 +108,10 @@ pub trait VideoOutput: Send + Sync {
     }
     fn take_finished(&self) -> bool {
         false
+    }
+    /// Why the last video ended early or did not start, once.
+    fn take_failure(&self) -> Option<String> {
+        None
     }
     fn loaded(&self, _file: &Path) -> bool {
         true
@@ -1060,10 +1068,9 @@ struct Current {
     last_saved: Instant,
 }
 
-#[derive(Default)]
-struct ScanCache {
-    cached: Option<(Instant, Arc<Library>)>,
-}
+/// How long a request waits for an outdated library to be read again before
+/// it answers with what is known. Reading a big or sleeping drive takes longer.
+const SCAN_PATIENCE: Duration = Duration::from_millis(1500);
 
 struct Inner {
     http: reqwest::Client,
@@ -1073,7 +1080,9 @@ struct Inner {
     series_folder: String,
     output: Option<Arc<dyn VideoOutput>>,
     metadata_source: RwLock<Option<Arc<dyn MetadataSource>>>,
-    scan: tokio::sync::Mutex<ScanCache>,
+    cached: Mutex<Option<(Instant, Arc<Library>)>>,
+    /// One disk walk at a time.
+    scan: tokio::sync::Mutex<()>,
     // Lock order: `current`, then `watch`, then `metadata`.
     current: Mutex<Option<Current>>,
     watch: Mutex<WatchFile>,
@@ -1102,7 +1111,8 @@ impl LocalPlayer {
                 series_folder: config.series_folder,
                 output: config.output,
                 metadata_source: RwLock::new(config.metadata),
-                scan: tokio::sync::Mutex::new(ScanCache::default()),
+                cached: Mutex::new(None),
+                scan: tokio::sync::Mutex::new(()),
                 current: Mutex::new(None),
                 watch: Mutex::new(watch),
                 metadata: Mutex::new(metadata),
@@ -1133,6 +1143,9 @@ impl LocalPlayer {
     }
     pub fn take_finished(&self) -> bool {
         self.inner.output.as_ref().is_some_and(|o| o.take_finished())
+    }
+    pub fn take_failure(&self) -> Option<String> {
+        self.inner.output.as_ref()?.take_failure()
     }
     /// Only hand the analyser paths we would allow the player to open.
     pub(crate) async fn analysis_files(&self, episode: bool, id: i64) -> Option<(PathBuf, Option<PathBuf>)> {
@@ -1201,19 +1214,39 @@ impl Inner {
     }
 
     async fn library(self: &Arc<Self>) -> Result<Arc<Library>> {
-        // Coalesce concurrent movie, series and catalog requests into one disk walk.
-        let mut cache = self.scan.lock().await;
-        if let Some((at, library)) = &cache.cached
+        let known = self.cached.lock().clone();
+        if let Some((at, library)) = &known
             && at.elapsed() < library.ttl()
         {
             return Ok(library.clone());
         }
+        // The walk goes on when nobody waits for it any more.
+        let asked = Instant::now();
+        let inner = self.clone();
+        let walk = tokio::spawn(async move { inner.walk(asked).await });
+        let Some((_, known)) = known else { return walk.await? };
+        match tokio::time::timeout(SCAN_PATIENCE, walk).await {
+            Ok(library) => library?,
+            Err(_) => Ok(known),
+        }
+    }
+
+    /// Coalesces concurrent movie, series and catalog requests into one disk walk.
+    async fn walk(self: &Arc<Self>, asked: Instant) -> Result<Arc<Library>> {
+        let _single = self.scan.lock().await;
+        if let Some((at, library)) = &*self.cached.lock()
+            && (*at >= asked || at.elapsed() < library.ttl())
+        {
+            return Ok(library.clone());
+        }
+        // Counts from the start: what changes during the walk may be missed.
+        let started = Instant::now();
         let inner = self.clone();
         let library = tokio::task::spawn_blocking(move || inner.scan_folders())
             .await
             .map_err(|_| anyhow!("Unable to read the library folder."))??;
         let library = Arc::new(library);
-        cache.cached = Some((Instant::now(), library.clone()));
+        *self.cached.lock() = Some((started, library.clone()));
         Ok(library)
     }
 
@@ -1266,39 +1299,51 @@ impl Inner {
         }
         let inner = self.clone();
         runtime.spawn(async move {
-            for want in wants {
-                match want {
-                    Want::Title { key, kind, name } => {
-                        let lookup = async {
-                            if name.tmdb.is_none() && name.imdb.is_none() {
-                                source.identify(kind, &name.title, name.year?).await
-                            } else {
-                                source.lookup(kind, name.tmdb.as_deref(), name.imdb.as_deref()).await
-                            }
-                        };
-                        let data = tokio::time::timeout(METADATA_TIMEOUT, lookup).await.ok().flatten();
-                        let mut cache = inner.metadata.lock();
-                        cache.pending.remove(&key);
-                        cache.file.titles.insert(key, TitleEntry { fetched_at: now_seconds(), data });
-                    }
-                    Want::Season { key, tmdb, imdb, season, .. } => {
-                        let lookup = source.season(tmdb.as_deref(), imdb.as_deref(), season);
-                        let episodes = tokio::time::timeout(METADATA_TIMEOUT, lookup).await.unwrap_or_default();
-                        let mut cache = inner.metadata.lock();
-                        cache.pending.remove(&key);
-                        match cache.file.seasons.get_mut(&key) {
-                            // A lookup that failed must not wipe the names already known.
-                            Some(known) if episodes.is_empty() => known.fetched_at = now_seconds(),
-                            _ => {
-                                cache.file.seasons.insert(key, SeasonEntry { fetched_at: now_seconds(), episodes });
-                            }
-                        }
-                    }
+            let mut lookups = futures::stream::iter(wants.into_iter().map(|want| inner.look_up(source.as_ref(), want))).buffer_unordered(METADATA_LOOKUPS);
+            // A first import takes minutes. Keep what is there in case it is cut short.
+            let mut saved = Instant::now();
+            while lookups.next().await.is_some() {
+                if saved.elapsed() >= METADATA_SAVE_INTERVAL {
+                    inner.save_metadata().await;
+                    inner.request_artwork();
+                    saved = Instant::now();
                 }
             }
+            drop(lookups);
             inner.save_metadata().await;
             inner.request_artwork();
         });
+    }
+
+    async fn look_up(&self, source: &dyn MetadataSource, want: Want) {
+        match want {
+            Want::Title { key, kind, name } => {
+                let lookup = async {
+                    if name.tmdb.is_none() && name.imdb.is_none() {
+                        source.identify(kind, &name.title, name.year?).await
+                    } else {
+                        source.lookup(kind, name.tmdb.as_deref(), name.imdb.as_deref()).await
+                    }
+                };
+                let data = tokio::time::timeout(METADATA_TIMEOUT, lookup).await.ok().flatten();
+                let mut cache = self.metadata.lock();
+                cache.pending.remove(&key);
+                cache.file.titles.insert(key, TitleEntry { fetched_at: now_seconds(), data });
+            }
+            Want::Season { key, tmdb, imdb, season, .. } => {
+                let lookup = source.season(tmdb.as_deref(), imdb.as_deref(), season);
+                let episodes = tokio::time::timeout(METADATA_TIMEOUT, lookup).await.unwrap_or_default();
+                let mut cache = self.metadata.lock();
+                cache.pending.remove(&key);
+                match cache.file.seasons.get_mut(&key) {
+                    // A lookup that failed must not wipe the names already known.
+                    Some(known) if episodes.is_empty() => known.fetched_at = now_seconds(),
+                    _ => {
+                        cache.file.seasons.insert(key, SeasonEntry { fetched_at: now_seconds(), episodes });
+                    }
+                }
+            }
+        }
     }
 
     async fn save_metadata(&self) {
@@ -1353,9 +1398,15 @@ impl Inner {
             current.settled = false;
             return (None, false);
         }
+        // A slow drive or a drive that wakes up: the output has nothing to
+        // report yet, and that must not count as being at the beginning.
+        let loading = state.duration <= 0.0 && state.position <= 0.0;
+        if state.active && loading && (current.start > 0.0 || current.position > 0.0) {
+            return (Some(current.item.clone()), false);
+        }
         if !current.settled {
             let near_start = (state.position - current.start).abs() <= SETTLE_WINDOW_SECONDS;
-            if state.active && (near_start || age >= SETTLE_AFTER) {
+            if state.active && (near_start || (age >= SETTLE_AFTER && state.position > 0.0)) {
                 current.settled = true;
             } else if !state.active && age >= START_GRACE {
                 *guard = None;
@@ -1392,7 +1443,7 @@ impl Inner {
             return false;
         }
         let (position, duration) =
-            if state.active { (state.position, state.duration) } else { (current.position, current.duration) };
+            if state.active && state.duration > 0.0 { (state.position, state.duration) } else { (current.position, current.duration) };
         self.record(&current.key, position, duration, ended);
         true
     }
@@ -1687,7 +1738,7 @@ impl Player for LocalPlayer {
     }
 
     async fn scan_library(&self) -> Result<()> {
-        self.inner.scan.lock().await.cached = None;
+        self.inner.cached.lock().take();
         self.inner.library().await?;
         Ok(())
     }

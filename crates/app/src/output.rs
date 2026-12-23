@@ -27,6 +27,9 @@ impl VideoOutput for Screen {
     fn take_finished(&self) -> bool {
         self.0.take_finished()
     }
+    fn take_failure(&self) -> Option<String> {
+        self.0.take_failure()
+    }
     fn loaded(&self, file: &std::path::Path) -> bool {
         self.0.property("path").as_deref() == file.to_str()
     }

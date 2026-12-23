@@ -232,11 +232,16 @@ pub(crate) fn clock(seconds: f64) -> String {
 
 use platform::Awake;
 
+/// Where phones find this computer right now.
+pub type PairingUrl = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+/// How often that is checked, for a laptop that changes networks.
+const ADDRESS_INTERVAL: Duration = Duration::from_secs(5);
+
 impl PlayerView {
     pub fn new(
         player: Option<Player>,
         error: Option<String>,
-        pairing_url: Option<String>,
+        pairing_url: Option<PairingUrl>,
         scene: Option<tokio::sync::watch::Receiver<crate::browse::Scene>>,
         services: Option<Services>,
         cx: &mut Context<Self>,
@@ -286,7 +291,26 @@ impl PlayerView {
             .detach();
             desktop
         });
-        let code = pairing_url.as_deref().and_then(qr_image);
+        let mut address = pairing_url.as_ref().and_then(|url| url());
+        let code = address.as_deref().and_then(qr_image);
+        if let Some(url) = pairing_url {
+            cx.spawn(async move |view, cx| {
+                loop {
+                    cx.background_executor().timer(ADDRESS_INTERVAL).await;
+                    let find = url.clone();
+                    let now = cx.background_executor().spawn(async move { find() }).await;
+                    if now == address {
+                        continue;
+                    }
+                    address = now;
+                    let code = address.as_deref().and_then(qr_image);
+                    if view.update(cx, |v: &mut Self, cx| { v.code = code; cx.notify(); }).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         if let Some(mut updates) = scene {
             cx.spawn(async move |view, cx| {
                 while updates.changed().await.is_ok() {

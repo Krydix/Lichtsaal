@@ -1870,3 +1870,51 @@ async fn library_artwork_is_kept_on_disk_and_served_offline() {
     let image = player.fetch_image(url).await.unwrap();
     assert_eq!((image.content_type.as_str(), &image.bytes[..]), ("image/jpeg", &[0xff, 0xd8, 0xff, 0xdb][..]));
 }
+
+#[tokio::test]
+async fn a_slow_drive_does_not_lose_the_resume_position() {
+    let fixture = Fixture::standard();
+    let player = fixture.player();
+    let id = movie_id(&player, "The Matrix").await;
+    player.play_library_item(LibraryKind::Movies, id, true).await.unwrap();
+    fixture.output.set(true, 3_000.0, 8_000.0);
+    age(&player, 6);
+    player.playback_state().await.unwrap();
+    player.stop().await.unwrap();
+    // mpv reports no position and no length until the drive has woken up.
+    player.play_library_item(LibraryKind::Movies, id, true).await.unwrap();
+    for (position, duration) in [(0.0, 0.0), (0.0, 8_000.0)] {
+        fixture.output.set(true, position, duration);
+        age(&player, 6);
+        player.playback_state().await.unwrap();
+        assert_eq!(player.movie_details(id).await.unwrap()["resume"]["position"], json!(3_000));
+    }
+    // The viewer gives up.
+    player.stop().await.unwrap();
+    assert_eq!(player.movie_details(id).await.unwrap()["resume"]["position"], json!(3_000));
+}
+
+#[tokio::test]
+async fn an_empty_mount_point_is_an_unplugged_drive() {
+    let fixture = Fixture::empty();
+    let nas = fixture.root.join("nas");
+    std::fs::create_dir_all(nas.join("Heat (1995)")).unwrap();
+    std::fs::write(nas.join("Heat (1995)/Heat (1995).mkv"), vec![0u8; 1000]).unwrap();
+    let mut folders = folders::Folders::default();
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    folders.add(folders::FolderKind::Movies, &nas, &fixture.library).unwrap();
+    folders.save(&fixture.data).unwrap();
+    assert_eq!(fixture.player().library_movies().await.unwrap().len(), 1);
+
+    std::fs::rename(&nas, fixture.root.join("away")).unwrap();
+    std::fs::create_dir(&nas).unwrap();
+    for _ in 0..2 {
+        let player = fixture.player();
+        let movies = player.library_movies().await.unwrap();
+        assert_eq!((movies.len(), &movies[0]["offline"]), (1, &json!(true)));
+        assert_eq!(player.folder_status(true).await.unwrap()["sources"][0]["online"], json!(false));
+    }
+    std::fs::remove_dir(&nas).unwrap();
+    std::fs::rename(fixture.root.join("away"), &nas).unwrap();
+    assert_ne!(fixture.player().library_movies().await.unwrap()[0]["offline"], json!(true));
+}

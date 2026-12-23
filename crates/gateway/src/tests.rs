@@ -47,7 +47,7 @@ fn stub_yt_dlp(dir: &std::path::Path) -> String {
     let script = dir.join("yt-dlp-stub");
     std::fs::write(
         &script,
-        "#!/bin/sh\ncase \"$*\" in\n  *ytsearch*|*search_query=*) echo '{\"entries\":[{\"id\":\"abcdefghijk\",\"title\":\"Search hit\",\"channel\":\"Chan\"}]}' ;;\n  *avc1*) printf 'MP4BYTES' ;;\n  *BROKENVIDEO*) echo 'ERROR: Video unavailable' >&2; exit 1 ;;\n  *) echo \"https://cdn.example/stream.mp4?src=$6\" ;;\nesac\n",
+        "#!/bin/sh\ncase \"$*\" in\n  *ytsearch*|*search_query=*) echo '{\"entries\":[{\"id\":\"abcdefghijk\",\"title\":\"Search hit\",\"channel\":\"Chan\"}]}' ;;\n  *avc1*) printf 'MP4BYTES' ;;\n  *OFFLINEVIDE*) echo 'ERROR: Temporary failure in name resolution' >&2; exit 1 ;;\n  *BROKENVIDEO*) echo 'ERROR: Video unavailable' >&2; exit 1 ;;\n  *) echo \"https://cdn.example/stream.mp4?src=$6\" ;;\nesac\n",
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -670,4 +670,31 @@ async fn router_merges_with_host_routes_under_api_media() {
     assert_eq!(text("/index.html").await, "static");
     assert_eq!(text("/api/unknown").await, r#"{"error":"Not found."}"#);
     assert!(text("/api/queue").await.contains("\"queue\""));
+}
+
+#[tokio::test]
+async fn the_queue_waits_for_the_connection_and_skips_only_broken_videos() {
+    let h = harness().await;
+    for (id, title) in [("OFFLINEVIDE", "First"), ("BROKENVIDEO", "Broken"), ("ccccccccccc", "Third")] {
+        h.post("/api/queue", video(id, title)).await;
+    }
+    h.sim.lock().active = true;
+    h.gateway.core.poll().await;
+    h.sim.lock().active = false;
+    for _ in 0..5 {
+        h.gateway.core.poll().await;
+    }
+    let (_, state) = h.get("/api/queue").await;
+    let titles = |state: &Value| state["queue"].as_array().unwrap().iter().map(|item| item["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(titles(&state), ["First", "Broken", "Third"]);
+    assert!(state["playback"]["error"].as_str().unwrap().contains("name resolution"), "{}", state["playback"]);
+
+    // A video that is broken by itself does not hold up the others.
+    let id = state["queue"][0]["queueId"].as_str().unwrap().to_owned();
+    h.send(reqwest::Method::DELETE, &format!("/api/queue/{id}"), Value::Null).await;
+    h.gateway.core.retry_queue_now();
+    h.gateway.core.poll().await;
+    h.gateway.core.poll().await;
+    let (_, state) = h.get("/api/queue").await;
+    assert_eq!((titles(&state).len(), &state["nowPlaying"]["title"]), (0, &json!("Third")));
 }
