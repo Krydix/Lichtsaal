@@ -157,6 +157,7 @@ pub struct PlayerView {
     player: Option<Player>,
     error: Option<String>,
     projector: pairing::Projector,
+    reel_clock: pairing::ReelClock,
     camera: Camera,
     projecting: Arc<AtomicBool>,
     scene: Arc<crate::browse::Scene>,
@@ -359,6 +360,7 @@ impl PlayerView {
             player,
             error,
             projector: Default::default(),
+            reel_clock: Default::default(),
             camera: if desktop_mode { Camera::Inside } else { Camera::Home },
             projecting,
             scene: Default::default(),
@@ -1001,6 +1003,11 @@ impl Render for PlayerView {
         let exchange = preview.filter(|_| credits).map(|_| {
             if holding { 10. } else { (10. - (state.duration - state.position)).clamp(0., 10.) as f32 }
         });
+        let rolling = state.active && !state.paused && !state.buffering;
+        let exchange = self.reel_clock.follow(Instant::now(), exchange, rolling);
+        if exchange.is_some() && rolling {
+            window.request_animation_frame();
+        }
         if exchange.is_some() {
             self.painted_art = self.scene.images.values().cloned().collect();
             self.projector.card = Some(Card::Next(self.scene.clone()));

@@ -5,6 +5,7 @@ mod ghost_light;
 mod intermission;
 mod layers;
 pub use camera::{Camera, View};
+pub use exchange::ReelClock;
 pub use ghost_light::{GhostLight, Projection, develop};
 pub use layers::{grain, prepare};
 
@@ -20,7 +21,7 @@ pub enum Card {
 
 use gpui::{
     Div, FontWeight, RenderImage, TimedTransformation, Transformation, Window, div, img, point,
-    prelude::*, px, radians, rgb, svg,
+    prelude::*, px, radians, rgb, size, svg,
 };
 use std::f32::consts::TAU;
 use std::sync::{Arc, LazyLock};
@@ -34,6 +35,8 @@ const READY: u32 = 60;
 // at 24 fps so the perforations never appear to run backwards.
 const FILM_SPEED: f32 = 120.;
 const PITCH: f32 = 14.;
+// The idle scene only moves sprites, without drawing the view again.
+const IDLE_FPS: f32 = 30.;
 
 struct FilmRun {
     // First visible point outside the winding, then the guide wheel center.
@@ -132,6 +135,25 @@ impl Layout {
         Self((w / WIDTH).min(h / HEIGHT))
     }
 
+    /// GPUI rasterizes vector art and keeps every size it is asked for. Choose
+    /// from a few sizes while the camera moves, and let the GPU do the rest.
+    fn raster(self, side: f32) -> f32 {
+        let step = 2f32.powf((self.0.log2() * 4.).floor() / 4.);
+        (side * step).round().max(1.)
+    }
+
+    /// Vector art centered on the plate, and the scale that brings it to size.
+    fn art(self, data: &[u8], (x, y): (f32, f32), side: f32) -> (gpui::Svg, f32) {
+        let raster = self.raster(side);
+        let art = svg()
+            .data(data)
+            .absolute()
+            .size(px(raster))
+            .left(px(x * self.0 - raster / 2.))
+            .top(px(y * self.0 - raster / 2.));
+        (art, side * self.0 / raster)
+    }
+
     fn label(self, y: f32, font: f32, text: impl Into<String>) -> Div {
         div()
             .absolute()
@@ -149,30 +171,30 @@ impl Layout {
         let (x, y) = run.exit;
         let (gx, gy) = run.guide;
         let u = self.0;
-        // Overscan both ends by more than a pitch. Clip behind the winding
+        // Overscan both ends by more than two pitches. Clip behind the winding
         // and just above the guide so the repeat never exposes a loose end.
         let side = 16. * PITCH;
-        let start = Transformation::rotate(radians(run.angle()));
-        let strip = svg()
-            .data(include_bytes!("film.svg"))
-            .absolute()
-            .size(px(side * u))
-            .left(px(((x - gx - side) / 2. + 6.) * u))
-            .top(px((gy - y - side) / 2. * u))
-            .text_color(rgb(0x9c9c9c));
+        let (strip, scale) = self.art(
+            include_bytes!("film.svg"),
+            ((x - gx) / 2. + 6., (gy - y) / 2.),
+            side,
+        );
+        let strip = strip.text_color(rgb(0x9c9c9c));
+        let (dx, dy) = run.travel();
+        let at = |pitch: f32| {
+            Transformation::rotate(radians(run.angle()))
+                .with_scaling(size(scale, scale))
+                .with_translation(point(px(dx * u * pitch), px(dy * u * pitch)))
+        };
         let strip = if motion {
-            let (dx, dy) = run.travel();
             strip.with_timed_transformation(
-                TimedTransformation::new(Duration::from_secs_f32(PITCH / FILM_SPEED))
-                    .from(start)
-                    .to(start.with_translation(point(px(dx * u), px(dy * u))))
-                    .with_max_fps(30.),
+                TimedTransformation::new(Duration::from_secs_f64(f64::from(PITCH / FILM_SPEED)))
+                    .from(at(pitch))
+                    .to(at(pitch + 1.))
+                    .with_max_fps(IDLE_FPS),
             )
         } else {
-            let (dx, dy) = run.travel();
-            strip.with_transformation(
-                start.with_translation(point(px(dx * u * pitch), px(dy * u * pitch))),
-            )
+            strip.with_transformation(at(pitch))
         };
         div()
             .absolute()
@@ -184,31 +206,31 @@ impl Layout {
             .child(strip)
     }
 
-    fn reel(self, x: f32, y: f32, radius: f32, roll: f32, motion: bool) -> impl IntoElement {
-        let reel = svg()
-            .data(include_bytes!("reel.svg"))
-            .absolute()
-            .left(px((x - radius) * self.0))
-            .top(px((y - radius) * self.0))
-            .size(px(2. * radius * self.0))
-            .text_color(rgb(0x0d0d0d));
+    fn reel(self, center: (f32, f32), radius: f32, roll: f32, motion: bool, start: f32) -> impl IntoElement {
+        let (reel, scale) = self.art(include_bytes!("reel.svg"), center, 2. * radius);
+        let reel = reel.text_color(rgb(0x0d0d0d));
+        let at = |angle: f32| Transformation::rotate(radians(angle)).with_scaling(size(scale, scale));
         // Both spools transport the same length of film per second. GPUI
         // moves just the sprites after the initial countdown finishes.
-        reel.when(motion, |r| {
-            r.with_timed_transformation(
-                TimedTransformation::new(Duration::from_secs_f32(TAU * roll.abs() / FILM_SPEED))
-                    .to(Transformation::rotate(radians(TAU * roll.signum())))
-                    .with_max_fps(24.),
+        if motion {
+            let turn = f64::from(TAU * roll.abs() / FILM_SPEED);
+            reel.with_timed_transformation(
+                TimedTransformation::new(Duration::from_secs_f64(turn))
+                    .from(at(start))
+                    .to(at(start + TAU * roll.signum()))
+                    .with_max_fps(IDLE_FPS),
             )
-        })
+        } else {
+            reel.with_transformation(at(start))
+        }
     }
 
     fn transport(self, stage: Div, motion: bool) -> Div {
         stage
             .child(self.strip(&SUPPLY, motion, 0.))
             .child(self.strip(&TAKE_UP, motion, 0.))
-            .child(self.reel(221., 321., 116., SUPPLY.roll, motion))
-            .child(self.reel(409., 363., 75., TAKE_UP.roll, motion))
+            .child(self.reel((221., 321.), 116., SUPPLY.roll, motion, 0.))
+            .child(self.reel((409., 363.), 75., TAKE_UP.roll, motion, 0.))
     }
 
     fn beam(self, stage: Div, exposure: f32) -> Div {
@@ -468,6 +490,15 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_only_rasterizes_a_few_sizes() {
+        let sizes: std::collections::BTreeSet<_> = (0..14_000)
+            .map(|i| camera::Shot::at(1920., 1080., i as f32 / 10_000.).booth.scale)
+            .map(|scale| Layout(scale).raster(232.) as u32)
+            .collect();
+        assert!(sizes.len() < 16, "{sizes:?}");
+    }
+
+    #[test]
     fn countdown_plays_once_and_can_be_bypassed() {
         let start = Instant::now();
         let mut projector = Projector::default();
@@ -503,7 +534,7 @@ mod tests {
             assert!((dx.hypot(dy) - PITCH).abs() < 0.001);
             let along = (run.guide.0 - run.exit.0, run.guide.1 - run.exit.1);
             assert!((dx * along.1 - dy * along.0).abs() < 0.001);
-            assert!(along.0.hypot(along.1) + 2. * PITCH < 16. * PITCH);
+            assert!(along.0.hypot(along.1) + 4. * PITCH < 16. * PITCH);
         }
         assert!(SUPPLY.travel().1 > 0.);
         assert!(TAKE_UP.travel().1 < 0.);

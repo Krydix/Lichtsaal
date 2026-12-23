@@ -235,7 +235,7 @@ impl Shot {
             for i in 0..34 {
                 let depth = (i % 7) as f32 / 7.;
                 let x = room.x(510. + (i * 137 % 300) as f32 - 460. * depth * self.phase);
-                let y = room.y(384. + (i * 79 % 201) as f32 - self.tick as f32 * (0.2 + depth));
+                let y = room.y(384. + (i * 79 % 201) as f32 - self.elapsed * 24. * (0.2 + depth));
                 if x > 0. && x < room.x(800.) {
                     stage = stage.child(
                         div()
