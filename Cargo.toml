@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 edition = "2024"
 license = "AGPL-3.0-only"
-version = "0.2.5"
+version = "0.2.6"
 
 [workspace.dependencies]
 platform = { package = "lichtsaal-platform", path = "crates/platform" }
