@@ -20,7 +20,7 @@ pub enum Card {
 }
 
 use gpui::{
-    Div, FontWeight, RenderImage, TimedTransformation, Transformation, Window, div, img, point,
+    Div, Easing, FontWeight, RenderImage, TimedTransformation, Transformation, Window, div, img, point,
     prelude::*, px, radians, rgb, size, svg,
 };
 use std::f32::consts::TAU;
@@ -235,26 +235,40 @@ impl Layout {
 
     fn beam(self, stage: Div, exposure: f32) -> Div {
         let u = self.0;
-        stage.when(exposure > 0., |d| {
-            d.child(
-                svg()
-                    .data(include_bytes!("beam.svg"))
-                    .absolute()
-                    .left(px(465. * u))
-                    .top(px(170. * u))
-                    .w(px(360. * u))
-                    .h(px(560. * u))
-                    .text_color(rgb(0xffffff))
-                    .opacity(exposure)
-                    .with_timed_transformation(
-                        TimedTransformation::new(Duration::from_millis(317))
-                            .from(Transformation::alpha(0.01))
-                            .to(Transformation::alpha(0.12))
-                            .alternate()
-                            .with_max_fps(24.),
-                    ),
-            )
-        })
+        if exposure <= 0. {
+            return stage;
+        }
+        let sprite = |data: &[u8], x: f32, y: f32, w: f32, h: f32, period, from, to| {
+            svg()
+                .data(data)
+                .absolute()
+                .left(px(x * u))
+                .top(px(y * u))
+                .w(px(w * u))
+                .h(px(h * u))
+                .text_color(rgb(0xffffff))
+                .opacity(exposure)
+                .with_timed_transformation(
+                    TimedTransformation::new(Duration::from_millis(period))
+                        .from(from)
+                        .to(to)
+                        .with_easing(Easing::EaseInOut)
+                        .alternate()
+                        .with_max_fps(IDLE_FPS),
+                )
+        };
+        // Unequal rhythms that take hours to line up again, so the lamp wavers
+        // instead of pulsing.
+        let light = [(2300, 0.02, 0.05), (3700, 0.01, 0.045), (830, 0., 0.018)].map(|(period, low, high)| {
+            let (from, to) = (Transformation::alpha(low), Transformation::alpha(high));
+            sprite(include_bytes!("beam.svg"), 465., 170., 360., 560., period, from, to)
+        });
+        // Dust floats back and forth and comes gently to rest at either end.
+        let dust = [(17_000, 7., -19.), (23_000, -9., -13.)].map(|(period, dx, dy)| {
+            let to = Transformation::translate(point(px(dx * u), px(dy * u))).with_alpha(0.12);
+            sprite(include_bytes!("motes.svg"), 479. - dx, 270. - dy, 306., 330., period, Transformation::alpha(0.4), to)
+        });
+        stage.children(light).children(dust)
     }
 
     fn intertitle(self, count: usize) -> Div {

@@ -7,11 +7,11 @@ use artwork::{smooth, wide};
 use super::Layout;
 use crate::browse::Scene;
 use gpui::{
-    Div, FontWeight, MouseButton, ObjectFit, RenderImage, TimedTransformation, Transformation, div,
+    Div, FontWeight, MouseButton, ObjectFit, RenderImage, Transformation, div,
     img, point, prelude::*, px, rgb, svg,
 };
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 // Coordinates in the 1672 by 940 auditorium. Keep the clock and hit target
 // clear of the lens (470) and the left edge of the live credits (836).
@@ -41,7 +41,7 @@ pub struct Projection {
     exposure: f32,
     lettering: f32,
     mix: f32,
-    motion: bool,
+    dust: f32,
     interactive: bool,
 }
 
@@ -107,7 +107,7 @@ impl GhostLight {
             exposure: smooth(age / FADE_IN) * exit,
             lettering: smooth((age - 0.36) / 0.75) * exit,
             mix,
-            motion: !reduced,
+            dust: age,
             interactive: scene.is_some() && age > 0.3 && active.seconds > 0,
             moving: !reduced && (age < FADE_IN || (art.is_some() && mix < 1.) || scene.is_none()),
             art,
@@ -140,6 +140,12 @@ fn radial(value: u8) -> Arc<RenderImage> {
 
 static LIGHT: LazyLock<Arc<RenderImage>> = LazyLock::new(|| radial(240));
 static SHADE: LazyLock<Arc<RenderImage>> = LazyLock::new(|| radial(12));
+
+/// How far a layer of dust has risen, from 0 to 1, and its opacity there.
+fn drift(seconds: f32, layer: usize) -> (f32, f32) {
+    let rise = (seconds / 8. + layer as f32 / 3.).fract();
+    (rise, (rise * std::f32::consts::PI).sin().powi(2))
+}
 
 fn clock(seconds: u32) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
@@ -215,25 +221,21 @@ impl Layout {
                     ),
             );
         }
-        // These sprites drift on the compositor clock without invalidating
-        // the player view or asking the decoder for another frame.
-        for (i, period) in [3100, 4900].into_iter().enumerate() {
-            let dx = if i == 0 { 9. } else { -11. };
+        // Dust only ever rises. Each layer fades out before it starts again
+        // lower down, while the others carry on. The film frames and the reel
+        // change already draw this view, so the dust asks for no extra frames.
+        for (i, dx) in [9., -11., 4.].into_iter().enumerate() {
+            let (rise, opacity) = drift(p.dust, i);
             let sprite = svg()
                 .data(include_bytes!("motes.svg"))
                 .size_full()
                 .text_color(rgb(IVORY))
-                .opacity(0.48)
-                .when(p.motion, |s| {
-                    s.with_timed_transformation(
-                        TimedTransformation::new(Duration::from_millis(period))
-                            .from(Transformation::alpha(0.48))
-                            .to(Transformation::translate(point(px(dx * u), px(-16. * u))))
-                            .alternate()
-                            .with_max_fps(24.),
-                    )
-                });
-            beam = beam.child(area(632. - dx, 435. + 2. * dx, 306., 330.).child(sprite));
+                .opacity(0.62 * opacity)
+                .with_transformation(Transformation::translate(point(
+                    px(dx * (0.5 - rise) * u),
+                    px(46. * (0.5 - rise) * u),
+                )));
+            beam = beam.child(area(632. - dx, 429. + 2. * dx, 306., 330.).child(sprite));
         }
         let y = 647. - lift + 14. * (1. - p.lettering);
         let text = |offset, height, size| {
@@ -333,6 +335,7 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn episode(token: u64) -> Arc<Scene> {
         let mut scene = Scene::default();
@@ -415,13 +418,31 @@ mod tests {
     }
 
     #[test]
+    fn dust_rises_without_turning_back_or_popping() {
+        for layer in 0..3 {
+            let mut last = drift(0., layer);
+            for i in 1..1000 {
+                let next = drift(i as f32 / 60., layer);
+                // It only returns to the bottom while it cannot be seen.
+                assert!(next.0 > last.0 || last.1.max(next.1) < 0.001);
+                assert!((next.1 - last.1).abs() < 0.01);
+                last = next;
+            }
+        }
+    }
+
+    #[test]
     fn reduced_motion_shows_the_intermission_immediately() {
         let mut light = GhostLight::default();
         let now = Instant::now();
         let p = light
             .frame(now, Some(&episode(2)), 10, Some(0.), true)
             .unwrap();
-        assert!(p.interactive && !p.moving && !p.motion);
+        assert!(p.interactive && !p.moving);
+        let later = light
+            .frame(now + Duration::from_secs(3), Some(&episode(2)), 7, Some(3.), true)
+            .unwrap();
+        assert_eq!(later.dust, p.dust);
         assert_eq!((p.exposure, p.lettering), (1., 1.));
         assert!(light.frame(now, None, 0, None, true).is_none());
     }
