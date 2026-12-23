@@ -57,7 +57,6 @@ impl Desktop {
         &mut self,
         opener: usize,
         items: Vec<Choice>,
-        keyboard: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -74,10 +73,8 @@ impl Desktop {
             opener: Some(opener),
             scroll: Default::default(),
         };
-        menu.scroll.scroll_to_item(current);
-        if keyboard {
-            menu.select(current);
-        }
+        // Arrows continue from the current value.
+        menu.select(current);
         self.menu = Some(menu);
         cx.notify();
     }

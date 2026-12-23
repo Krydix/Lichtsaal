@@ -1,5 +1,7 @@
 //! Settings: a list of categories beside grouped cards, one setting per row
 //! with its name and explanation on the left and its control on the right.
+//! A row only shows its current value: on or off is a switch, and one choice
+//! out of several is a menu, however few there are.
 use super::*;
 use crate::desktop::languages;
 
@@ -98,47 +100,6 @@ impl Ui<'_, '_> {
         div().px_5().py_3().child(self.label(words).line_height(unit(19.)))
     }
 
-    /// One choice out of a few. An option without an action can't be chosen,
-    /// and arrows skip it.
-    fn segmented(&self, options: Vec<(String, bool, Option<Action>)>) -> Div {
-        let mut group = row()
-            .flex_wrap()
-            .gap(unit(2.))
-            .p(unit(2.))
-            .rounded(unit(12.))
-            .border(unit(1.))
-            .border_color(self.rgba(LINE))
-            .bg(self.rgb(FIELD));
-        for (name, active, action) in options {
-            let shape = |d: Stateful<Div>| {
-                d.h(unit(32.))
-                    .px(unit(14.))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .rounded(unit(9.))
-                    .text_size(unit(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-            };
-            group = group.child(match action {
-                Some(action) => shape(self.click(action))
-                    .text_color(self.rgb(if active { INK } else { DIM }))
-                    .map(|d| {
-                        if active {
-                            // The usual white ring would vanish on white.
-                            d.bg(self.rgb(TEXT)).focus_visible(|s| s.border_color(self.rgb(ACCENT)))
-                        } else {
-                            d.hover(|s| s.text_color(self.rgb(TEXT)).bg(self.rgba(0xffffff0d)))
-                        }
-                    })
-                    .child(name),
-                // Keep later controls on the same focus ids.
-                None => shape(self.quiet()).text_color(self.rgb(FAINT)).opacity(0.6).child(name),
-            });
-        }
-        group
-    }
-
     fn switch(&self, on: bool, action: Action) -> Stateful<Div> {
         // The ring that marks keyboard focus sits clear of the track.
         self.click(action).flex_none().p(unit(2.)).rounded_full().child(
@@ -178,9 +139,9 @@ impl Ui<'_, '_> {
             .cursor_pointer()
             .hover(|s| s.bg(self.rgb(RAISED)))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(self.cx.listener(move |v, event: &gpui::ClickEvent, window, cx| {
+            .on_click(self.cx.listener(move |v, _: &gpui::ClickEvent, window, cx| {
                 let options = options(v);
-                v.open_picker(id, options, event.mouse_position().is_none(), window, cx);
+                v.open_picker(id, options, window, cx);
             }))
             .child(div().flex_1().min_w_0().truncate().child(current.into()))
             .child(self.tinted("M7 10l5 5 5-5", DIM))
@@ -282,7 +243,12 @@ impl Ui<'_, '_> {
             row()
                 .flex_wrap()
                 .mt_2()
-                .when(form.kind == "kodi", |r| r.child(self.button("Test connection", Action::Save(true))))
+                .when(form.kind == "kodi", |r| {
+                    r.when(matches!(self.d.location.page, Page::Main(Settings)), |r| {
+                        r.child(self.button("Find devices", Action::Open(Page::Devices)))
+                    })
+                    .child(self.button("Test connection", Action::Save(true)))
+                })
                 .child(spacer())
                 .child(self.button("Cancel", Action::Close))
                 .child(self.primary("Save", Action::Save(false))),
@@ -420,32 +386,33 @@ impl Ui<'_, '_> {
         let kodi = data["player"] == "kodi";
         // Kodi can only be chosen once it is configured.
         let ready = data["kodiConfigured"] != false || kodi;
-        // Without a setup the address is only the default one.
-        let address = if ready { text(&data["kodi"], "address") } else { "" };
-        let player = vec![
+        const HERE: &str = if cfg!(target_os = "macos") { "This Mac" } else { "This computer" };
+        let mut player = vec![
             self.setting(
                 "Play on",
                 "",
-                self.segmented(vec![
-                    (
-                        if cfg!(target_os = "macos") { "This Mac" } else { "This computer" }.into(),
-                        data["player"] == "builtin",
-                        Some(put("/api/player", json!({"player":"builtin"}))),
-                    ),
-                    ("Kodi".into(), kodi, ready.then(|| put("/api/player", json!({"player":"kodi"})))),
-                ]),
-            ),
-            self.setting(
-                "Kodi",
-                if address.is_empty() { "Set it up to play on a Kodi device instead." } else { address },
-                controls()
-                    .child(self.button("Find devices", Action::Open(Page::Devices)))
-                    .child(self.button(
-                        if address.is_empty() { "Set up…" } else { "Edit…" },
-                        edit("kodi", &data["kodi"]),
-                    )),
+                self.picker(if kodi { "Kodi" } else { HERE }, |d| {
+                    let data = &d.live.data;
+                    let player = |name, key| {
+                        Choice::new(name, data["player"] == key, put("/api/player", json!({"player":key})))
+                    };
+                    let mut choices = vec![player(HERE, "builtin")];
+                    if data["kodiConfigured"] != false || data["player"] == "kodi" {
+                        choices.push(player("Kodi", "kodi"));
+                    } else {
+                        choices.push(Choice::new("Set up Kodi…", false, edit("kodi", &data["kodi"])));
+                    }
+                    choices
+                }),
             ),
         ];
+        if ready {
+            player.push(self.setting(
+                "Kodi",
+                text(&data["kodi"], "address"),
+                self.button("Change…", edit("kodi", &data["kodi"])),
+            ));
+        }
 
         let prefs = &data["languages"]["preferences"];
         let save = |prefs: &Value, key: &str, value: &str| {
@@ -478,11 +445,13 @@ impl Ui<'_, '_> {
                     "always" => "Shown whenever the title has them.",
                     _ => "Shown when the audio is in another language, and for foreign dialogue.",
                 },
-                self.segmented(
-                    [("off", "Off"), ("automatic", "Automatic"), ("always", "Always")]
-                        .map(|(value, name)| (name.into(), mode == value, Some(save(prefs, "subtitles", value))))
-                        .into(),
-                ),
+                self.picker(MODES.iter().find(|(id, _)| *id == mode).map_or(mode, |(_, name)| name), move |d| {
+                    let prefs = &d.live.data["languages"]["preferences"];
+                    MODES
+                        .iter()
+                        .map(|(id, name)| Choice::new(*name, prefs["subtitles"] == *id, save(prefs, "subtitles", id)))
+                        .collect()
+                }),
             ),
         ];
         if mode != "off" {
@@ -492,16 +461,17 @@ impl Ui<'_, '_> {
         let quality = self.setting(
             "Highest quality",
             "Automatic follows your display, up to 4K.",
-            self.segmented(
-                [(0, "Automatic"), (720, "720p"), (1080, "1080p"), (1440, "1440p"), (2160, "4K")]
-                    .map(|(max, name)| {
-                        (
-                            name.into(),
-                            data["options"]["maxHeight"] == max,
-                            Some(put("/api/settings/quality", json!({"maxHeight":max}))),
-                        )
-                    })
-                    .into(),
+            self.picker(
+                QUALITIES.iter().find(|(max, _)| data["options"]["maxHeight"] == *max).map_or("Choose…", |(_, name)| name),
+                |d| {
+                    let current = &d.live.data["options"]["maxHeight"];
+                    QUALITIES
+                        .iter()
+                        .map(|(max, name)| {
+                            Choice::new(*name, *current == *max, put("/api/settings/quality", json!({"maxHeight":max})))
+                        })
+                        .collect()
+                },
             ),
         );
         vec![
@@ -731,25 +701,30 @@ impl Ui<'_, '_> {
     fn sources(&self) -> Div {
         let data = &self.page.data;
         let manual = data["downloads"]["releasePicker"] == "manual";
-        let picker = |value: &str| put("/api/media/v1/settings/downloads", json!({"releasePicker":value}));
         let mut rows = vec![self.setting(
-            "Who picks the release",
+            "Pick releases automatically",
             if manual {
                 "You choose from the list of releases for every request."
             } else {
                 "Lichtsaal takes the best balance of quality and seeders."
             },
-            self.segmented(vec![
-                ("Automatic".into(), !manual, Some(picker("auto"))),
-                ("I choose".into(), manual, Some(picker("manual"))),
-            ]),
+            self.switch(
+                !manual,
+                put("/api/media/v1/settings/downloads", json!({"releasePicker": if manual { "auto" } else { "manual" }})),
+            ),
         )];
         for item in list(&data["sources"]["items"]) {
             let id = encode(text(item, "id"));
             let root = "/api/media/v1/settings/indexers";
             let url = format!("{root}/{id}");
             let enabled = item["enabled"] == true;
-            let check = self.button("Test", test(format!("{url}/test")));
+            // A source that is off has nothing to test, but later controls keep
+            // the same focus ids.
+            let check = if enabled {
+                self.button("Test", test(format!("{url}/test")))
+            } else {
+                self.quiet()
+            };
             let builtin = item["type"] == "builtin";
             rows.push(self.setting(
                 text(item, "name"),
@@ -781,17 +756,21 @@ impl Ui<'_, '_> {
 
     fn limits(&self) -> Div {
         let prefs = &self.d.preferences;
-        let options = |key: &'static str, fallback: i64, unit: &str, values: &[i64]| {
-            let current = prefs[key].as_i64().unwrap_or(fallback);
-            self.segmented(
-                values.iter().map(|&n| (format!("{n} {unit}"), current == n, Some(Action::Pref(key, json!(n))))).collect(),
-            )
+        let options = |key: &'static str, fallback: i64, name: fn(i64) -> String, values: &'static [i64]| {
+            self.picker(name(prefs[key].as_i64().unwrap_or(fallback)), move |d| {
+                let current = d.preferences[key].as_i64().unwrap_or(fallback);
+                values.iter().map(|&n| Choice::new(name(n), current == n, Action::Pref(key, json!(n)))).collect()
+            })
+        };
+        let hours = |n: i64| match n {
+            72 => "3 days".to_owned(),
+            n => count(n as u64, "hour", "hours"),
         };
         self.section(
             "Limits",
             vec![
-                self.setting("Keep sharing", "How long to seed a finished download.", options("seedHours", 24, "h", &[1, 6, 24, 72])),
-                self.setting("Keep free", "Downloads stop before the disk gets fuller.", options("reserve", 5, "GiB", &[2, 5, 10, 25, 50])),
+                self.setting("Keep sharing", "How long to seed a finished download.", options("seedHours", 24, hours, &[1, 6, 24, 72])),
+                self.setting("Keep free", "Downloads stop before the disk gets fuller.", options("reserve", 5, |n| format!("{n} GiB"), &[2, 5, 10, 25, 50])),
                 self.note("Limits apply after a restart."),
             ],
         )
@@ -1003,6 +982,9 @@ impl Ui<'_, '_> {
         column().gap(unit(26.)).children(sections)
     }
 }
+
+const MODES: [(&str, &str); 3] = [("off", "Off"), ("automatic", "Automatic"), ("always", "Always")];
+const QUALITIES: [(i64, &str); 5] = [(0, "Automatic"), (720, "720p"), (1080, "1080p"), (1440, "1440p"), (2160, "4K")];
 
 /// Catalog languages and the names shown for them.
 const REGIONS: [(&str, &str); 7] = [

@@ -1096,7 +1096,8 @@ impl Desktop {
                 _ => {
                     let chosen = menu.selected.filter(|_| matches!(key, "enter" | "space"));
                     let action = chosen.map(|i| menu.items[i].action.clone());
-                    let opener = menu.opener;
+                    // A form or another page takes the focus with it.
+                    let opener = menu.opener.filter(|_| !action.as_ref().is_some_and(Action::navigates));
                     self.menu = None;
                     if let Some(action) = action {
                         self.act(action, cx);

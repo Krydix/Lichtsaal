@@ -1190,7 +1190,7 @@ impl Ui<'_, '_> {
                     );
                 }
                 body.when(list(&data["devices"]).is_empty(), |d| {
-                    d.child(self.label("No devices found."))
+                    d.child(self.label("No devices found. Turn on control via HTTP in Kodi’s settings."))
                 })
             }
             Page::Main(Settings) => self.settings(),
