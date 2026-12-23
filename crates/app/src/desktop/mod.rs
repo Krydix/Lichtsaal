@@ -5,7 +5,7 @@ mod nav;
 mod scroll;
 mod setup;
 mod view;
-mod updates;
+pub(crate) mod updates;
 use form::Form;
 use scroll::Scroll;
 
@@ -23,6 +23,8 @@ use std::{
 use tokio::{runtime::Handle, task::AbortHandle};
 
 pub struct Services {
+    #[cfg(target_os = "macos")]
+    pub(crate) restart: Option<updates::mac::Session>,
     runtime: Handle,
     addr: std::net::SocketAddr,
     owner_code: String,
@@ -39,6 +41,8 @@ impl Services {
     }
     pub fn new(runtime: &tokio::runtime::Runtime, server: &Server) -> Option<Self> {
         Some(Self {
+            #[cfg(target_os = "macos")]
+            restart: None,
             runtime: runtime.handle().clone(),
             addr: server.addr,
             owner_code: server.pairing.admin.clone(),
@@ -197,6 +201,8 @@ pub(crate) struct PageFrame {
 
 pub struct Desktop {
     live: PageFrame,
+    #[cfg(target_os = "macos")]
+    pub(crate) update_window: std::cell::Cell<(gpui::WindowBounds, bool)>,
     pending_art: HashSet<String>,
     art_revision: u64,
     preparing_art: bool,
@@ -245,6 +251,8 @@ impl Desktop {
         Self {
             diagnostics,
             live: PageFrame::default(),
+            #[cfg(target_os = "macos")]
+            update_window: Default::default(),
             pending_art: HashSet::new(),
             art_revision: 0,
             preparing_art: false,

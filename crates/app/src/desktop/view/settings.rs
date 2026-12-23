@@ -550,9 +550,18 @@ impl Ui<'_, '_> {
                 let mut buttons = row().flex_wrap()
                     .child(self.choice("Automatic updates", automatic, Action::Pref("autoUpdate", json!(!automatic))))
                     .child(self.button("Check now", Action::CheckUpdate));
-                if matches!(update, crate::desktop::updates::State::Ready(_)) {
-                    buttons = buttons.child(self.primary("Install update…", confirm(
-                        "Quit Lichtsaal and open the verified installer? Playback and the remote will stop.", Action::InstallUpdate)));
+                if let crate::desktop::updates::State::Ready(pkg) = update {
+                    buttons = if pkg.restart() {
+                        let label = if self.d.playing { "Update after playback" } else { "Update and restart" };
+                        buttons.child(self.primary(label, Action::InstallUpdate))
+                    } else {
+                        buttons.child(self.primary("Install update…", confirm(
+                            "Quit Lichtsaal and open the verified installer? Playback and the remote will stop.", Action::InstallUpdate)))
+                    };
+                }
+                #[cfg(target_os = "macos")]
+                if matches!(update, crate::desktop::updates::State::Waiting(_)) {
+                    buttons = buttons.child(self.button("Cancel restart", Action::InstallUpdate));
                 }
                 let mut about = group("Lichtsaal").child(row().flex_wrap()
                     .child(self.label(format!("Version {}",env!("CARGO_PKG_VERSION"))))

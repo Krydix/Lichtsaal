@@ -9,6 +9,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = (
+    "Lichtsaal-macOS.zip",
     "Lichtsaal-macOS-arm64.pkg", "Lichtsaal-macOS-x86_64.pkg",
     "Lichtsaal-windows-x64-setup.exe", "Lichtsaal-linux-amd64.deb", "Lichtsaal-linux-arm64.deb",
 )

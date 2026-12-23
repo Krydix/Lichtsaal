@@ -78,7 +78,11 @@ Run `make mac-installers` to build the app, ZIP, DMG and PKG together. For a pub
 
 ### Desktop updates and diagnostics
 
-Under **Settings → Lichtsaal**, choose **Check now** or enable **Automatic updates** for checks on launch and every 24 hours. Automatic checks are off by default. The native app checks the latest stable [GitHub release](https://github.com/Krydix/Lichtsaal/releases). Builds without a public key only announce newer versions. With a key, a check also downloads the matching installer in the background. The app verifies the signed manifest, version, package size and SHA-256 digest. Installation requires confirmation and stops playback and the remote. On Linux, a desktop handler for Debian packages is needed to open the installer.
+Under **Settings → Lichtsaal**, choose **Check now** or enable **Automatic updates** for checks on launch and every 24 hours. Automatic checks are off by default. The native app checks the latest stable [GitHub release](https://github.com/Krydix/Lichtsaal/releases). Builds without a public key only announce newer versions. With a key, a check also downloads the matching update in the background. The app verifies the signed manifest, version, package size and SHA-256 digest.
+
+On Apple Silicon, choose **Update and restart** to replace the entire app in its current folder. During playback, **Update after playback** waits for playback to stop. You can cancel the scheduled restart in Settings. The phone remote briefly disconnects. Lichtsaal restores the window, desktop or TV mode, browsing history, filters and scroll position. Open forms and unsaved edits can postpone the update. Queue and library data stay in their usual location.
+
+The updater verifies the extracted bundle and its code signature before quitting. It waits for the old server to exit, swaps bundles atomically, and keeps the previous copy until the new server and window start. If startup fails, it attempts to restore and reopen the previous app. This rollback covers the app bundle only. A Mac running from a read-only folder, an older build or a release without a signed app ZIP still uses the installer. Windows and Linux use their existing installers. Linux needs a desktop handler for Debian packages.
 
 **Copy diagnostics** includes the latest playback sample, codec, output, frame timings, dropped frames, process CPU use and audio sync when available. Start a video and let it play for a few seconds first. The sample omits media names and paths.
 
@@ -96,7 +100,7 @@ Bump the workspace version in `Cargo.toml`, refresh `Cargo.lock` and build every
 python3 packaging/sign-updates.py --key "$key" --expected-public-key "$LICHTSAAL_UPDATE_PUBLIC_KEY" --directory "$staging"
 ```
 
-Attach the unchanged PKG, Windows setup EXE and DEB files along with `Lichtsaal-updates.json` and `Lichtsaal-updates.json.sig` to the same draft GitHub release. Check that the stable tag matches the workspace version (for example `v0.2.1`) before publishing. The ZIP and DMG can be attached for manual installs.
+Attach the unchanged Apple Silicon `Lichtsaal-macOS.zip`, PKG, Windows setup EXE and DEB files along with `Lichtsaal-updates.json` and `Lichtsaal-updates.json.sig` to the same draft GitHub release. Check that the stable tag matches the workspace version (for example `v0.2.1`) before publishing. The DMG remains available for manual installs. Include the PKG for older clients.
 
 ### Releases from CI
 

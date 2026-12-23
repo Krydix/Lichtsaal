@@ -2,7 +2,7 @@
 use lichtsaal_server::DesktopApi;
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Section {
     Library,
     Movies,
@@ -41,7 +41,7 @@ impl Section {
 }
 
 pub const PAGE: usize = 24;
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Page {
     Main(Section),
     Detail(Section, String),
