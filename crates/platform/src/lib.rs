@@ -8,6 +8,7 @@ mod awake;
 pub use awake::Awake;
 #[cfg(windows)]
 pub mod dpapi;
+pub mod files;
 
 pub fn system_language() -> String {
     #[cfg(target_os = "macos")]

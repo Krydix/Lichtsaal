@@ -238,22 +238,23 @@ impl SessionStore {
     /// `loadState`: a missing file is an empty state; an unreadable one is logged and ignored.
     pub async fn load(&self) -> StoredState {
         let mut state = StoredState::default();
-        let raw = match tokio::fs::read_to_string(&self.path).await {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return state,
+        let path = self.path.clone();
+        let read = tokio::task::spawn_blocking(move || platform::files::read_private(&path, |bytes| serde_json::from_slice::<Value>(bytes))).await;
+        let saved = match read.map_err(std::io::Error::other).flatten() {
+            Ok(Some(saved)) => saved,
+            Ok(None) => return state,
             Err(error) => {
                 tracing::error!(%error, "Unable to load connector state.");
                 return state;
             }
         };
-        if let Err(error) = self.parse_into(&raw, &mut state) {
+        if let Err(error) = self.parse_into(&saved, &mut state) {
             tracing::error!(error = %error, "Unable to load connector state.");
         }
         state
     }
 
-    fn parse_into(&self, raw: &str, state: &mut StoredState) -> Result<()> {
-        let saved: Value = serde_json::from_str(raw)?;
+    fn parse_into(&self, saved: &Value, state: &mut StoredState) -> Result<()> {
         if let Some(events) = saved.get("watchEvents").and_then(Value::as_array) {
             state.watch_events = events.clone();
         }
@@ -304,32 +305,20 @@ impl SessionStore {
     /// concurrent persists can never leave an older state on disk.
     pub async fn persist(&self, snapshot: impl FnOnce() -> StoredState) -> Result<()> {
         let _guard = self.write_lock.lock().await;
-        let contents = self.serialize(&snapshot())?;
-        if let Some(parent) = self
-            .path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            tokio::fs::create_dir_all(parent).await?;
+        let state = snapshot();
+        let contents = self.serialize(&state)?;
+        write_private(&self.path, contents.into_bytes()).await?;
+        // Signed out: no copy may keep the session.
+        if state.session.is_none() {
+            platform::files::forget_copies(&self.path);
         }
-        let mut temporary = self.path.clone().into_os_string();
-        temporary.push(".tmp");
-        let temporary = PathBuf::from(temporary);
-        write_private(&temporary, contents.as_bytes()).await?;
-        tokio::fs::rename(&temporary, &self.path).await?;
         Ok(())
     }
 }
 
-async fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options.open(path).await?;
-    file.write_all(contents).await?;
-    file.flush().await?;
+async fn write_private(path: &Path, contents: Vec<u8>) -> Result<()> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || platform::files::write_private(&path, &contents)).await??;
     Ok(())
 }
 
@@ -346,10 +335,7 @@ async fn read_installation_secret(state_file: &Path) -> Option<String> {
 async fn generate_secret(secret_file: &Path) -> Result<String> {
     let bytes: [u8; 32] = rand::random();
     let secret: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    if let Some(parent) = secret_file.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    write_private(secret_file, secret.as_bytes())
+    write_private(secret_file, secret.clone().into_bytes())
         .await
         .with_context(|| {
             format!(

@@ -766,38 +766,10 @@ fn load_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> T {
     }
 }
 
-/// Atomic, owner-only write (temporary sibling, then rename).
-fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let folder = path.parent().unwrap_or(Path::new("."));
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(folder)?;
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
-    let temporary = folder.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = (|| {
-        let mut file = options.open(&temporary)?;
-        file.write_all(contents)?;
-        file.flush()?;
-        drop(file);
-        std::fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
+/// Like [`load_json`] for what nothing can fetch again: a damaged file comes
+/// back from its last good copy.
+fn load_kept<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> T {
+    platform::files::read_private(path, |bytes| serde_json::from_slice(bytes)).ok().flatten().unwrap_or_default()
 }
 
 fn metadata_key(kind: &str, tmdb: Option<&str>, imdb: Option<&str>) -> Option<String> {
@@ -1119,7 +1091,7 @@ pub struct LocalPlayer {
 impl LocalPlayer {
     /// `data_dir` holds `library-watch.json` and `library-metadata.json`.
     pub fn new(http: reqwest::Client, data_dir: PathBuf, config: LocalConfig) -> Self {
-        let watch = load_json(&data_dir.join("library-watch.json"));
+        let watch = load_kept(&data_dir.join("library-watch.json"));
         let metadata = MetadataCache { file: load_json(&data_dir.join("library-metadata.json")), pending: HashSet::new() };
         Self {
             inner: Arc::new(Inner {
@@ -1333,7 +1305,7 @@ impl Inner {
         let _order = self.metadata_save.lock().await;
         let serialized = serde_json::to_vec_pretty(&self.metadata.lock().file).unwrap_or_default();
         let path = self.data_dir.join("library-metadata.json");
-        let written = tokio::task::spawn_blocking(move || write_private(&path, &serialized)).await;
+        let written = tokio::task::spawn_blocking(move || platform::files::write_private(&path, &serialized)).await;
         if let Ok(Err(error)) = written {
             tracing::warn!(%error, "Unable to save library metadata");
         }
@@ -1345,7 +1317,7 @@ impl Inner {
         let _order = self.watch_save.lock().await;
         let serialized = serde_json::to_vec_pretty(&*self.watch.lock()).unwrap_or_default();
         let path = self.data_dir.join("library-watch.json");
-        let written = tokio::task::spawn_blocking(move || write_private(&path, &serialized)).await;
+        let written = tokio::task::spawn_blocking(move || platform::files::write_private(&path, &serialized)).await;
         if let Ok(Err(error)) = written {
             tracing::warn!(%error, "Unable to save library watch state");
         }

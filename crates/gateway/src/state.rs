@@ -244,55 +244,26 @@ pub fn state_file(data_dir: &Path) -> PathBuf {
     data_dir.join("state.json")
 }
 
-/// Load `state.json`. A missing file yields defaults; an unreadable or
-/// corrupt one is logged and also yields defaults (as in the Node server).
+/// Load `state.json`. A missing file yields defaults, a damaged one its last good copy.
 pub async fn load(data_dir: &Path) -> AppState {
     let path = state_file(data_dir);
-    let defaults = AppState::default();
-    match tokio::fs::read(&path).await {
-        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(value) => defaults.merge(value),
-            Err(error) => {
-                tracing::error!(path = %path.display(), %error, "Unable to restore product state");
-                defaults
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => defaults,
+    let file = path.clone();
+    let read = tokio::task::spawn_blocking(move || platform::files::read_private(&file, |bytes| serde_json::from_slice::<Value>(bytes))).await;
+    match read.map_err(std::io::Error::other).flatten() {
+        Ok(value) => AppState::default().merge(value.unwrap_or_default()),
         Err(error) => {
             tracing::error!(path = %path.display(), %error, "Unable to restore product state");
-            defaults
+            AppState::default()
         }
     }
 }
 
-/// Write the serialized state with owner-only permissions. The write goes to
-/// a temporary sibling first so a crash cannot leave a truncated state file.
+/// Write the serialized state with owner-only permissions.
 pub async fn save(data_dir: &Path, serialized: String) -> anyhow::Result<()> {
-    let mut builder = tokio::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    builder.mode(0o700);
-    builder.create(data_dir).await.with_context(|| format!("Unable to create {}", data_dir.display()))?;
-
     let path = state_file(data_dir);
-    let temporary = data_dir.join(format!(".state.json.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let result = async {
-        use tokio::io::AsyncWriteExt;
-        let mut file = options.open(&temporary).await?;
-        file.write_all(serialized.as_bytes()).await?;
-        file.flush().await?;
-        drop(file);
-        tokio::fs::rename(&temporary, &path).await
-    }
-    .await;
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&temporary).await;
-    }
-    result.with_context(|| format!("Unable to write {}", path.display()))
+    let file = path.clone();
+    let written = tokio::task::spawn_blocking(move || platform::files::write_private(&file, serialized.as_bytes())).await;
+    written.map_err(std::io::Error::other).flatten().with_context(|| format!("Unable to write {}", path.display()))
 }
 
 pub fn serialize(state: &AppState) -> String {

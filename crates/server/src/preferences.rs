@@ -1,13 +1,9 @@
 //! Preferences owned by the native window. No settings path is exposed via HTTP.
 use super::*;
-use std::io::Write;
 
 fn read(data: &Path) -> anyhow::Result<Value> {
-    match std::fs::read(data.join("preferences.json")) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
-        Err(e) => Err(e.into()),
-    }
+    let read = platform::files::read_private(&data.join("preferences.json"), |bytes| serde_json::from_slice(bytes));
+    Ok(read?.unwrap_or_else(|| json!({})))
 }
 
 pub(super) fn language() -> String {
@@ -44,9 +40,7 @@ impl DesktopApi {
         anyhow::ensure!(data.is_object(), "Could not read settings");
         let remote = (key == "tvMode").then(|| value != false);
         data[key] = value;
-        let mut file = tempfile::NamedTempFile::new_in(&self.library.data)?;
-        file.write_all(&serde_json::to_vec_pretty(&data)?)?;
-        file.persist(self.library.data.join("preferences.json"))?;
+        platform::files::write_private(&self.library.data.join("preferences.json"), &serde_json::to_vec_pretty(&data)?)?;
         if let Some(open) = remote {
             self.access.set(open);
         }

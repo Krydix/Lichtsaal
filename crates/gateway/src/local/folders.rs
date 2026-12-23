@@ -39,15 +39,12 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 
 impl Folders {
     pub fn load(data: &Path) -> Result<Self> {
-        match fs::read(data.join("library-folders.json")) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e.into()),
-        }
+        let read = platform::files::read_private(&data.join("library-folders.json"), |bytes| serde_json::from_slice(bytes));
+        Ok(read?.unwrap_or_default())
     }
 
     pub fn save(&self, data: &Path) -> Result<()> {
-        write_private(&data.join("library-folders.json"), &serde_json::to_vec_pretty(self)?)?;
+        platform::files::write_private(&data.join("library-folders.json"), &serde_json::to_vec_pretty(self)?)?;
         Ok(())
     }
 
@@ -171,7 +168,7 @@ impl Inner {
             library.movies.append(&mut part.movies);
             library.shows.append(&mut part.shows);
         }
-        let matches: BTreeMap<String, String> = load_json(&self.data_dir.join("library-matches.json"));
+        let matches: BTreeMap<String, String> = load_kept(&self.data_dir.join("library-matches.json"));
         let prefs: Value = load_json(&self.data_dir.join("preferences.json"));
         for (key, name) in library
             .movies
@@ -204,7 +201,7 @@ impl Inner {
         let items = scan();
         if let Ok(bytes) = serde_json::to_vec(&items)
             && fs::read(&path).ok().as_ref() != Some(&bytes)
-            && let Err(e) = write_private(&path, &bytes)
+            && let Err(e) = platform::files::write_private(&path, &bytes)
         {
             tracing::warn!(%e, "Could not cache the library for offline browsing");
         }
@@ -248,14 +245,14 @@ impl LocalPlayer {
         .ok_or_else(|| anyhow!("Unknown library title."))?;
         let path = self.inner.data_dir.join("library-matches.json");
         tokio::task::spawn_blocking(move || -> Result<()> {
-            let mut matches: BTreeMap<String, String> = load_json(&path);
+            let mut matches: BTreeMap<String, String> = load_kept(&path);
             if let Some(value) = tag {
                 ensure!(parse_tag(&value).is_some(), "Invalid catalog identifier.");
                 matches.insert(key, value);
             } else {
                 matches.remove(&key);
             }
-            write_private(&path, &serde_json::to_vec(&matches)?)?;
+            platform::files::write_private(&path, &serde_json::to_vec(&matches)?)?;
             Ok(())
         })
         .await??;
@@ -283,7 +280,7 @@ impl LocalPlayer {
             return tokio::task::spawn_blocking(move || {
                 let data = serde_json::to_vec_pretty(&backup)?;
                 ensure!(data.len() as u64 <= LIMIT, "Progress backup exceeds 32 MiB.");
-                write_private(&path, &data)?;
+                platform::files::write_private(&path, &data)?;
                 Ok(backup.items.len())
             })
             .await?;
@@ -316,7 +313,7 @@ impl LocalPlayer {
                     count += 1;
                 }
             }
-            write_private(
+            platform::files::write_private(
                 &inner.data_dir.join("library-watch.json"),
                 &serde_json::to_vec_pretty(&next)?,
             )?;

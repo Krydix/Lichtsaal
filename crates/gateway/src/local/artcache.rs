@@ -55,7 +55,7 @@ fn stored(dir: &Path, url: &str) -> bool {
 /// Keep a copy of `url`. Bytes that are not a JPEG, PNG or WebP are refused.
 pub(super) fn store(dir: &Path, url: &str, bytes: &[u8]) -> Result<()> {
     let extension = sniff(bytes).ok_or_else(|| anyhow!("Artwork is not an image."))?;
-    write_private(&dir.join(format!("{}.{extension}", stem(url))), bytes)?;
+    platform::files::write_private(&dir.join(format!("{}.{extension}", stem(url))), bytes)?;
     Ok(())
 }
 

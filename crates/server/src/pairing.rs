@@ -84,9 +84,10 @@ fn denied(status: StatusCode, message: &str) -> Response {
 
 impl Pairing {
     pub fn new(path: PathBuf) -> anyhow::Result<Self> {
-        let mut devices: BTreeMap<String, Device> = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        let mut devices: BTreeMap<String, Device> = match platform::files::read_private(&path, |bytes| serde_json::from_slice(bytes)) {
+            Ok(devices) => devices.unwrap_or_default(),
+            // Pairing again is easier than an app that does not start.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => BTreeMap::new(),
             Err(e) => return Err(e.into()),
         };
         // Old non-owner cookies predate roles. Do not silently grant download access.
@@ -154,10 +155,10 @@ impl Pairing {
     }
 
     async fn persist(&self, devices: &BTreeMap<String, Device>) -> anyhow::Result<()> {
-        let mut file = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
         let persistent: BTreeMap<_, _> = devices.iter().filter(|(_, d)| d.admin || d.household).collect();
-        serde_json::to_writer(&mut file, &persistent)?;
-        file.persist(&self.path)?;
+        platform::files::write_private(&self.path, &serde_json::to_vec(&persistent)?)?;
+        // A device that was forgotten must not return with an old copy.
+        platform::files::forget_copies(&self.path);
         Ok(())
     }
 }

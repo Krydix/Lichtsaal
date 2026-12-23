@@ -8,6 +8,7 @@ description = "Host directories, filesystem rules and desktop services for Licht
 [dependencies]
 dirs = "6"
 sys-locale = "0.3"
+tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Power"] }
