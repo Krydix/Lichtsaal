@@ -303,6 +303,8 @@ impl Shot {
                 .top(px(booth.y))
                 .w(px(WIDTH * u))
                 .h(px(HEIGHT * u))
+                // Keep the arms out of the letterbox, as in the idle scene.
+                .overflow_hidden()
                 .when(self.plate > 0., |d| {
                     d.child(img(LIT.clone()).absolute().size_full().opacity(self.plate))
                 });
