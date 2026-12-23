@@ -34,19 +34,49 @@ impl Desktop {
         let id = text(item, "id");
         let mut items = vec![];
         if self.live.videos.playing != id && !self.live.videos.queued.contains(id) {
-            items.push(("Add to queue", queue(item, false)));
+            items.push(Choice::new("Add to queue", false, queue(item, false)));
         }
         if self.live.videos.can_play_next(id) {
-            items.push(("Play next", queue(item, true)));
+            items.push(Choice::new("Play next", false, queue(item, true)));
         }
-        items.push(("Details", Action::Open(Page::Video(item.clone()))));
-        items.push(("Copy link", Action::CopyLink(id.into())));
-        self.menu = Some(VideoMenu {
-            position,
+        items.push(Choice::new("Details", false, Action::Open(Page::Video(item.clone()))));
+        items.push(Choice::new("Copy link", false, Action::CopyLink(id.into())));
+        self.menu = Some(Menu {
+            target: gpui::Bounds::new(position, Default::default()),
             items,
             selected: keyboard.then_some(0),
+            opener: None,
+            scroll: Default::default(),
         });
         cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The choices of a setting, below the control that shows the current one.
+    pub(super) fn open_picker(
+        &mut self,
+        opener: usize,
+        items: Vec<Choice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        let bounds = self.nav.stops.borrow().get(opener).cloned().flatten().and_then(|stop| stop.bounds);
+        let Some(bounds) = bounds.filter(|_| !items.is_empty()) else { return };
+        self.blur();
+        window.focus(&self.focus, cx);
+        let current = items.iter().position(|item| item.checked).unwrap_or(0);
+        let mut menu = Menu {
+            // A control records the area inside its focus ring.
+            target: bounds.dilate(window.rem_size() * (RING / 16.)),
+            items,
+            selected: None,
+            opener: Some(opener),
+            scroll: Default::default(),
+        };
+        // Arrows continue from the current value.
+        menu.select(current);
+        self.menu = Some(menu);
         cx.notify();
     }
 }
@@ -162,10 +192,19 @@ impl Ui<'_, '_> {
             )
     }
 
-    pub(super) fn video_menu(&self, menu: &VideoMenu) -> Div {
+    pub(super) fn menu(&self, menu: &Menu) -> Div {
+        // Open below, or above where there is more room, and scroll rather
+        // than cover the control: it shows the current choice.
+        let gap = self.window.rem_size() * 0.25;
+        let below = self.window.viewport_size().height - menu.target.bottom();
+        let room = below.max(menu.target.top()) - gap * 2.;
         let mut list = column()
-            .gap_1()
-            .w(unit(186.))
+            .id("menu")
+            .gap(unit(2.))
+            .w(unit(MENU))
+            .max_h(room.min(self.window.rem_size() * (340. / 16.)))
+            .overflow_y_scroll()
+            .track_scroll(&menu.scroll)
             .p_1()
             .rounded_lg()
             .shadow_lg()
@@ -173,15 +212,20 @@ impl Ui<'_, '_> {
             .border_color(self.rgba(LINE))
             .bg(self.rgb(SURFACE))
             .occlude();
-        for (i, (name, action)) in menu.items.iter().enumerate() {
+        for (i, item) in menu.items.iter().enumerate() {
             list = list.child(
-                self.click(action.clone())
+                self.click(item.action.clone())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .text_size(unit(13.))
                     .rounded_md()
                     .px_3()
                     .py_2()
                     .when(menu.selected == Some(i), |s| s.bg(self.rgb(RAISED)))
                     .hover(|s| s.bg(self.rgb(RAISED)))
-                    .child(*name),
+                    .child(div().flex_1().min_w_0().truncate().child(item.name.clone()))
+                    .when(item.checked, |s| s.child(self.icon(DONE).size(unit(15.)))),
             );
         }
         // Catch outside presses before they can also start a video underneath.
@@ -203,8 +247,9 @@ impl Ui<'_, '_> {
             }))
             .child(
                 anchored()
-                    .position(menu.position)
-                    .snap_to_window_with_margin(gpui::px(8.))
+                    .attach(menu.target, gpui::Anchor::BottomLeft)
+                    .offset(gpui::point(gpui::px(0.), gap))
+                    .snap_to_window()
                     .child(list),
             )
     }

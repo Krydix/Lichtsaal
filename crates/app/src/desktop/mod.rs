@@ -1,5 +1,6 @@
 //! Window-local browsing. Keep the page and scroll position alive behind mpv.
 mod form;
+mod languages;
 mod model;
 mod nav;
 mod scroll;
@@ -125,6 +126,8 @@ enum Action {
     InstallUpdate,
     Match(Option<String>),
     ChooseFolder(Option<FolderKind>),
+    /// Show a folder in the system's file manager.
+    Browse(PathBuf),
     EditFolder(FolderEdit),
     Theatre,
     Watch,
@@ -135,7 +138,6 @@ enum Action {
     Save(bool),
     Toggle,
     Forget,
-    Languages(Option<&'static str>),
     Send(&'static str, String, Value, After),
     Confirm(String, Box<Action>),
     Dismiss,
@@ -177,10 +179,41 @@ fn confirm(title: &str, action: Action) -> Action {
     Action::Confirm(title.to_owned(), Box::new(action))
 }
 
-struct VideoMenu {
-    position: gpui::Point<gpui::Pixels>,
-    items: Vec<(&'static str, Action)>,
+/// A line in a menu.
+struct Choice {
+    name: gpui::SharedString,
+    /// The current value of a setting carries a tick.
+    checked: bool,
+    action: Action,
+}
+impl Choice {
+    fn new(name: impl Into<gpui::SharedString>, checked: bool, action: Action) -> Self {
+        Self { name: name.into(), checked, action }
+    }
+}
+
+struct Menu {
+    /// What it opens beside: a control, or the point that was pressed.
+    target: gpui::Bounds<gpui::Pixels>,
+    items: Vec<Choice>,
     selected: Option<usize>,
+    /// The control that opened it, which gets keyboard focus back.
+    opener: Option<usize>,
+    scroll: gpui::ScrollHandle,
+}
+impl Menu {
+    fn select(&mut self, i: usize) {
+        self.selected = Some(i);
+        self.scroll.scroll_to_item(i);
+    }
+    /// The next item that starts with this letter, as in a system menu.
+    fn find(&self, letter: &str) -> Option<usize> {
+        let from = self.selected.map_or(0, |i| i + 1);
+        let count = self.items.len();
+        (0..count)
+            .map(|i| (from + i) % count)
+            .find(|&i| self.items[i].name.to_lowercase().starts_with(letter))
+    }
 }
 
 /// Asynchronous results that can change layout without a user action.
@@ -219,7 +252,6 @@ pub struct Desktop {
     form: Option<Form>,
     form_scroll: Scroll,
     nav: nav::Nav,
-    languages: Option<&'static str>,
     editing: bool,
     draft: String,
     selected: bool,
@@ -227,7 +259,7 @@ pub struct Desktop {
     polling: bool,
     queue_pending: bool,
     queue_revision: u64,
-    menu: Option<VideoMenu>,
+    menu: Option<Menu>,
     confirm: Option<(String, Action)>,
     pub playing: bool,
     paging: bool,
@@ -268,7 +300,6 @@ impl Desktop {
             form: None,
             form_scroll: Scroll::default(),
             nav: nav::Nav::default(),
-            languages: None,
             editing: false,
             draft: String::new(),
             selected: false,
@@ -794,11 +825,17 @@ impl Desktop {
                 .detach();
             }
             Action::Setup(key) => {
-                self.setup = if self.setup == key { None } else { key };
+                if self.form.is_some() {
+                    self.close_form();
+                }
+                self.setup = key;
                 self.location.scroll = Scroll::default();
             }
-            Action::Guide(index) => self.guide = Some(index),
+            Action::Guide(index) => {
+                self.guide = if self.guide == Some(index) { None } else { Some(index) };
+            }
             Action::Visit(url) => cx.open_url(url),
+            Action::Browse(folder) => cx.open_with_system(&folder),
             Action::ImportVpn => self.import_vpn(cx),
             Action::Backup(restore) => self.backup(restore, cx),
             Action::LibrarySettings => {
@@ -946,7 +983,6 @@ impl Desktop {
             Action::CopyLink(id) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("https://youtu.be/{id}")))
             }
-            Action::Languages(key) => self.languages = key,
             Action::Form(form) => {
                 self.form_scroll = Scroll::default();
                 self.form = Some(form);
@@ -1013,7 +1049,7 @@ impl Desktop {
                 pane.reveal(bounds, false);
             }
             nav::Zone::Content => pane.reveal(bounds, false),
-            nav::Zone::Chrome => {}
+            nav::Zone::Chrome | nav::Zone::Side => {}
         }
         let Some(handle) = self.nav.get(n) else { return false };
         window.focus(&handle, cx);
@@ -1050,17 +1086,30 @@ impl Desktop {
             match key {
                 "up" | "down" | "tab" => {
                     let back = key == "up" || (key == "tab" && stroke.modifiers.shift);
-                    menu.selected = Some(if back {
+                    menu.select(if back {
                         (menu.selected.unwrap_or(0) + count - 1) % count
                     } else {
                         menu.selected.map_or(0, |i| (i + 1) % count)
                     });
                 }
-                "enter" | "space" if menu.selected.is_some() => {
-                    let action = menu.items[menu.selected.unwrap()].1.clone();
-                    self.act(action, cx);
+                _ if menu.opener.is_some() && !command && key.len() == 1 => {
+                    if let Some(i) = menu.find(key) {
+                        menu.select(i);
+                    }
                 }
-                _ => self.menu = None,
+                _ => {
+                    let chosen = menu.selected.filter(|_| matches!(key, "enter" | "space"));
+                    let action = chosen.map(|i| menu.items[i].action.clone());
+                    // A form or another page takes the focus with it.
+                    let opener = menu.opener.filter(|_| !action.as_ref().is_some_and(Action::navigates));
+                    self.menu = None;
+                    if let Some(action) = action {
+                        self.act(action, cx);
+                    }
+                    if let Some(handle) = opener.and_then(|id| self.nav.get(id)) {
+                        window.focus(&handle, cx);
+                    }
+                }
             }
             cx.stop_propagation();
             cx.notify();

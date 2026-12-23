@@ -350,9 +350,7 @@ impl Desktop {
         self.draft = self.location.query.clone();
         self.nav.restore.set(self.location.focused);
         self.history = s.history.into_iter().map(Visit::location).collect();
-        self.setup = ["Library", "YouTube", "Downloads", "Pair phone"]
-            .into_iter()
-            .find(|t| Some(*t) == s.tab.as_deref());
+        self.setup = s.tab.as_deref().and_then(crate::desktop::view::settings_tab);
         self.live.update_state = if s.rolled_back { State::Restored } else { State::Current };
     }
 

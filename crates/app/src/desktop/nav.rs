@@ -14,6 +14,8 @@ pub(super) enum Zone {
     Chrome,
     /// The page or form body.
     Content,
+    /// The categories beside the page. They don't scroll with it.
+    Side,
     /// The horizontal Continue watching row inside the page.
     Rail,
 }
@@ -121,6 +123,11 @@ fn score(from: Rect, to: Rect, direction: Direction) -> Option<f32> {
 /// arrows stay on the page and only reach the top bar when nothing else is there.
 pub(super) fn nearest(stops: &[Option<Stop>], from: usize, direction: Direction) -> Option<usize> {
     let start = stops.get(from)?.as_ref()?;
+    // Up and down stay within a column: the categories or the page beside them.
+    let vertical = matches!(direction, Direction::Up | Direction::Down);
+    let crosses = |to: Zone| {
+        to != Zone::Chrome && start.zone != Zone::Chrome && (to == Zone::Side) != (start.zone == Zone::Side)
+    };
     let origin = rect(start.bounds?);
     let best = |page_only: bool| {
         stops
@@ -129,7 +136,7 @@ pub(super) fn nearest(stops: &[Option<Stop>], from: usize, direction: Direction)
             .filter(|(i, _)| *i != from)
             .filter_map(|(i, s)| {
                 let s = s.as_ref()?;
-                if page_only && s.zone == Zone::Chrome {
+                if (page_only && s.zone == Zone::Chrome) || (vertical && crosses(s.zone)) {
                     return None;
                 }
                 Some((i, score(origin, rect(s.bounds?), direction)?))
@@ -149,7 +156,7 @@ pub(super) fn first(stops: &[Option<Stop>], view: Bounds<Pixels>) -> Option<usiz
     let (_, top, _, bottom) = rect(view);
     let visible = |s: &Stop| {
         let (_, t, _, b) = rect(s.bounds.unwrap());
-        s.zone != Zone::Chrome && b > top && t < bottom
+        !matches!(s.zone, Zone::Chrome | Zone::Side) && b > top && t < bottom
     };
     let candidates = stops
         .iter()
@@ -216,6 +223,28 @@ mod tests {
         assert_eq!(nearest(&stops, 2, Direction::Up), Some(1));
         assert_eq!(nearest(&stops, 1, Direction::Up), Some(0));
         assert_eq!(nearest(&stops, 0, Direction::Down), Some(2));
+    }
+
+    #[test]
+    fn categories_and_the_page_beside_them_are_separate_columns() {
+        // Two categories, two settings with their controls far right, and a tab above.
+        let mut stops = vec![
+            stop(500., 20., 80., 40.),
+            stop(0., 150., 200., 40.),
+            stop(0., 194., 200., 40.),
+            stop(700., 170., 200., 40.),
+            stop(700., 600., 200., 40.),
+        ];
+        stops[0].as_mut().unwrap().zone = Zone::Chrome;
+        stops[1].as_mut().unwrap().zone = Zone::Side;
+        stops[2].as_mut().unwrap().zone = Zone::Side;
+        assert_eq!(nearest(&stops, 1, Direction::Down), Some(2));
+        assert_eq!(nearest(&stops, 2, Direction::Down), None);
+        assert_eq!(nearest(&stops, 1, Direction::Right), Some(3));
+        assert_eq!(nearest(&stops, 3, Direction::Left), Some(1));
+        assert_eq!(nearest(&stops, 3, Direction::Down), Some(4));
+        assert_eq!(nearest(&stops, 3, Direction::Up), Some(0));
+        assert_eq!(nearest(&stops, 1, Direction::Up), Some(0));
     }
 
     #[test]
