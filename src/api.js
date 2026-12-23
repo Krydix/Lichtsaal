@@ -56,6 +56,7 @@ export const api = {
     watchPlayNow: () => request("/api/media/v1/watch/play", { method: "POST" }),
     stopWatching: () => request("/api/media/v1/watch", { method: "DELETE" }),
     cancelMediaRequest: id => request(`/api/media/v1/requests/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    retryMediaRequest: id => request(`/api/media/v1/requests/${encodeURIComponent(id)}/retry`, { method: "POST" }),
     searchMediaReleases: id =>
         request(`/api/media/v1/requests/${encodeURIComponent(id)}/releases/search`, { method: "POST" }),
     latestMediaReleases: id => request(`/api/media/v1/requests/${encodeURIComponent(id)}/releases`),

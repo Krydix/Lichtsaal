@@ -13,6 +13,7 @@ const CHECK: &str = "M5 12l5 5 9-10";
 const WARNING: &str = "M12 4l9 16H3z M12 10v4 M12 17v.5";
 const STOPPED: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18 M6 6l12 12";
 const LIST: &str = "M4 6h16 M4 12h16 M4 18h10";
+const AGAIN: &str = "M4 12a8 8 0 1 0 2.4-5.7 M4 4v4h4";
 const CLOSE: &str = "M6 6l12 12 M18 6L6 18";
 const WARN: u32 = 0xff6b7e;
 
@@ -228,6 +229,9 @@ impl Ui<'_, '_> {
                     "Choose a release yourself",
                     Action::Send("POST", format!("{path}/releases/search"), Value::Null, After::Releases(id.into())),
                 ));
+            }
+            if status == "failed" {
+                line = line.child(self.icon_button(AGAIN, "Try again", post(format!("{path}/retry"), Value::Null)));
             }
             if !matches!(status, "kodi_scanning" | "seeding" | "available" | "failed" | "cancelled") {
                 line = line.child(self.icon_button(CLOSE, "Cancel", confirm("Cancel this request?", remove(path))));

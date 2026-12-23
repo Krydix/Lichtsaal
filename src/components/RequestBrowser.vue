@@ -119,6 +119,14 @@
                         Open library
                     </button>
                     <button
+                        v-if="canManage && item.status === 'failed'"
+                        class="button small"
+                        :disabled="retrying === item.id"
+                        @click="retryRequest(item)"
+                    >
+                        {{ retrying === item.id ? "Trying…" : "Try again" }}
+                    </button>
+                    <button
                         v-if="canManage && canCancel(item)"
                         class="button secondary small request-cancel"
                         :disabled="cancelling === item.id"
@@ -692,6 +700,7 @@ const requests = ref([]);
 const loading = ref(false);
 const requesting = ref("");
 const cancelling = ref("");
+const retrying = ref("");
 const releaseSearching = ref("");
 const selectingRelease = ref("");
 const releaseSearches = ref({});
@@ -1226,6 +1235,19 @@ async function cancel(item) {
         error.value = `Couldn’t cancel ${item.title}. ${caught.message}`;
     } finally {
         cancelling.value = "";
+    }
+}
+
+async function retryRequest(item) {
+    retrying.value = item.id;
+    error.value = "";
+    try {
+        const updated = await api.retryMediaRequest(item.id);
+        requests.value = requests.value.map(candidate => (candidate.id === updated.id ? updated : candidate));
+    } catch (caught) {
+        error.value = `Couldn’t try ${item.title} again. ${caught.message}`;
+    } finally {
+        retrying.value = "";
     }
 }
 
