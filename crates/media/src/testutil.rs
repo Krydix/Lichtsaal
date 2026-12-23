@@ -18,6 +18,10 @@ pub(crate) struct FixtureSearcher {
     pub title_suffix: String,
     pub download_url: String,
     pub size: i64,
+    /// Different releases per search.
+    pub releases: usize,
+    /// Reported by the only indexer, which then finds nothing.
+    pub error: String,
 }
 
 impl Default for FixtureSearcher {
@@ -27,6 +31,8 @@ impl Default for FixtureSearcher {
             title_suffix: String::new(),
             download_url: "magnet:?xt=urn:btih:fixture".to_string(),
             size: 0,
+            releases: 1,
+            error: String::new(),
         }
     }
 }
@@ -45,9 +51,10 @@ impl ReleaseSearcher for FixtureSearcher {
                 indexer_id: configurations[0].id.clone(),
                 indexer_name: configurations[0].name.clone(),
                 result_count: 1,
-                error: String::new(),
+                error: self.error.clone(),
             }],
-            items: vec![ReleaseCandidate {
+            items: (0..if self.error.is_empty() { self.releases } else { 0 }).map(|index| ReleaseCandidate {
+                info_hash: if self.releases > 1 { format!("{index:040x}") } else { String::new() },
                 indexer_id: configurations[0].id.clone(),
                 indexer_name: configurations[0].name.clone(),
                 title: format!("{}{}", query.request.title, self.title_suffix),
@@ -56,7 +63,7 @@ impl ReleaseSearcher for FixtureSearcher {
                 parsed: self.parsed.clone(),
                 decision: ReleaseDecision { accepted: true, score: 100, reasons: Vec::new() },
                 ..ReleaseCandidate::default()
-            }],
+            }).collect(),
             ..ReleaseSearchResult::default()
         })
     }
@@ -265,6 +272,7 @@ pub(crate) mod fake_runtime {
         pub state: Mutex<TorrentState>,
         pub started: Mutex<Vec<Vec<usize>>>,
         pub dropped: AtomicBool,
+        pub checking: AtomicBool,
     }
 
     impl FakeTorrent {
@@ -291,6 +299,9 @@ pub(crate) mod fake_runtime {
         }
         fn metainfo(&self) -> anyhow::Result<Vec<u8>> {
             Ok(b"metainfo".to_vec())
+        }
+        fn checking(&self) -> bool {
+            self.checking.load(Ordering::SeqCst)
         }
         fn files(&self) -> Vec<RuntimeFile> {
             self.state.lock().unwrap().files.clone()
@@ -324,6 +335,7 @@ pub(crate) mod fake_runtime {
     }
 
     pub struct FakeRuntime {
+        pub checking: AtomicBool,
         pub net: vpnnet::SharedNet,
         pub data_dir: PathBuf,
         pub closed: AtomicBool,
@@ -342,7 +354,7 @@ pub(crate) mod fake_runtime {
         }
         fn add(&self) -> anyhow::Result<Arc<dyn RuntimeTorrent>> {
             anyhow::ensure!(!self.is_closed(), "runtime is closed");
-            let torrent = Arc::new(FakeTorrent { stream: Mutex::default(), state: Mutex::new(self.template.clone()), started: Mutex::default(), dropped: AtomicBool::new(false) });
+            let torrent = Arc::new(FakeTorrent { stream: Mutex::default(), state: Mutex::new(self.template.clone()), started: Mutex::default(), dropped: AtomicBool::new(false), checking: AtomicBool::new(self.checking.load(Ordering::SeqCst)) });
             self.torrents.lock().unwrap().push(torrent.clone());
             Ok(torrent)
         }
@@ -367,11 +379,13 @@ pub(crate) mod fake_runtime {
     pub struct FakeFactory {
         pub template: Mutex<TorrentState>,
         pub created: Mutex<Vec<Arc<FakeRuntime>>>,
+        /// New torrents start by checking what is on disk.
+        pub checking: AtomicBool,
     }
 
     impl FakeFactory {
         pub fn new(template: TorrentState) -> Arc<Self> {
-            Arc::new(Self { template: Mutex::new(template), created: Mutex::default() })
+            Arc::new(Self { template: Mutex::new(template), created: Mutex::default(), checking: AtomicBool::new(false) })
         }
         pub fn count(&self) -> usize {
             self.created.lock().unwrap().len()
@@ -388,6 +402,7 @@ pub(crate) mod fake_runtime {
                 net,
                 data_dir,
                 closed: AtomicBool::new(false),
+                checking: AtomicBool::new(self.checking.load(Ordering::SeqCst)),
                 magnets: Mutex::default(),
                 metainfos: Mutex::default(),
                 torrents: Mutex::default(),

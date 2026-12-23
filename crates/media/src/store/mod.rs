@@ -141,6 +141,13 @@ store_methods! {
     fn latest_release_search(request_id: String) -> ReleaseSearchResult;
     fn get_release_candidate(id: String) -> ReleaseCandidate;
 
+    /// Drops the current release and its download and starts another one.
+    fn replace_release(request: MediaRequest, expected: RequestStatus, job: Job, event: Event) -> Event;
+    /// Puts a failed request back to work: at its import when the payload is
+    /// complete, otherwise at the search for a release.
+    fn retry_request(request: MediaRequest, resume: RetryFrom, event: Event) -> Event;
+    /// Removes events, searches and candidates nobody will look at again.
+    fn prune_history(before: DateTime<Utc>) -> usize;
     fn select_release_and_enqueue(request: MediaRequest, job: Job, event: Event) -> (Job, Option<Event>);
     fn enqueue_job(job: Job) -> Job;
     fn get_job(id: String) -> Job;
@@ -153,7 +160,12 @@ store_methods! {
     fn create_download(download: Download) -> Download;
     /// Saves a download snapshot; `files: None` leaves the file rows alone.
     fn update_download(download: Download, files: Option<Vec<DownloadFile>>) -> ();
+    /// Everything about a download except its metainfo.
     fn get_download(id: String) -> Download;
+    /// The `.torrent` document of a download; empty until it is known.
+    fn download_metainfo(id: String) -> Vec<u8>;
+    fn list_unused_payloads(failed_before: DateTime<Utc>) -> Vec<String>;
+    fn payload_in_use(info_hash: String) -> bool;
     fn get_download_for_request(request_id: String) -> Download;
     fn list_downloads(request_id: String, limit: i64) -> Vec<Download>;
     fn list_resumable_downloads() -> Vec<Download>;
@@ -197,6 +209,9 @@ impl Db {
         if !mode.eq_ignore_ascii_case("wal") {
             tracing::warn!(mode, "SQLite did not enter WAL mode");
         }
+        // With a write-ahead log this still survives a crash of the app or the
+        // system without damage, and does not wait for the disk on every commit.
+        self.conn.execute_batch("PRAGMA synchronous = NORMAL").map_err(|error| AppError::Invalid(format!("configure SQLite: {error}")))?;
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)",
         )?;
@@ -277,6 +292,17 @@ pub(crate) fn parse_opt_time(value: Option<String>) -> AppResult<Option<DateTime
 pub(crate) fn is_unique_violation(error: &rusqlite::Error) -> bool {
     matches!(error, rusqlite::Error::SqliteFailure(failure, _) if failure.code == rusqlite::ErrorCode::ConstraintViolation)
         && error.to_string().to_lowercase().contains("unique")
+}
+
+/// The newest `?1` rows of `table`, with rows of requests that are still being
+/// worked on taking precedence over newer finished ones, newest first.
+pub(crate) fn newest_active_first(table: &str, request_column: &str, time_column: &str) -> String {
+    let done = [RequestStatus::Available, RequestStatus::Failed, RequestStatus::Cancelled].map(|status| format!("'{}'", status.as_str())).join(", ");
+    format!(
+        "WHERE id IN (SELECT listed.id FROM {table} listed JOIN media_requests owner ON owner.id = listed.{request_column}
+            ORDER BY owner.status IN ({done}), listed.{time_column} DESC, listed.id DESC LIMIT ?1)
+         ORDER BY {time_column} DESC, id DESC"
+    )
 }
 
 pub(crate) fn query_one<T>(

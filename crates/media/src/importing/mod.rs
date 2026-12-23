@@ -1,4 +1,4 @@
-//! Verified library import. A completed download is checksummed, hard-linked
+//! Verified library import. A completed download is checked, hard-linked
 //! into a staging directory inside the library and then published under its
 //! final name. The seeding payload is never moved, copied or modified, and
 //! an existing library file is never overwritten.
@@ -9,14 +9,16 @@ mod naming;
 pub(crate) mod tests;
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
@@ -29,6 +31,9 @@ use crate::{
     error::{AppError, AppResult},
 };
 
+/// A disk that refuses is asked again this often, over about 20 minutes,
+/// before the import fails.
+const MAX_ATTEMPTS: u32 = 10;
 const STAGING_DIRECTORY: &str = ".lichtsaal-import-staging";
 
 #[derive(Clone)]
@@ -39,7 +44,9 @@ pub struct Processor {
     series_folder: String,
     interval: Duration,
     link: Arc<Linker>,
-    /// Set on shutdown so a checksum in progress stops early.
+    /// Imports that failed for a passing reason: attempts so far and when to look again.
+    waiting: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
+    /// Set on shutdown so an import in progress stops early.
     stopping: Arc<AtomicBool>,
 }
 
@@ -60,6 +67,7 @@ impl Processor {
             series_folder: clean_library_folder(series_folder).map_err(|error| AppError::invalid(format!("series library folder: {error}")))?,
             interval: Duration::from_secs(1),
             link: Arc::new(|source: &Path, destination: &Path| std::fs::hard_link(source, destination)),
+            waiting: Arc::default(),
             stopping: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -101,6 +109,9 @@ impl Processor {
             }
         };
         for download in downloads {
+            if self.waiting.lock().get(&download.id).is_some_and(|(_, at)| Instant::now() < *at) {
+                continue;
+            }
             match self.process(&download.id).await {
                 Ok(()) | Err(AppError::Cancelled | AppError::Conflict(_)) => {}
                 Err(error) => tracing::error!(download = %download.id, %error, "import completed torrent"),
@@ -122,7 +133,7 @@ impl Processor {
             ImportState::Verifying => {
                 let files = match self.verify_and_plan(&media_import, &download, &request, &candidate).await {
                     Ok(files) => files,
-                    Err(reason) => return self.fail(media_import, None, reason).await,
+                    Err(fault) => return self.fail(media_import, None, fault).await,
                 };
                 media_import.state = ImportState::Importing;
                 media_import.error.clear();
@@ -137,52 +148,56 @@ impl Processor {
             self.service.mark_media_import_state(media_import.clone(), Some(files), ImportState::Importing, "").await?;
         }
         if media_import.files.is_empty() {
-            return self.fail(media_import, None, "import plan has no files".to_string()).await;
+            return self.fail(media_import, None, "import plan has no files".into()).await;
         }
-        if let Err(reason) = self.validate_plan(&media_import, &download).await {
+        if let Err(fault) = self.validate_plan(&media_import, &download).await {
             let files = media_import.files.clone();
-            return self.fail(media_import, Some(files), reason).await;
+            return self.fail(media_import, Some(files), fault).await;
         }
         match self.link_planned_files(&mut media_import).await {
             Ok(()) => {}
             Err(LinkError::Interrupted(error)) => return Err(error),
-            Err(LinkError::Failed(reason)) => {
+            Err(LinkError::Failed(fault)) => {
                 let files = media_import.files.clone();
-                return self.fail(media_import, Some(files), reason).await;
+                return self.fail(media_import, Some(files), fault).await;
             }
         }
         let files = media_import.files.clone();
+        self.waiting.lock().remove(&media_import.download_id);
         self.service.mark_media_import_state(media_import, Some(files), ImportState::Completed, "").await
     }
 
-    async fn blocking<T: Send + 'static>(&self, work: impl FnOnce(&AtomicBool) -> T + Send + 'static) -> Result<T, String> {
-        let stopping = self.stopping.clone();
-        tokio::task::spawn_blocking(move || work(&stopping)).await.map_err(|_| "import worker stopped unexpectedly".to_string())
+    async fn blocking<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Result<T, Fault> {
+        tokio::task::spawn_blocking(work).await.map_err(|_| Fault::temporary("import worker stopped unexpectedly"))
     }
 
     /// Checks that a plan read back from the store still describes the
     /// configured library and the selected, complete payload.
-    async fn validate_plan(&self, media_import: &MediaImport, download: &Download) -> Result<(), String> {
+    async fn validate_plan(&self, media_import: &MediaImport, download: &Download) -> Result<(), Fault> {
         if Path::new(&media_import.library_root) != self.library_root {
-            return Err("persisted import library root no longer matches the configured library root".to_string());
+            return Err("persisted import library root no longer matches the configured library root".into());
         }
         let (media_import, download, root) = (media_import.clone(), download.clone(), self.library_root.clone());
-        self.blocking(move |_| {
+        self.blocking(move || {
             for file in &media_import.files {
                 let label = &file.relative_path;
-                if file.import_id != media_import.id || !file.verified || file.transfer_mode != TRANSFER_MODE_HARDLINK || file.sha256.len() != 64 || !safe_relative_path(label) {
-                    return Err(format!("persisted import plan for {label:?} is invalid"));
+                if file.import_id != media_import.id || !file.verified || file.transfer_mode != TRANSFER_MODE_HARDLINK || !safe_relative_path(label) {
+                    return Err(format!("persisted import plan for {label:?} is invalid").into());
                 }
                 let source = download.files.iter().find(|candidate| candidate.id == file.download_file_id);
-                let Some(source) = source.filter(|source| source.selected && source.length == file.length && source.completed_bytes == source.length) else {
-                    return Err(format!("persisted import source for {label:?} no longer matches the selected download"));
+                let Some(source) = source.filter(|source| source.selected && source.length == file.length) else {
+                    return Err(format!("persisted import source for {label:?} no longer matches the selected download").into());
                 };
+                if source.completed_bytes != source.length {
+                    return Err(Fault::temporary(format!("selected payload {:?} is incomplete", source.path)));
+                }
                 match safe_payload_path(Path::new(&download.download_path), &source.path) {
                     Ok(path) if path == Path::new(&file.source_path) => {}
-                    _ => return Err(format!("persisted import source for {label:?} is invalid")),
+                    Err(fault) if fault.temporary => return Err(fault),
+                    _ => return Err(format!("persisted import source for {label:?} is invalid").into()),
                 }
                 if destination_path(&root, label) != Path::new(&file.destination_path) {
-                    return Err(format!("persisted import destination for {label:?} is invalid"));
+                    return Err(format!("persisted import destination for {label:?} is invalid").into());
                 }
             }
             Ok(())
@@ -190,24 +205,25 @@ impl Processor {
         .await?
     }
 
-    async fn verify_and_plan(&self, media_import: &MediaImport, download: &Download, request: &MediaRequest, candidate: &ReleaseCandidate) -> Result<Vec<ImportFile>, String> {
+    async fn verify_and_plan(&self, media_import: &MediaImport, download: &Download, request: &MediaRequest, candidate: &ReleaseCandidate) -> Result<Vec<ImportFile>, Fault> {
         let mut selected: Vec<DownloadFile> = Vec::new();
         for file in download.files.iter().filter(|file| file.selected) {
             if file.length <= 0 || file.completed_bytes != file.length {
-                return Err(format!("selected payload {:?} is incomplete", file.path));
+                // The engine may still be checking what is on disk.
+                return Err(Fault::temporary(format!("selected payload {:?} is incomplete", file.path)));
             }
             selected.push(file.clone());
         }
         if selected.is_empty() {
-            return Err("download has no selected payload files".to_string());
+            return Err("download has no selected payload files".into());
         }
         let relative_paths = library_relative_paths(request, candidate, &selected, &self.movies_folder, &self.series_folder)?;
         let (import_id, payload_root, library_root) = (media_import.id.clone(), PathBuf::from(&download.download_path), self.library_root.clone());
-        self.blocking(move |stopping| {
+        self.blocking(move || {
             let mut result = Vec::with_capacity(selected.len());
             for file in &selected {
                 let source = safe_payload_path(&payload_root, &file.path)?;
-                let checksum = file_sha256(&source, file.length, stopping).map_err(|error| format!("verify {:?}: {error}", file.path))?;
+                check_payload(&source, file.length).map_err(|fault| fault.context(format!("verify {:?}", file.path)))?;
                 let relative = relative_paths.get(&file.id).cloned().ok_or("import plan is incomplete")?;
                 let mut identifier = Sha256::new();
                 identifier.update(import_id.as_bytes());
@@ -220,7 +236,7 @@ impl Processor {
                     destination_path: destination_path(&library_root, &relative).to_string_lossy().into_owned(),
                     relative_path: relative,
                     length: file.length,
-                    sha256: checksum,
+                    sha256: String::new(),
                     verified: true,
                     linked: false,
                     transfer_mode: TRANSFER_MODE_HARDLINK.to_string(),
@@ -235,16 +251,16 @@ impl Processor {
     async fn link_planned_files(&self, media_import: &mut MediaImport) -> Result<(), LinkError> {
         let stage_relative = format!("{STAGING_DIRECTORY}/{}", media_import.id);
         if !safe_relative_path(&stage_relative) {
-            return Err(LinkError::Failed("import id is not a safe directory name".to_string()));
+            return Err(LinkError::Failed("import id is not a safe directory name".into()));
         }
         let library_root = self.library_root.clone();
         let stage_root = {
             let (root, relative) = (library_root.clone(), stage_relative.clone());
-            self.blocking(move |_| ensure_directory(&root, &relative)).await.and_then(|result| result).map_err(LinkError::Failed)?
+            self.blocking(move || ensure_directory(&root, &relative)).await.and_then(|result| result).map_err(LinkError::Failed)?
         };
         let result = self.stage_and_publish(media_import, &stage_root).await;
         let cleanup = stage_root.clone();
-        let _ = self.blocking(move |_| std::fs::remove_dir_all(cleanup)).await;
+        let _ = self.blocking(move || std::fs::remove_dir_all(cleanup)).await;
         result
     }
 
@@ -254,16 +270,12 @@ impl Processor {
         for file in media_import.files.clone() {
             self.check_active(&media_import.request_id).await?;
             let (stage_root, link) = (stage_root.to_path_buf(), self.link.clone());
-            self.blocking(move |stopping| {
+            self.blocking(move || {
                 let label = &file.relative_path;
                 let source = Path::new(&file.source_path);
-                match file_sha256(source, file.length, stopping) {
-                    Ok(checksum) if checksum == file.sha256 => {}
-                    Ok(_) => return Err(format!("revalidate {label:?}: payload checksum changed after verification")),
-                    Err(error) => return Err(format!("revalidate {label:?}: {error}")),
-                }
+                check_payload(source, file.length).map_err(|fault| fault.context(format!("revalidate {label:?}")))?;
                 ensure_directory(&stage_root, parent_of(label))?;
-                ensure_hardlink(source, &destination_path(&stage_root, label), label, link.as_ref()).map_err(|error| format!("stage {label:?}: {error}"))?;
+                ensure_hardlink(source, &destination_path(&stage_root, label), label, link.as_ref()).map_err(|fault| fault.context(format!("stage {label:?}")))?;
                 Ok(())
             })
             .await
@@ -282,12 +294,12 @@ impl Processor {
             let file = media_import.files[index].clone();
             let (stage_root, library_root, link) = (stage_root.to_path_buf(), self.library_root.clone(), self.link.clone());
             let published = self
-                .blocking(move |_| {
+                .blocking(move || {
                     let label = &file.relative_path;
                     ensure_directory(&library_root, parent_of(label))?;
                     let destination = destination_path(&library_root, label);
                     let was_created = ensure_hardlink(&destination_path(&stage_root, label), &destination, label, link.as_ref())
-                        .map_err(|error| format!("import {label:?}: {error}"))?;
+                        .map_err(|fault| fault.context(format!("import {label:?}")))?;
                     Ok((was_created, destination))
                 })
                 .await
@@ -295,9 +307,9 @@ impl Processor {
             match published {
                 Ok((true, destination)) => created.push(destination),
                 Ok((false, _)) => {}
-                Err(reason) => {
+                Err(fault) => {
                     self.rollback(created).await;
-                    return Err(LinkError::Failed(reason));
+                    return Err(LinkError::Failed(fault));
                 }
             }
             media_import.files[index].linked = true;
@@ -305,7 +317,7 @@ impl Processor {
                 self.rollback(created).await;
                 return Err(match error {
                     AppError::Conflict(_) | AppError::Cancelled => LinkError::Interrupted(error),
-                    other => LinkError::Failed(other.to_string()),
+                    other => LinkError::Failed(Fault::temporary(other.to_string())),
                 });
             }
         }
@@ -313,7 +325,7 @@ impl Processor {
     }
 
     async fn rollback(&self, created: Vec<PathBuf>) {
-        let _ = self.blocking(move |_| remove_created_links(&created)).await;
+        let _ = self.blocking(move || remove_created_links(&created)).await;
     }
 
     /// The request must still be importing; a cancelled request must not
@@ -330,8 +342,24 @@ impl Processor {
         }
     }
 
-    /// Records the failure on the import and its request, then returns it.
-    async fn fail(&self, media_import: MediaImport, files: Option<Vec<ImportFile>>, reason: String) -> AppResult<()> {
+    /// Records the failure on the import and its request, then returns it. A
+    /// passing failure is only noted: the import runs again a little later,
+    /// from the start.
+    async fn fail(&self, mut media_import: MediaImport, files: Option<Vec<ImportFile>>, fault: Fault) -> AppResult<()> {
+        let Fault { reason, temporary } = fault;
+        if temporary {
+            let attempts = self.waiting.lock().get(&media_import.download_id).map_or(1, |(attempts, _)| attempts + 1);
+            if attempts < MAX_ATTEMPTS {
+                let delay = Duration::from_secs((2u64 << attempts).min(5 * 60));
+                self.waiting.lock().insert(media_import.download_id.clone(), (attempts, Instant::now() + delay));
+                tracing::warn!(import = %media_import.id, %reason, attempts, "import failed for now");
+                media_import.state = ImportState::Verifying;
+                media_import.error = reason.clone();
+                self.service.save_media_import(media_import, files).await?;
+                return Err(AppError::Invalid(reason));
+            }
+        }
+        self.waiting.lock().remove(&media_import.download_id);
         match self.service.mark_media_import_state(media_import, files, ImportState::Failed, &reason).await {
             Ok(()) => Err(AppError::Invalid(reason)),
             Err(error @ AppError::Conflict(_)) => Err(error),
@@ -344,7 +372,7 @@ enum LinkError {
     /// The import was cancelled or superseded; nothing is recorded.
     Interrupted(AppError),
     /// The import cannot succeed; recorded on the import and the request.
-    Failed(String),
+    Failed(Fault),
 }
 
 fn destination_path(root: &Path, relative: &str) -> PathBuf {

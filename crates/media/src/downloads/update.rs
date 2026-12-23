@@ -8,11 +8,35 @@ use super::{
     supervisor::{Managed, SharedManaged, Supervisor},
 };
 use crate::{
-    app::{DownloadFile, DownloadState, RequestStatus},
+    app::{Download, DownloadFile, DownloadState, RequestStatus},
     error::{AppError, AppResult},
 };
 
+/// A finished torrent only shares; its numbers are saved this often.
+const SAVE_SEEDING_EVERY: chrono::Duration = chrono::Duration::seconds(10);
+
 impl Supervisor {
+    /// A release that does not work. Another one takes its place when nobody
+    /// chose this one; otherwise the download fails with `reason`.
+    async fn give_up(&self, run_id: u64, managed: &Managed, download: Download, files: Option<Vec<DownloadFile>>, reason: &str) -> AppResult<()> {
+        let service = &self.inner.service;
+        let replaced = service.start_next_release(&download.request_id, reason).await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not switch to another release");
+            false
+        });
+        let info_hash = managed.torrent.info_hash();
+        if !replaced {
+            service.mark_download_state(download, files, DownloadState::Failed, reason).await?;
+        }
+        self.release(run_id, managed).await;
+        if replaced && !service.store().payload_in_use(info_hash.clone()).await.unwrap_or(true) {
+            // Not awaited here: it looks at every managed torrent, and this one is locked.
+            let supervisor = self.clone();
+            tokio::spawn(async move { supervisor.remove_payload(&info_hash).await });
+        }
+        Ok(())
+    }
+
     async fn release(&self, run_id: u64, managed: &Managed) {
         managed.torrent.drop_torrent().await;
         self.remove_managed(run_id, &managed.download.id);
@@ -35,8 +59,7 @@ impl Supervisor {
             if elapsed(managed.attached_at, now) >= self.inner.config.metadata_timeout {
                 latest.download_rate = 0;
                 latest.upload_rate = 0;
-                service.mark_download_state(latest, None, DownloadState::Failed, "torrent metadata was not found before the timeout").await?;
-                self.release(run_id, &managed).await;
+                self.give_up(run_id, &managed, latest, None, "torrent metadata was not found before the timeout").await?;
             }
             return Ok(());
         }
@@ -50,14 +73,14 @@ impl Supervisor {
             self.release(run_id, &managed).await;
             return Ok(());
         }
-        let runtime_files = managed.torrent.files();
+        // Asked before the files: once the check is over, the files are right.
+        let mut checking = managed.torrent.checking();
+        let mut runtime_files = managed.torrent.files();
         if !selection_matches_runtime(&managed.selected, &runtime_files) {
             match wanted_files(&latest.id, &request, &runtime_files) {
                 Ok((selected, _)) => managed.selected = selected,
                 Err(reason) => {
-                    service.mark_download_state(latest, None, DownloadState::Failed, &reason).await?;
-                    self.release(run_id, &managed).await;
-                    return Ok(());
+                    return self.give_up(run_id, &managed, latest, None, &reason).await;
                 }
             }
         }
@@ -68,14 +91,24 @@ impl Supervisor {
             let indices: Vec<usize> = runtime_files.iter().filter(|file| managed.selected.contains(&file.path)).map(|file| file.index).collect();
             managed.torrent.start_download(&indices).await.map_err(|_| AppError::invalid("torrent engine could not start the selected files"))?;
             managed.selection_started = true;
+            checking = managed.torrent.checking();
+            runtime_files = managed.torrent.files();
         }
-        if latest.metainfo.is_empty() {
+        let export_metainfo = !managed.metainfo_saved;
+        if export_metainfo {
             latest.metainfo = managed.torrent.metainfo().map_err(|_| AppError::invalid("torrent engine could not export metainfo"))?;
         }
         latest.info_hash = managed.torrent.info_hash();
         latest.name = managed.torrent.name();
         latest.download_path = self.inner.config.data_dir.join(&latest.info_hash).to_string_lossy().into_owned();
         let (files, total, completed) = snapshot_files(&latest.id, &runtime_files, &managed.selected);
+        // While data on disk is being checked the engine reports less than
+        // there is. What was known before stays, and nothing counts as a stall.
+        let files = (!checking || latest.files.is_empty()).then_some(files);
+        let completed = if checking { latest.completed_bytes.min(total) } else { completed };
+        if checking {
+            managed.last_progress_at = now;
+        }
         latest.total_bytes = total;
         latest.completed_bytes = completed;
         latest.progress = if total > 0 { completed as f64 / total as f64 } else { 0.0 };
@@ -94,16 +127,13 @@ impl Supervisor {
             managed.last_progress_at = now;
         }
         managed.last_completed_bytes = latest.completed_bytes;
-        let complete = latest.total_bytes > 0 && latest.completed_bytes >= latest.total_bytes;
+        let complete = !checking && latest.total_bytes > 0 && latest.completed_bytes >= latest.total_bytes;
         let stall = self.inner.config.stall_timeout;
         if !complete && latest.total_bytes > 0 && !stall.is_zero() && elapsed(managed.last_progress_at, now) >= stall {
             latest.download_rate = 0;
             latest.upload_rate = 0;
             let reason = format!("torrent received no data for {}; its reported peers may be unavailable", human_duration(stall));
-            managed.download = latest.clone();
-            service.mark_download_state(latest, Some(files), DownloadState::Failed, &reason).await?;
-            self.release(run_id, &managed).await;
-            return Ok(());
+            return self.give_up(run_id, &managed, latest, files, &reason).await;
         }
         managed.download = latest.clone();
         // A teardown that began while this step was reading the engine must
@@ -111,22 +141,28 @@ impl Supervisor {
         if !self.is_current(run_id) {
             return Err(AppError::Cancelled);
         }
-        match latest.state {
-            DownloadState::Completed => service.save_download_progress(latest, Some(files)).await,
-            DownloadState::Downloading if complete => service.mark_download_state(latest, Some(files), DownloadState::Completed, "").await,
+        if latest.state == DownloadState::Completed && complete && !export_metainfo && now - managed.last_saved < SAVE_SEEDING_EVERY {
+            return Ok(());
+        }
+        managed.last_saved = now;
+        let saved = match latest.state {
+            DownloadState::Completed => service.save_download_progress(latest, files).await,
+            DownloadState::Downloading if complete => service.mark_download_state(latest, files, DownloadState::Completed, "").await,
             _ if complete => {
                 // Payload that was already on disk is complete the first time
                 // it is observed. The request still has to pass through
                 // `downloading`, the only state that may lead to `verifying`.
-                service.mark_download_state(latest.clone(), Some(files.clone()), DownloadState::Downloading, "").await?;
+                service.mark_download_state(latest.clone(), files.clone(), DownloadState::Downloading, "").await?;
                 let started = service.get_download(&latest.id).await?;
                 latest.started_at = started.started_at;
                 latest.state = started.state;
-                service.mark_download_state(latest, Some(files), DownloadState::Completed, "").await
+                service.mark_download_state(latest, files, DownloadState::Completed, "").await
             }
-            DownloadState::Downloading => service.save_download_progress(latest, Some(files)).await,
-            _ => service.mark_download_state(latest, Some(files), DownloadState::Downloading, "").await,
-        }
+            DownloadState::Downloading => service.save_download_progress(latest, files).await,
+            _ => service.mark_download_state(latest, files, DownloadState::Downloading, "").await,
+        };
+        managed.metainfo_saved |= saved.is_ok();
+        saved
     }
 }
 

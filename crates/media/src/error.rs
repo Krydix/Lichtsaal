@@ -19,6 +19,10 @@ pub enum AppError {
     /// through the tunnel; the string is the gate's human-readable reason.
     #[error("{0}")]
     VpnClosed(String),
+    /// HTTP 503, code `sources_unreachable`. No release source answered; the
+    /// same request can succeed a moment later.
+    #[error("{0}")]
+    Unreachable(String),
     /// Work was abandoned because its owner shut down or was cancelled.
     #[error("operation cancelled")]
     Cancelled,

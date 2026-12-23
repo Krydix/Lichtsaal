@@ -154,7 +154,7 @@ impl Db {
 
     pub(super) fn list_media_imports(&mut self, request_id: String, limit: i64) -> AppResult<Vec<MediaImport>> {
         if request_id.is_empty() {
-            self.imports_where("ORDER BY created_at DESC, id DESC LIMIT ?1", vec![limit.into()], true)
+            self.imports_where(&newest_active_first("media_imports", "request_id", "created_at"), vec![limit.into()], true)
         } else {
             self.imports_where(
                 "WHERE request_id = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2",

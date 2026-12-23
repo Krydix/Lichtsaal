@@ -11,9 +11,12 @@ use crate::{
     ports::{AvailabilityQuery, LibraryPlayer},
 };
 
-/// An unreachable player stays recoverable for a full day (at the default
-/// 10 s retry) before the request fails visibly.
-pub const MAX_ATTEMPTS: i32 = 8_640;
+/// An unreachable player stays recoverable for a full day before the request
+/// fails visibly: five minutes at the default 10 s retry, then ever slower
+/// until an attempt every five minutes.
+pub const MAX_ATTEMPTS: i32 = 340;
+const QUICK_ATTEMPTS: i32 = 30;
+const SLOWEST: i32 = 30;
 
 const SCAN_REQUESTED: &str = "Kodi library scan requested; waiting for the imported item";
 
@@ -118,13 +121,18 @@ impl Processor {
         }
     }
 
+    fn delay(&self, attempts: i32) -> Duration {
+        self.retry * (attempts - QUICK_ATTEMPTS).clamp(1, SLOWEST) as u32
+    }
+
     async fn finish_failure(&self, scan: KodiScan, failure: String) {
         let id = scan.id.clone();
+        let attempts = scan.attempts;
         let result = if scan.attempts >= MAX_ATTEMPTS {
             let reason = format!("Kodi did not index the import after {} attempts: {failure}", scan.attempts);
             self.service.fail_kodi_scan(scan, &self.worker_id, &reason).await
         } else {
-            self.service.reschedule_kodi_scan(scan, &self.worker_id, &failure, self.retry).await
+            self.service.reschedule_kodi_scan(scan, &self.worker_id, &failure, self.delay(attempts)).await
         };
         if let Err(error) = result
             && !error.is_cancelled()
@@ -191,6 +199,15 @@ pub(crate) mod tests {
 
     async fn scans(service: &Service, request_id: &str) -> Vec<KodiScan> {
         service.list_kodi_scans(request_id, 10).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_player_is_asked_ever_slower_for_a_day() {
+        let fixture = movie_fixture().await;
+        let processor = Processor::new(fixture.service.clone(), Arc::new(FakePlayer::default()));
+        assert_eq!((processor.delay(1), processor.delay(30), processor.delay(200)), (Duration::from_secs(10), Duration::from_secs(10), Duration::from_secs(300)));
+        let hours = (1..MAX_ATTEMPTS).map(|attempt| processor.delay(attempt)).sum::<Duration>().as_secs() / 3600;
+        assert!((24..26).contains(&hours), "{hours}");
     }
 
     #[tokio::test]

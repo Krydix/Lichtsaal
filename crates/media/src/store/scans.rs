@@ -152,7 +152,7 @@ impl Db {
 
     pub(super) fn list_kodi_scans(&mut self, request_id: String, limit: i64) -> AppResult<Vec<KodiScan>> {
         if request_id.is_empty() {
-            query_all(&self.conn, &format!("{SCAN_SELECT} ORDER BY created_at DESC, id DESC LIMIT ?1"), [limit], scan_from_row)
+            query_all(&self.conn, &format!("{SCAN_SELECT} {}", newest_active_first("kodi_scans", "request_id", "created_at")), [limit], scan_from_row)
         } else {
             query_all(
                 &self.conn,

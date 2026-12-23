@@ -277,6 +277,45 @@ impl Service {
         Ok(queued)
     }
 
+    /// Puts a failed request back to work, without losing what is on disk: a
+    /// complete download is imported again, anything else searches again.
+    /// Data of the old release stays and is reused when the same one is taken.
+    pub async fn retry_request(&self, id: &str, actor_id: &str) -> AppResult<MediaRequest> {
+        let mut request = self.get_request(id).await?;
+        if request.status != RequestStatus::Failed {
+            return Err(AppError::conflict("only a failed request can be tried again"));
+        }
+        let store = &self.inner.store;
+        let complete = match store.get_download_for_request(request.id.clone()).await {
+            Ok(download) => matches!(download.state, DownloadState::Completed | DownloadState::SeedStopped),
+            Err(AppError::NotFound) => false,
+            Err(error) => return Err(error),
+        };
+        let imported = store.list_media_imports(request.id.clone(), 1).await?.first().is_some_and(|import| import.state == ImportState::Completed);
+        let resume = match (complete, imported) {
+            (true, true) => RetryFrom::LibraryScan,
+            (true, false) => RetryFrom::Import,
+            _ => RetryFrom::Search,
+        };
+        request.status = match resume {
+            RetryFrom::LibraryScan => RequestStatus::KodiScanning,
+            RetryFrom::Import => RequestStatus::Verifying,
+            RetryFrom::Search => {
+                request.selected_release_id.clear();
+                RequestStatus::Requested
+            }
+        };
+        request.error.clear();
+        request.updated_at = self.now();
+        let event = Event::new(new_id(), "request.retried", &request.id, "", actor_id, request.updated_at, &request)?;
+        let stored = store.retry_request(request.clone(), resume, event).await?;
+        self.publish(Some(stored));
+        if resume == RetryFrom::Search && self.download_settings().await?.release_picker == ReleasePicker::Auto {
+            self.download_automatically(&request.id).await?;
+        }
+        Ok(request)
+    }
+
     /// Gives up on a request that never got a release, with the reason shown in Activity.
     pub async fn fail_request_search(&self, request_id: &str, actor_id: &str, reason: &str) -> AppResult<MediaRequest> {
         let request = self.get_request(request_id).await?;

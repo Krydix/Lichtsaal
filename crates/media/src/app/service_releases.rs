@@ -8,6 +8,8 @@ use crate::{
     events::Event,
 };
 
+/// How many releases are tried for one request before it fails.
+const MAX_AUTOMATIC_RELEASES: usize = 3;
 const BUILTIN_READ_ONLY: &str = "built-in indexers can only be enabled or disabled";
 
 pub(crate) fn redact_secret(message: &str, secret: &str) -> String {
@@ -263,6 +265,105 @@ impl Service {
         actor_id: &str,
         correlation_id: &str,
     ) -> AppResult<ReleaseSelection> {
+        self.select_release(request_id, candidate_id, actor_id, correlation_id, false).await
+    }
+
+    /// The job that starts a release. `automatic` remembers that nobody chose
+    /// it, so that another one may take its place when it does not work.
+    fn acquisition_job(&self, request_id: &str, candidate_id: &str, automatic: bool) -> AppResult<Job> {
+        let now = self.now();
+        Ok(Job {
+            id: new_id(),
+            job_type: JOB_TYPE_ACQUIRE_RELEASE.to_string(),
+            aggregate_id: request_id.to_string(),
+            dedup_key: format!("acquire:{request_id}:{candidate_id}"),
+            payload: Some(serde_json::value::to_raw_value(&json!({
+                "requestId": request_id, "candidateId": candidate_id, "automatic": automatic,
+            }))?),
+            status: JobStatus::Pending,
+            priority: 100,
+            attempts: 0,
+            max_attempts: 5,
+            available_at: now,
+            lease_owner: String::new(),
+            lease_expires_at: None,
+            last_error: String::new(),
+            created_at: now,
+            started_at: None,
+            finished_at: None,
+            updated_at: now,
+        })
+    }
+
+    /// Replaces a release that turned out not to work with the next best one
+    /// of the same search. Only when nobody chose the release, and only a few
+    /// times. Returns whether another one was started; the old download is
+    /// forgotten then.
+    pub async fn start_next_release(&self, request_id: &str, reason: &str) -> AppResult<bool> {
+        let mut request = self.get_request(request_id).await?;
+        if !matches!(
+            request.status,
+            RequestStatus::ReleaseSelected | RequestStatus::AwaitingVpn | RequestStatus::FetchingMetadata | RequestStatus::Downloading
+        ) {
+            return Ok(false);
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Payload {
+            candidate_id: String,
+            #[serde(default)]
+            automatic: bool,
+        }
+        let jobs = self.inner.store.list_jobs(request.id.clone(), 100).await?;
+        let tried: Vec<Payload> = jobs
+            .iter()
+            .filter(|job| job.job_type == JOB_TYPE_ACQUIRE_RELEASE)
+            .filter_map(|job| serde_json::from_str(job.payload.as_ref()?.get()).ok())
+            .collect();
+        let automatic = tried.iter().any(|job| job.automatic && job.candidate_id == request.selected_release_id);
+        if !automatic || tried.len() >= MAX_AUTOMATIC_RELEASES {
+            return Ok(false);
+        }
+        let mut search = match self.inner.store.latest_release_search(request.id.clone()).await {
+            Ok(search) => search,
+            Err(AppError::NotFound) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let same = |left: &ReleaseCandidate, right: &ReleaseCandidate| !left.info_hash.is_empty() && left.info_hash.eq_ignore_ascii_case(&right.info_hash);
+        let used: Vec<ReleaseCandidate> = search.items.iter().filter(|item| tried.iter().any(|job| job.candidate_id == item.id)).cloned().collect();
+        search.items.retain(|item| !used.iter().any(|old| old.id == item.id || same(old, item)));
+        let Some(next) = super::autopick::auto_pick(&search.items, super::autopick::policy_for(false)).map(|pick| pick.candidate.clone()) else {
+            return Ok(false);
+        };
+        tracing::info!(request = %request.id, release = %next.title, %reason, "trying the next release");
+        let job = self.acquisition_job(&request.id, &next.id, true)?;
+        let previous = request.status;
+        request.status = RequestStatus::ReleaseSelected;
+        request.selected_release_id = next.id.clone();
+        request.error.clear();
+        request.updated_at = job.created_at;
+        let event = Event::new(
+            new_id(),
+            "release.replaced",
+            &request.id,
+            "",
+            "system:torrent-engine",
+            request.updated_at,
+            &json!({ "requestId": request.id, "candidateId": next.id, "jobId": job.id, "title": next.title, "reason": reason }),
+        )?;
+        let stored = self.inner.store.replace_release(request, previous, job, event).await?;
+        self.publish(Some(stored));
+        Ok(true)
+    }
+
+    async fn select_release(
+        &self,
+        request_id: &str,
+        candidate_id: &str,
+        actor_id: &str,
+        correlation_id: &str,
+        automatic: bool,
+    ) -> AppResult<ReleaseSelection> {
         let (request_id, candidate_id) = (request_id.trim(), candidate_id.trim());
         if request_id.is_empty() || candidate_id.is_empty() {
             return Err(AppError::invalid("request and release candidate IDs are required"));
@@ -288,28 +389,8 @@ impl Service {
                 request.status.as_str()
             )));
         }
-        let now = self.now();
-        let job = Job {
-            id: new_id(),
-            job_type: JOB_TYPE_ACQUIRE_RELEASE.to_string(),
-            aggregate_id: request.id.clone(),
-            dedup_key,
-            payload: Some(serde_json::value::to_raw_value(&json!({
-                "requestId": request.id, "candidateId": candidate.id,
-            }))?),
-            status: JobStatus::Pending,
-            priority: 100,
-            attempts: 0,
-            max_attempts: 5,
-            available_at: now,
-            lease_owner: String::new(),
-            lease_expires_at: None,
-            last_error: String::new(),
-            created_at: now,
-            started_at: None,
-            finished_at: None,
-            updated_at: now,
-        };
+        let job = self.acquisition_job(&request.id, &candidate.id, automatic)?;
+        let now = job.created_at;
         request.status = RequestStatus::ReleaseSelected;
         request.selected_release_id = candidate.id.clone();
         request.error.clear();
@@ -347,6 +428,15 @@ impl Service {
         let search = self.search_request_releases(&request.id, actor_id, "").await?;
         let picked = super::autopick::auto_pick(&search.items, super::autopick::policy_for(streaming));
         let Some(best) = picked.as_ref().map(|pick| pick.candidate) else {
+            // Sources that did not answer may well have it. Leave the request searching.
+            let silent: Vec<&str> = search.indexers.iter().filter(|indexer| !indexer.error.is_empty()).map(|indexer| indexer.indexer_name.as_str()).collect();
+            if !silent.is_empty() {
+                return Err(AppError::Unreachable(if silent.len() == search.indexers.len() {
+                    "The download sources could not be reached".to_string()
+                } else {
+                    format!("No suitable release yet, and {} could not be reached", silent.join(", "))
+                }));
+            }
             let reason = "No suitable release was found";
             let request = self.get_request(&request.id).await?;
             self.transition_request(request, RequestStatus::Failed, "request.failed", actor_id, "", reason).await?;
@@ -355,7 +445,7 @@ impl Service {
         if let Some(pick) = &picked {
             tracing::info!(request = %request.id, release = %best.title, "picked automatically: {}", pick.reason);
         }
-        Ok(self.select_release_candidate(&request.id, &best.id, actor_id, "").await?.request)
+        Ok(self.select_release(&request.id, &best.id, actor_id, "", true).await?.request)
     }
 
     pub async fn list_jobs(&self, request_id: &str, limit: i64) -> AppResult<Vec<Job>> {

@@ -295,10 +295,10 @@ async fn a_requested_film_downloads_by_itself_and_plays_over_http_while_it_downl
     // The fake engine fails where a real one waits: a read past the buffer ends the body early instead of inventing data.
     assert!(get(Some("bytes=999000-1000999"), "GET").await.1.is_err());
 
-    // Ending the session ends its stream.
+    // The film is still on the screen, so ending the session keeps its stream.
     let (status, stopped) = call(&router, "DELETE", "/api/media/v1/watch", None).await;
     assert_eq!((status, stopped["watch"]["phase"].as_str()), (200, Some("playing")));
-    assert_eq!(get(None, "GET").await.0.0, 404);
+    assert_eq!(get(None, "HEAD").await.0.0, 200);
     assert_eq!(call(&router, "GET", "/api/media/v1/watch", None).await.1, json!({"watch": null}));
     media.shutdown().await;
 }

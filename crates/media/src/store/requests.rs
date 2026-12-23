@@ -123,7 +123,7 @@ impl Db {
     }
 
     pub(super) fn list_requests(&mut self, limit: i64) -> AppResult<Vec<MediaRequest>> {
-        query_all(&self.conn, &format!("{REQUEST_SELECT} ORDER BY created_at DESC LIMIT ?1"), [limit], request_from_row)
+        query_all(&self.conn, &format!("{REQUEST_SELECT} {}", newest_active_first("media_requests", "id", "created_at")), [limit], request_from_row)
     }
 
     pub(super) fn merge_request_external_ids(&mut self, id: String, ids: ExternalIds) -> AppResult<MediaRequest> {
@@ -221,6 +221,62 @@ impl Db {
         let event = insert_event(&tx, event).map_err(|error| error.context("insert request event"))?;
         tx.commit()?;
         Ok(event)
+    }
+
+    pub(super) fn retry_request(&mut self, request: MediaRequest, resume: RetryFrom, event: Event) -> AppResult<Event> {
+        let tx = self.conn.transaction()?;
+        let now = fmt_time(request.updated_at);
+        let rows = tx.execute(
+            "UPDATE media_requests SET status = ?1, selected_release_id = NULLIF(?2, ''), error = '', updated_at = ?3
+             WHERE id = ?4 AND status = ?5",
+            params![request.status.as_str(), request.selected_release_id, now, request.id, RequestStatus::Failed.as_str()],
+        )?;
+        if rows != 1 {
+            return Err(AppError::conflict("only a failed request can be tried again"));
+        }
+        match resume {
+            RetryFrom::Search => {
+                tx.execute("DELETE FROM media_imports WHERE request_id = ?1", [&request.id])?;
+                tx.execute("DELETE FROM downloads WHERE request_id = ?1", [&request.id])?;
+                tx.execute("DELETE FROM jobs WHERE aggregate_id = ?1", [&request.id])?;
+            }
+            RetryFrom::Import => {
+                tx.execute(
+                    "UPDATE media_imports SET state = ?1, error = '', updated_at = ?2 WHERE request_id = ?3",
+                    params![ImportState::Verifying.as_str(), now, request.id],
+                )?;
+            }
+            RetryFrom::LibraryScan => {
+                tx.execute(
+                    "UPDATE kodi_scans SET state = ?1, attempts = 0, available_at = ?2, last_error = '', scan_started_at = NULL, updated_at = ?2
+                     WHERE request_id = ?3",
+                    params![KodiScanState::Pending.as_str(), now, request.id],
+                )?;
+            }
+        }
+        let event = insert_event(&tx, event)?;
+        tx.commit()?;
+        Ok(event)
+    }
+
+    /// Keeps everything about requests that are still being worked on.
+    pub(super) fn prune_history(&mut self, before: DateTime<Utc>) -> AppResult<usize> {
+        let before = fmt_time(before);
+        let tx = self.conn.transaction()?;
+        let events = tx.execute("DELETE FROM outbox_events WHERE occurred_at < ?1", [&before])?;
+        let finished = "request_id IN (SELECT id FROM media_requests WHERE status IN (?1, ?2, ?3) AND updated_at < ?4)";
+        let done = params![RequestStatus::Available.as_str(), RequestStatus::Failed.as_str(), RequestStatus::Cancelled.as_str(), before];
+        // The release that was taken stays: a download refers to it.
+        let candidates = tx.execute(
+            &format!("DELETE FROM release_candidates WHERE {finished} AND id NOT IN (SELECT candidate_id FROM downloads)"),
+            done,
+        )?;
+        tx.execute(
+            &format!("DELETE FROM release_searches WHERE {finished} AND id NOT IN (SELECT search_id FROM release_candidates)"),
+            done,
+        )?;
+        tx.commit()?;
+        Ok(events + candidates)
     }
 
     pub(super) fn list_events(&mut self, after: i64, limit: i64) -> AppResult<Vec<Event>> {

@@ -88,7 +88,7 @@ async fn verifies_and_hardlinks_without_changing_seed_payload() {
     assert_eq!((media_import.state, media_import.files.len(), media_import.mode.as_str()), (ImportState::Completed, 1, "hardlink"));
     let file = &media_import.files[0];
     assert!(file.verified && file.linked);
-    assert_eq!((file.relative_path.as_str(), file.sha256.len(), file.transfer_mode.as_str()), (WANTED_RELATIVE, 64, "hardlink"));
+    assert_eq!((file.relative_path.as_str(), file.transfer_mode.as_str()), (WANTED_RELATIVE, "hardlink"));
     assert!(same_inode(&fixture.source, &fixture.destination()), "library file does not share the seed payload inode");
     assert_eq!(std::fs::read(&fixture.source).unwrap(), fixture.content);
     assert_eq!(fixture.status().await, RequestStatus::KodiScanning);
@@ -113,7 +113,7 @@ async fn verifies_and_hardlinks_without_changing_seed_payload() {
 }
 
 #[tokio::test]
-async fn interrupted_import_resumes_from_the_persisted_plan() {
+async fn a_passing_disk_error_is_retried_and_a_lasting_one_fails_the_request() {
     let fixture = movie_fixture().await;
     // First run: the publishing link fails with a transient error.
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -124,10 +124,27 @@ async fn interrupted_import_resumes_from_the_persisted_plan() {
     let error = flaky.process(&fixture.download.id).await.unwrap_err().to_string();
     assert!(error.starts_with("import \"Movies/") && !error.contains(fixture.library_root.to_str().unwrap()), "{error}");
     assert!(!fixture.destination().exists());
-    assert_eq!(fixture.imports().await[0].state, ImportState::Failed);
-    assert_eq!(fixture.status().await, RequestStatus::Failed);
-    // A failed import is not retried.
-    fixture.processor().process(&fixture.download.id).await.unwrap_err();
+    let waiting = fixture.imports().await.remove(0);
+    assert_eq!((waiting.state, waiting.error.is_empty()), (ImportState::Verifying, false));
+    assert!(!fixture.status().await.is_terminal());
+    // Not again at once, but the next attempt succeeds.
+    flaky.process_pending().await;
+    assert!(!fixture.destination().exists());
+    flaky.process(&fixture.download.id).await.unwrap();
+    assert!(fixture.destination().exists());
+    assert_eq!(fixture.status().await, RequestStatus::KodiScanning);
+
+    let fixture = movie_fixture().await;
+    let broken = fixture.processor().with_linker(Arc::new(|_: &Path, _: &Path| Err(std::io::Error::other("disk failure"))));
+    for _ in 0..MAX_ATTEMPTS {
+        assert!(!fixture.status().await.is_terminal());
+        broken.process(&fixture.download.id).await.unwrap_err();
+    }
+    assert_eq!((fixture.imports().await[0].state, fixture.status().await), (ImportState::Failed, RequestStatus::Failed));
+    // Someone asks for another attempt.
+    fixture.service.retry_request(&fixture.download.request_id, "user:test").await.unwrap();
+    fixture.processor().process(&fixture.download.id).await.unwrap();
+    assert!(fixture.destination().exists());
 }
 
 #[tokio::test]

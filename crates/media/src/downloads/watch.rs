@@ -32,6 +32,9 @@ const RATE_WINDOW: i64 = 30;
 /// A rate measured for less than this is not held against the swarm.
 const WARM_UP: i64 = 20;
 const FEW_SEEDERS: i32 = 3;
+const UNREACHABLE: &str = "The download sources are not answering. Trying again.";
+/// Films that keep their stream after their session ended.
+const KEPT_STREAMS: usize = 3;
 
 /// Where a watch session is. `Slow` and `Stalled` wait for the viewer: the
 /// film keeps downloading, and it plays when it is ready or when the viewer
@@ -113,6 +116,8 @@ struct State {
     samples: VecDeque<(DateTime<Utc>, i64)>,
     runtime_seconds: Option<u64>,
     swarm_seeders: Option<i32>,
+    /// Sources that did not answer are not asked again before this time.
+    search_after: Option<DateTime<Utc>>,
 }
 
 struct Session {
@@ -130,6 +135,9 @@ struct Inner {
     gate: Arc<dyn VpnGate>,
     screen: parking_lot::Mutex<Option<Arc<dyn ScreenPlayer>>>,
     current: parking_lot::Mutex<Option<Arc<Session>>>,
+    /// Streams of ended sessions whose film may still be on the screen; the
+    /// player asks for them again with every seek. Newest last.
+    ended: parking_lot::Mutex<VecDeque<(String, StreamSource)>>,
     clock: Clock,
     interval: Duration,
 }
@@ -155,6 +163,7 @@ impl Watcher {
                 gate,
                 screen: parking_lot::Mutex::new(None),
                 current: parking_lot::Mutex::new(None),
+                ended: parking_lot::Mutex::default(),
                 clock: system_clock(),
                 interval: Duration::from_secs(1),
             }),
@@ -226,10 +235,11 @@ impl Watcher {
                 samples: VecDeque::new(),
                 runtime_seconds: None,
                 swarm_seeders: None,
+                search_after: None,
             }),
         });
         if let Some(previous) = self.inner.current.lock().replace(session.clone()) {
-            release(&previous);
+            self.release(&previous);
         }
         let watcher = self.clone();
         let looping = session.clone();
@@ -271,14 +281,33 @@ impl Watcher {
     /// playing keeps playing from what is on disk.
     pub fn stop(&self) -> Option<WatchStatus> {
         let session = self.inner.current.lock().take()?;
-        release(&session);
+        self.release(&session);
         Some(session.state.lock().status.clone())
     }
 
-    /// The file behind a stream token, while its session lives.
+    /// The file behind a stream token. A film that was playing when its
+    /// session ended keeps its stream.
     pub fn stream(&self, token: &str) -> Option<StreamSource> {
-        let session = self.inner.current.lock().clone().filter(|session| session.token == token)?;
-        session.state.lock().source.clone()
+        if let Some(session) = self.inner.current.lock().clone().filter(|session| session.token == token) {
+            return session.state.lock().source.clone();
+        }
+        self.inner.ended.lock().iter().find(|(ended, _)| ended == token).map(|(_, source)| source.clone())
+    }
+
+    fn release(&self, session: &Session) {
+        session.cancel.cancel();
+        let state = session.state.lock();
+        let Some(source) = state.source.clone() else { return };
+        if state.playing {
+            // The player still reads through this torrent; leave its order alone.
+            let mut ended = self.inner.ended.lock();
+            ended.push_back((session.token.clone(), source));
+            while ended.len() > KEPT_STREAMS {
+                ended.pop_front();
+            }
+        } else {
+            source.torrent.stop_streaming();
+        }
     }
 
     /// One look at the request. Returns whether the session needs another.
@@ -352,12 +381,20 @@ impl Watcher {
                 }
                 {
                     let mut state = session.state.lock();
+                    if state.search_after.is_some_and(|after| self.now() < after) {
+                        return Outcome::Wait(WatchPhase::Searching, UNREACHABLE.to_string());
+                    }
                     state.status.phase = WatchPhase::Searching;
                     state.status.message = "Looking for the best release.".to_string();
                 }
                 return match service.acquire_best_release(&request.id, "system:watch", true).await {
                     Ok(_) => Outcome::Wait(WatchPhase::Preparing, "Starting the download.".to_string()),
                     Err(AppError::VpnClosed(_)) => vpn(),
+                    // The session looks again by itself.
+                    Err(AppError::Unreachable(_)) => {
+                        session.state.lock().search_after = Some(self.now() + chrono::Duration::seconds(15));
+                        Outcome::Wait(WatchPhase::Searching, UNREACHABLE.to_string())
+                    }
                     Err(AppError::NotConfigured) => Outcome::Failed("No download sources are set up.".to_string()),
                     Err(error) => Outcome::Failed(sentence(&error.to_string())),
                 };
@@ -389,7 +426,12 @@ impl Watcher {
             DownloadState::Completed | DownloadState::SeedStopped => match main {
                 Some(file) if !download.download_path.is_empty() => {
                     let path = file.path.split('/').fold(PathBuf::from(&download.download_path), |path, part| path.join(part));
-                    if path.is_file() {
+                    // After seeding only the copy in the library is left.
+                    let library = match service.store().get_media_import_for_download(download.id.clone()).await {
+                        Ok(import) => import.files.into_iter().find(|linked| linked.linked && linked.download_file_id == file.id).map(|linked| PathBuf::from(linked.destination_path)),
+                        Err(_) => None,
+                    };
+                    if let Some(path) = [Some(path), library].into_iter().flatten().find(|path| path.is_file()) {
                         Outcome::Play { source: path.to_string_lossy().into_owned(), complete: true }
                     } else {
                         Outcome::Failed("The film is in the library; play it from there.".to_string())
@@ -579,15 +621,6 @@ impl Watcher {
         inner.clock = clock;
         inner.interval = interval;
         self
-    }
-}
-
-fn release(session: &Session) {
-    session.cancel.cancel();
-    let state = session.state.lock();
-    // A playing film still reads through the session's torrent; leave its order alone.
-    if let Some(source) = state.source.as_ref().filter(|_| !state.playing) {
-        source.torrent.stop_streaming();
     }
 }
 

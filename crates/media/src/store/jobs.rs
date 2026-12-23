@@ -1,4 +1,4 @@
-use rusqlite::{Row, params};
+use rusqlite::{Connection, Row, params};
 
 use super::*;
 
@@ -27,6 +27,33 @@ fn job_from_row(row: &Row<'_>) -> AppResult<Job> {
         finished_at: parse_opt_time(row.get(15)?)?,
         updated_at: parse_time(&row.get::<_, String>(16)?)?,
     })
+}
+
+fn insert_job(conn: &Connection, job: &Job, insert: &str) -> AppResult<()> {
+    conn.execute(
+        &format!(
+            "{insert} INTO jobs(id, type, aggregate_id, dedup_key, payload, status, priority, attempts, max_attempts,
+                available_at, last_error, created_at, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+        ),
+        params![
+            job.id,
+            job.job_type,
+            job.aggregate_id,
+            job.dedup_key,
+            job.payload.as_ref().map(|payload| payload.get()).unwrap_or(""),
+            job.status.as_str(),
+            job.priority,
+            job.attempts,
+            job.max_attempts,
+            fmt_time(job.available_at),
+            job.last_error,
+            fmt_time(job.created_at),
+            fmt_time(job.updated_at),
+        ],
+    )
+    .map_err(|error| AppError::Invalid(format!("enqueue job: {error}")))?;
+    Ok(())
 }
 
 impl Db {
@@ -68,56 +95,32 @@ impl Db {
         if rows != 1 {
             return Err(AppError::conflict("request release selection changed concurrently"));
         }
-        tx.execute(
-            "INSERT INTO jobs(id, type, aggregate_id, dedup_key, payload, status, priority, attempts, max_attempts,
-                available_at, last_error, created_at, updated_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                job.id,
-                job.job_type,
-                job.aggregate_id,
-                job.dedup_key,
-                job.payload.as_ref().map(|payload| payload.get()).unwrap_or(""),
-                job.status.as_str(),
-                job.priority,
-                job.attempts,
-                job.max_attempts,
-                fmt_time(job.available_at),
-                job.last_error,
-                fmt_time(job.created_at),
-                fmt_time(job.updated_at),
-            ],
-        )
-        .map_err(|error| AppError::Invalid(format!("enqueue acquisition job: {error}")))?;
+        insert_job(&tx, &job, "INSERT")?;
         let event = insert_event(&tx, event).map_err(|error| error.context("save release selection event"))?;
         tx.commit()?;
         Ok((job, Some(event)))
     }
 
+    pub(super) fn replace_release(&mut self, request: MediaRequest, expected: RequestStatus, job: Job, event: Event) -> AppResult<Event> {
+        let tx = self.conn.transaction()?;
+        let rows = tx.execute(
+            "UPDATE media_requests SET status = ?1, selected_release_id = ?2, error = '', updated_at = ?3 WHERE id = ?4 AND status = ?5",
+            params![request.status.as_str(), request.selected_release_id, fmt_time(request.updated_at), request.id, expected.as_str()],
+        )?;
+        if rows != 1 {
+            return Err(AppError::conflict("request state changed concurrently"));
+        }
+        tx.execute("DELETE FROM media_imports WHERE request_id = ?1", [&request.id])?;
+        tx.execute("DELETE FROM downloads WHERE request_id = ?1", [&request.id])?;
+        insert_job(&tx, &job, "INSERT")?;
+        let event = insert_event(&tx, event)?;
+        tx.commit()?;
+        Ok(event)
+    }
+
     /// Adds a job unless one with its dedup key exists; returns the stored one.
     pub(super) fn enqueue_job(&mut self, job: Job) -> AppResult<Job> {
-        self.conn
-            .execute(
-                "INSERT OR IGNORE INTO jobs(id, type, aggregate_id, dedup_key, payload, status, priority, attempts, max_attempts,
-                    available_at, last_error, created_at, updated_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                params![
-                    job.id,
-                    job.job_type,
-                    job.aggregate_id,
-                    job.dedup_key,
-                    job.payload.as_ref().map(|payload| payload.get()).unwrap_or(""),
-                    job.status.as_str(),
-                    job.priority,
-                    job.attempts,
-                    job.max_attempts,
-                    fmt_time(job.available_at),
-                    job.last_error,
-                    fmt_time(job.created_at),
-                    fmt_time(job.updated_at),
-                ],
-            )
-            .map_err(|error| AppError::Invalid(format!("enqueue job: {error}")))?;
+        insert_job(&self.conn, &job, "INSERT OR IGNORE")?;
         query_one(&self.conn, &format!("{JOB_SELECT} WHERE dedup_key = ?1"), [&job.dedup_key], job_from_row)
     }
 
@@ -127,7 +130,7 @@ impl Db {
 
     pub(super) fn list_jobs(&mut self, aggregate_id: String, limit: i64) -> AppResult<Vec<Job>> {
         if aggregate_id.is_empty() {
-            query_all(&self.conn, &format!("{JOB_SELECT} ORDER BY created_at DESC, id DESC LIMIT ?1"), [limit], job_from_row)
+            query_all(&self.conn, &format!("{JOB_SELECT} {}", newest_active_first("jobs", "aggregate_id", "created_at")), [limit], job_from_row)
         } else {
             query_all(
                 &self.conn,

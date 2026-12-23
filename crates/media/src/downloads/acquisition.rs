@@ -15,6 +15,8 @@ use crate::{
 };
 
 const VPN_WAIT: Duration = Duration::from_secs(15 * 60);
+/// How long an automatic download waits for sources that do not answer.
+const UNREACHABLE_PATIENCE: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub struct AcquisitionHandler {
     service: Service,
@@ -62,10 +64,13 @@ impl JobHandler for AcquisitionHandler {
             Err(AppError::VpnClosed(_)) => self.wait_for_vpn(&payload.request_id, "VPN gate closed before torrent startup completed").await,
             Err(error) => {
                 let message = error.to_string();
-                if job.attempts >= job.max_attempts
-                    && let Err(mark_error) = self.service.fail_torrent_acquisition(&payload.request_id, &message).await
-                {
-                    return JobResult::fail(format!("{message}; {mark_error}"));
+                if job.attempts >= job.max_attempts {
+                    if self.service.start_next_release(&payload.request_id, &message).await.unwrap_or(false) {
+                        return JobResult::Failed(message);
+                    }
+                    if let Err(mark_error) = self.service.fail_torrent_acquisition(&payload.request_id, &message).await {
+                        return JobResult::fail(format!("{message}; {mark_error}"));
+                    }
                 }
                 JobResult::Failed(message)
             }
@@ -110,6 +115,18 @@ impl JobHandler for AutoSelectHandler {
             // Cancelled, or someone chose a release meanwhile: nothing left to do.
             Ok(_) | Err(AppError::NotFound) => JobResult::Succeeded,
             Err(AppError::VpnClosed(_)) => waiting(),
+            // The sources did not answer. That usually passes, for example
+            // right after the VPN connected; look again, less and less often.
+            Err(AppError::Unreachable(reason)) => {
+                let waited = (chrono::Utc::now() - job.created_at).to_std().unwrap_or_default();
+                if waited < UNREACHABLE_PATIENCE {
+                    return JobResult::wait(reason, (waited / 2).clamp(Duration::from_secs(10), Duration::from_secs(30 * 60)));
+                }
+                match self.service.fail_request_search(&payload.request_id, "system:auto-download", &reason).await {
+                    Ok(_) => JobResult::Succeeded,
+                    Err(error) => JobResult::fail(error),
+                }
+            }
             // No release fits. The request was failed with that reason; searching again at once finds the same.
             Err(AppError::Conflict(_)) => JobResult::Succeeded,
             Err(error) => {
