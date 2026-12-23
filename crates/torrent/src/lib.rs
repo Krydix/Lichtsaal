@@ -10,6 +10,7 @@ mod bencode;
 #[cfg(test)]
 mod e2e;
 pub mod metainfo;
+pub mod resume;
 mod sources;
 mod storage;
 mod torrent;
@@ -87,6 +88,7 @@ impl Session {
             left: 0,
             name_hint,
             storage: None,
+            checking: 0,
             progress: watch::channel(0).0,
         }));
         let (ready_tx, ready) = watch::channel(false);
@@ -171,7 +173,14 @@ impl Torrent {
 
     /// Marks a file as wanted. Nothing is downloaded until a file is wanted.
     pub fn download_file(&self, index: usize) {
+        self.inner.shared.lock().checking += 1;
         let _ = self.inner.cmd.send(Cmd::WantFile(index));
+    }
+
+    /// True while files that were already on disk are still being checked.
+    /// Until then their verified bytes are too low.
+    pub fn checking(&self) -> bool {
+        self.inner.shared.lock().checking > 0
     }
 
     pub fn stats(&self) -> Stats {

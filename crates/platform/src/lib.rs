@@ -29,6 +29,27 @@ pub fn system_language() -> String {
         .unwrap_or_else(|| "en-US".into())
 }
 
+/// Lets a file have holes, so that writing its end first does not fill
+/// everything before it with zeros. Unix filesystems do this on their own;
+/// NTFS has to be told.
+#[cfg(not(windows))]
+pub fn allow_sparse(_: &fs::File) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn allow_sparse(file: &fs::File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
+    let mut returned = 0u32;
+    // SAFETY: the handle is open for writing for the whole call, and this
+    // control code takes and returns no buffer.
+    let done = unsafe {
+        DeviceIoControl(file.as_raw_handle(), FSCTL_SET_SPARSE, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut())
+    };
+    if done == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
 pub fn data_base() -> Option<PathBuf> {
     dirs::data_local_dir()
 }

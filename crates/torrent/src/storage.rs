@@ -62,6 +62,10 @@ impl Storage {
             std::fs::create_dir_all(parent)?;
         }
         let file = Arc::new(OpenOptions::new().read(true).write(create).create(create).truncate(false).open(&slot.path)?);
+        if create && let Err(error) = platform::allow_sparse(&file) {
+            // Not every filesystem can; the file is then filled with zeros up to the first write.
+            tracing::debug!(%error, "file cannot be sparse");
+        }
         if create {
             *guard = Some(file.clone());
         }
@@ -111,6 +115,22 @@ impl Storage {
                 let mut handle = file.as_ref();
                 handle.seek(SeekFrom::Start(file_offset))?;
                 handle.read_exact(&mut buf[at..at + len])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Where every file lies, in metainfo order.
+    pub fn paths(&self) -> Vec<&Path> {
+        self.files.iter().map(|slot| slot.path.as_path()).collect()
+    }
+
+    /// Flushes everything written so far to the disk itself.
+    pub fn sync(&self) -> io::Result<()> {
+        for slot in &self.files {
+            let file = slot.handle.lock().clone();
+            if let Some(file) = file {
+                file.sync_all()?;
             }
         }
         Ok(())

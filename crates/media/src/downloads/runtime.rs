@@ -76,6 +76,12 @@ pub trait RuntimeTorrent: Send + Sync {
     /// [`ready`](Self::ready).
     fn files(&self) -> Vec<RuntimeFile>;
 
+    /// True while data that was already on disk is still being checked.
+    /// Until then [`RuntimeFile::bytes_completed`] says too little.
+    fn checking(&self) -> bool {
+        false
+    }
+
     /// Cumulative transfer counters and current peer counts.
     fn stats(&self) -> RuntimeStats;
 
