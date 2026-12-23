@@ -1,7 +1,10 @@
 name: CI
 
 on:
+    # Release builds the tags. Their commits are already tested on the branch, and a
+    # second Mac job for the same commit makes a runner shortage more likely.
     push:
+        branches: ["**"]
     pull_request:
 
 permissions:

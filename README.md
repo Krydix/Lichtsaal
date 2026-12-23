@@ -111,6 +111,8 @@ The [Release workflow](.github/workflows/release.yml) does the steps above on Gi
 3. CI builds the Mac app, ZIP, DMG and PKG and signs and notarizes them. It builds the Windows setup EXE and ZIP and the Debian package. It then signs `Lichtsaal-updates.json` and creates a draft release with `SHA256SUMS.txt`.
 4. Check the draft and publish it. Installed apps see it on their next check.
 
+If GitHub has no free runner for a job, the [Retry workflow](.github/workflows/retry.yml) re-runs it, up to six attempts in total. It never retries a build or test that failed.
+
 Without the Apple secrets the Mac build is ad hoc signed and not notarized, so macOS asks users to allow it once under **System Settings → Privacy & Security**. Add the secrets later and the same workflow signs and notarizes. Updates that the app downloads itself are not quarantined, so they open without that prompt. Only Apple Silicon Macs are built in CI. The Windows installer is not Authenticode-signed yet, so SmartScreen warns on first install.
 
 ### yt-dlp updates
