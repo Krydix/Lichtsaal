@@ -36,7 +36,7 @@ const READY: u32 = 60;
 const FILM_SPEED: f32 = 120.;
 const PITCH: f32 = 14.;
 // The idle scene only moves sprites, without drawing the view again.
-const IDLE_FPS: f32 = 30.;
+const IDLE_FPS: f32 = 60.;
 
 struct FilmRun {
     // First visible point outside the winding, then the guide wheel center.
