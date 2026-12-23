@@ -24,6 +24,10 @@
                 <span>VPN server</span>
                 <strong>{{ status.server }}</strong>
             </div>
+            <div v-if="status.mtu">
+                <span>Tunnel MTU</span>
+                <strong>{{ status.mtu }} bytes{{ status.reducedMtu ? " · Smaller packets for NordVPN" : "" }}</strong>
+            </div>
             <div v-if="status.tunnelIp">
                 <span>Address seen by others</span>
                 <strong>{{ status.tunnelIp }}</strong>

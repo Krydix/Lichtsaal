@@ -51,6 +51,36 @@ fn check_exit(direct: Ipv4Addr, exit: Ipv4Addr) -> Result<()> {
     Ok(())
 }
 
+const NORD_MTU: usize = 1420;
+const SMALL_MTU: usize = 1280;
+
+// A single unavailable address service is common. Only repeated tunnel
+// timeouts justify rebuilding the connection with smaller packets.
+#[derive(Debug)]
+struct ExitTimeout;
+impl std::fmt::Display for ExitTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Two VPN exit checks timed out")
+    }
+}
+impl std::error::Error for ExitTimeout {}
+
+fn nord_mtu(path: &std::path::Path) -> usize {
+    if std::fs::read(path.with_file_name("nordvpn-mtu")).is_ok_and(|v| v == b"1280") {
+        SMALL_MTU
+    } else {
+        NORD_MTU
+    }
+}
+
+fn remember_small_mtu(path: &std::path::Path) -> Result<()> {
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().context("Missing data folder")?)?;
+    write!(file, "{SMALL_MTU}")?;
+    file.persist(path.with_file_name("nordvpn-mtu"))?;
+    Ok(())
+}
+
 const NORD_API: &str = "https://api.nordvpn.com";
 const RECHECK_EVERY: Duration = Duration::from_secs(300);
 const RECOVERY_GRACE: Duration = Duration::from_secs(25);
@@ -85,6 +115,8 @@ pub struct VpnStatus {
     pub gate_open: bool,
     pub reason: String,
     pub server: String,
+    pub mtu: Option<usize>,
+    pub reduced_mtu: bool,
     pub exit_country: Option<String>,
     pub tunnel_ip: Option<String>,
     pub direct_ip: Option<String>,
@@ -117,6 +149,7 @@ struct View {
     phase: Phase,
     reason: String,
     server: String,
+    mtu: Option<usize>,
     tunnel_ip: Option<String>,
     direct_ip: Option<String>,
     exit_country: Option<String>,
@@ -154,6 +187,7 @@ impl VpnManager {
                 reason: if failed { "Could not read the saved VPN. Check credential access and restart or reconfigure downloads." }
                     else { "No VPN is set up yet, so downloads are blocked." }.into(),
                 server: String::new(),
+                mtu: None,
                 tunnel_ip: None,
                 direct_ip: None,
                 exit_country: None,
@@ -203,6 +237,8 @@ impl VpnManager {
             gate_open,
             reason: if gate_open { String::new() } else { view.reason.clone() },
             server: view.server.clone(),
+            mtu: view.mtu,
+            reduced_mtu: matches!(stored.as_ref(), Some(Stored::Nordvpn { .. })) && view.mtu == Some(SMALL_MTU),
             exit_country: view.exit_country.clone().filter(|_| gate_open),
             tunnel_ip: view.tunnel_ip.clone().filter(|_| gate_open),
             direct_ip: view.direct_ip.clone(),
@@ -224,13 +260,17 @@ impl VpnManager {
 
     fn close_tunnel(&self) {
         *self.inner.live.lock() = None;
-        self.inner.view.lock().tunnel_ip = None;
+        let mut view = self.inner.view.lock();
+        view.tunnel_ip = None;
+        view.mtu = None;
     }
 
     fn save(&self, stored: Option<Stored>) -> Result<()> {
         let mut current = self.inner.stored.lock();
         storage::save(&self.inner.path, stored.as_ref())?;
         *current = stored;
+        // A new profile must prove its own packet size.
+        let _ = std::fs::remove_file(self.inner.path.with_file_name("nordvpn-mtu"));
         {
             let mut view = self.inner.view.lock();
             view.verified_at = None;
@@ -347,6 +387,7 @@ impl VpnManager {
             }).collect(),
             Stored::Nordvpn { private_key, country } => {
                 let servers = self.nord_servers(country.as_deref()).await.context("Could not get a NordVPN server list")?;
+                let mtu = nord_mtu(&self.inner.path);
                 servers
                     .into_iter()
                     .map(|(label, server)| {
@@ -360,7 +401,7 @@ impl VpnManager {
                                 address: "10.5.0.2".parse().unwrap(),
                                 dns: vec!["103.86.96.100".parse().unwrap(), "103.86.99.100".parse().unwrap()],
                                 keepalive_secs: 25,
-                                mtu: 1420,
+                                mtu,
                             },
                         ))
                     })
@@ -394,9 +435,10 @@ impl VpnManager {
         Err(last.context("Could not check your normal IPv4 address"))
     }
 
-    async fn tunnel_ip(&self, net: &SharedNet) -> Result<(Ipv4Addr, Option<String>)> {
+    async fn tunnel_ip(&self, net: &SharedNet, try_smaller: bool) -> Result<(Ipv4Addr, Option<String>)> {
         let http = HttpClient::new(net.clone()).with_timeout(Duration::from_secs(10)).with_max_body(4096);
         let mut last = anyhow!("No address service answered");
+        let mut timeouts = 0;
         // Country is optional. Only the tunnel contacts the trace endpoint.
         for service in std::iter::once(TRACE).chain(IP_ECHO_SERVICES.iter().copied()) {
             let result = async {
@@ -406,6 +448,12 @@ impl VpnManager {
             match result {
                 Ok(exit) => return Ok(exit),
                 Err(e) => {
+                    if try_smaller && matches!(e.downcast_ref::<vpnnet::HttpError>(), Some(vpnnet::HttpError::Timeout)) {
+                        timeouts += 1;
+                        if timeouts == 2 {
+                            return Err(ExitTimeout.into());
+                        }
+                    }
                     last = e;
                     self.progress(format!("VPN check failed at {service} ({last}). Trying another service."));
                 }
@@ -414,9 +462,9 @@ impl VpnManager {
         Err(last.context("Could not check the VPN exit address"))
     }
 
-    async fn verify(&self, net: &SharedNet, epoch: u64) -> Result<()> {
+    async fn verify(&self, net: &SharedNet, epoch: u64, try_smaller: bool) -> Result<()> {
         let tunnel = async {
-            let exit = self.tunnel_ip(net).await?;
+            let exit = self.tunnel_ip(net, try_smaller).await?;
             self.progress("VPN exit received. Waiting for your normal IPv4 address.".into());
             Ok::<_, anyhow::Error>(exit)
         };
@@ -473,26 +521,51 @@ impl VpnManager {
         let mut connected = None;
         let candidates = self.candidates(stored).await?;
         let count = candidates.len();
-        for (index, (label, config)) in candidates.into_iter().enumerate() {
-            if superseded() { return Ok(()); }
-            self.inner.view.lock().server = label.clone();
-            let attempt = format!("Server {} of {count}", index + 1);
-            self.set(Phase::Connecting, format!("{attempt} · Waiting for a WireGuard handshake."));
-            match Tunnel::connect(&config).await {
-                Ok(tunnel) => {
-                    if superseded() { return Ok(()); }
-                    self.set(Phase::Verifying, format!("{attempt} · Comparing normal and VPN IPv4 addresses."));
-                    if let Err(error) = self.verify(&tunnel.net(), epoch).await {
-                        last = error.context(format!("server {label}"));
-                        continue;
-                    }
-                    connected = Some((label, tunnel));
-                    break;
+        let nord = matches!(stored, Stored::Nordvpn { .. });
+        'servers: for (index, (label, mut config)) in candidates.into_iter().enumerate() {
+            let mut retry = false;
+            loop {
+                if superseded() { return Ok(()); }
+                {
+                    let mut view = self.inner.view.lock();
+                    view.server = label.clone();
+                    view.mtu = Some(config.mtu);
                 }
-                Err(error) => last = error.context(format!("server {label}")),
+                let attempt = if retry {
+                    format!("Exit checks timed out at MTU {NORD_MTU}. Retrying at MTU {SMALL_MTU}")
+                } else {
+                    format!("Server {} of {count} · MTU {}", index + 1, config.mtu)
+                };
+                self.set(Phase::Connecting, format!("{attempt} · Waiting for a WireGuard handshake."));
+                let tunnel = match Tunnel::connect(&config).await {
+                    Ok(tunnel) => tunnel,
+                    Err(error) => {
+                        last = error.context(format!("server {label}"));
+                        continue 'servers;
+                    }
+                };
+                if superseded() { return Ok(()); }
+                self.set(Phase::Verifying, format!("{attempt} · Comparing normal and VPN IPv4 addresses."));
+                let try_smaller = nord && config.mtu == NORD_MTU;
+                match self.verify(&tunnel.net(), epoch, try_smaller).await {
+                    Err(e) if try_smaller && e.is::<ExitTimeout>() => {
+                        // Drop the old stack before handshaking again. No socket
+                        // from either attempt is published until verification.
+                        config.mtu = SMALL_MTU;
+                        retry = true;
+                    }
+                    Err(error) => {
+                        last = error.context(format!("server {label}, MTU {}", config.mtu));
+                        continue 'servers;
+                    }
+                    Ok(()) => {
+                        connected = Some((label, tunnel, retry));
+                        break 'servers;
+                    }
+                }
             }
         }
-        let Some((label, tunnel)) = connected else { return Err(last) };
+        let Some((label, tunnel, retry)) = connected else { return Err(last) };
         if superseded() {
             return Ok(());
         }
@@ -501,6 +574,10 @@ impl VpnManager {
         {
             let _guard = self.inner.stored.lock();
             if superseded() { return Ok(()); }
+            if !net.is_up() { bail!("The VPN disconnected during verification."); }
+            if retry && let Err(error) = remember_small_mtu(&self.inner.path) {
+                tracing::warn!(%error, "Could not remember the verified NordVPN MTU");
+            }
             *self.inner.live.lock() = Some(Live { tunnel, net: net.clone() });
             self.inner.view.lock().verified_at = Some(Instant::now());
             self.set(Phase::Protected, "");
@@ -525,18 +602,18 @@ impl VpnManager {
                         bail!("The VPN server stopped answering.");
                     }
                     self.set(Phase::Reconnecting, "Handshake restored. Checking both IPv4 addresses.");
-                    self.verify(&net, epoch).await?;
+                    self.verify(&net, epoch, false).await?;
                     if superseded() { return Ok(()); }
                     self.inner.view.lock().verified_at = Some(Instant::now());
                     self.set(Phase::Protected, "");
                 }
                 _ = recheck.tick() => {
-                    if let Err(error) = self.verify(&net, epoch).await {
+                    if let Err(error) = self.verify(&net, epoch, false).await {
                         // Close the gate while the check is repeated: one failed lookup may be a
                         // hiccup, but downloads must not run on an unproven tunnel meanwhile.
                         self.set(Phase::Reconnecting, format!("{error:#} · Checking again in 5s."));
                         tokio::time::sleep(Duration::from_secs(5)).await;
-                        self.verify(&net, epoch).await?;
+                        self.verify(&net, epoch, false).await?;
                         if superseded() {
                             return Ok(());
                         }
@@ -612,6 +689,60 @@ async fn reconnect_route(State(vpn): State<VpnManager>) -> Json<VpnStatus> {
 mod tests {
     use super::*;
 
+    struct StalledNet;
+
+    #[async_trait::async_trait]
+    impl vpnnet::Net for StalledNet {
+        async fn tcp_connect(&self, _: std::net::SocketAddr) -> std::io::Result<vpnnet::TcpConn> {
+            unreachable!("DNS never finished")
+        }
+
+        async fn udp_bind(&self) -> std::io::Result<Box<dyn vpnnet::UdpConn>> {
+            std::future::pending().await
+        }
+
+        fn dns_servers(&self) -> Vec<std::net::SocketAddr> {
+            vec!["127.0.0.1:53".parse().unwrap()]
+        }
+
+        fn is_up(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn two_exit_timeouts_request_one_smaller_retry_without_opening_or_caching() {
+        let dir = tempfile::tempdir().unwrap();
+        let vpn = VpnManager::start(dir.path().into()).unwrap();
+        let net: SharedNet = Arc::new(StalledNet);
+        let start = tokio::time::Instant::now();
+        let error = vpn.tunnel_ip(&net, true).await.unwrap_err();
+        assert!(error.is::<ExitTimeout>());
+        assert_eq!(start.elapsed(), Duration::from_secs(20));
+        let error = vpn.tunnel_ip(&net, false).await.unwrap_err();
+        assert!(!error.is::<ExitTimeout>());
+        assert_eq!(start.elapsed(), Duration::from_secs(60));
+        assert!(vpn.net().is_none() && !vpn.status().gate_open);
+        assert_eq!(nord_mtu(&vpn.inner.path), NORD_MTU);
+    }
+
+    #[tokio::test]
+    async fn remembered_mtu_is_bounded_and_does_not_override_manual_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let vpn = VpnManager::start(dir.path().into()).unwrap();
+        let path = &vpn.inner.path;
+        std::fs::write(path.with_file_name("nordvpn-mtu"), b"9999").unwrap();
+        assert_eq!(nord_mtu(path), NORD_MTU);
+        remember_small_mtu(path).unwrap();
+        assert_eq!(nord_mtu(path), SMALL_MTU);
+        let key = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
+        let config = format!("[Interface]\nPrivateKey={key}\nAddress=10.0.0.2\nDNS=10.0.0.1\nMTU=1360\n[Peer]\nPublicKey={key}\nAllowedIPs=0.0.0.0/0\nEndpoint=127.0.0.1:51820");
+        let profiles = vpn.candidates(&Stored::Wireguard { config, backups: vec![] }).await.unwrap();
+        assert_eq!(profiles[0].1.mtu, 1360);
+        vpn.clear().unwrap();
+        assert_eq!(nord_mtu(path), NORD_MTU);
+    }
+
     #[test]
     fn exit_checks_require_distinct_ipv4_addresses_and_country_is_optional() {
         let (ip, country) = parse_exit("ip=203.0.113.1\nloc=DE\n", true).unwrap();
@@ -674,7 +805,7 @@ mod tests {
         assert_eq!(profiles[1].0,"second.example:51820");
         assert!(vpn.net().is_none());
         let Json(status) = status_route(State(vpn),Some(axum::Extension(Remote))).await;
-        for key in ["directIp","tunnelIp","exitCountry","verifiedSecsAgo","server","provider"] { assert!(status.get(key).is_none()); }
+        for key in ["directIp","tunnelIp","exitCountry","verifiedSecsAgo","server","provider","mtu","reducedMtu"] { assert!(status.get(key).is_none()); }
     }
 
     #[tokio::test]

@@ -370,6 +370,10 @@ impl Ui<'_, '_> {
             } else {
                 format!("Downloads paused · {}", text(vpn, "reason"))
             }));
+        if let Some(mtu) = vpn["mtu"].as_u64() {
+            let detail = if vpn["reducedMtu"] == true { " · Smaller packets for NordVPN" } else { "" };
+            network = network.child(self.label(format!("Tunnel MTU · {mtu} bytes{detail}")));
+        }
         if let Some(seconds) = vpn["verifiedSecsAgo"].as_u64() {
             let age = match seconds {
                 0..=59 => format!("{seconds}s"),
