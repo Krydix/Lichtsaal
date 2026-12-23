@@ -3,7 +3,7 @@
 use super::{
     Card, HEIGHT, LIT, Layout, Projection, WIDTH,
     camera::{Plane, Shot},
-    exchange, plate,
+    exchange, exchange_time, plate,
 };
 use gpui::{Div, RenderImage, div, img, prelude::*, px, rgb};
 use std::sync::{Arc, LazyLock};
@@ -223,9 +223,9 @@ impl Shot {
                     .object_fit(gpui::ObjectFit::Fill),
             );
         }
-        let lifted = card
-            .and_then(Card::exchange_time)
-            .is_some_and(exchange::reel_lifted);
+        // Over the credits the video position drives the change, not the card.
+        let exchange_time = exchange_time(live_exchange, card);
+        let lifted = exchange_time.is_some_and(exchange::reel_lifted);
         if booth.x(490.) > 0. {
             let machine = if lifted { &l.spindle } else { &l.machine };
             stage = stage.child(sprite(machine, booth, 0., 240.));
@@ -306,7 +306,7 @@ impl Shot {
                 .when(self.plate > 0., |d| {
                     d.child(img(LIT.clone()).absolute().size_full().opacity(self.plate))
                 });
-            let foreground = if let Some(elapsed) = live_exchange.or_else(|| card.and_then(Card::exchange_time)) {
+            let foreground = if let Some(elapsed) = exchange_time {
                 layout.exchange(foreground, elapsed, self.plate)
             } else {
                 layout.transport(foreground, true)

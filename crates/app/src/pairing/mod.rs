@@ -413,6 +413,12 @@ impl Projector {
     }
 }
 
+/// How far a reel change has come. Over the credits the video position drives
+/// it, and the card then leaves the time to the video.
+fn exchange_time(live: Option<f32>, card: Option<&Card>) -> Option<f32> {
+    live.or_else(|| card.and_then(Card::exchange_time))
+}
+
 impl Card {
     fn exchange_time(&self) -> Option<f32> {
         let Card::Next(scene) = self else { return None };
@@ -487,6 +493,24 @@ mod tests {
             assert!(y > 0. && y + height < h && x > w / 3. && x + width < w);
         }
         assert_eq!(screen_rect(480., 400.), (110., 70., 260., 260.));
+    }
+
+    #[test]
+    fn a_live_reel_change_lifts_the_reel_off_the_plate() {
+        let mut scene = crate::browse::Scene::default();
+        scene.next = Some(gateway::NextEpisode {
+            token: 1,
+            id: 1,
+            title: String::new(),
+            meta: String::new(),
+            art: String::new(),
+            seconds: 6,
+            during_credits: true,
+        });
+        let card = Card::Next(Arc::new(scene));
+        let lifted = |live| exchange_time(live, Some(&card)).is_some_and(exchange::reel_lifted);
+        assert!(!lifted(Some(1.)) && lifted(Some(4.)) && !lifted(Some(9.)));
+        assert!(!lifted(None));
     }
 
     #[test]
