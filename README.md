@@ -78,7 +78,7 @@ Run `make mac-installers` to build the app, ZIP, DMG and PKG together. For a pub
 
 ### Desktop updates and diagnostics
 
-Under **Settings → Lichtsaal**, choose **Check now** or enable **Automatic updates** for checks on launch and every 24 hours. Automatic checks are off by default. The native app checks the latest stable [GitHub release](https://github.com/Krydix/Lichtsaal/releases). Builds without a public key only announce newer versions. With a key, a check also downloads the matching update in the background. The app verifies the signed manifest, version, package size and SHA-256 digest.
+Under **Settings → General**, choose **Check now** or enable **Automatic updates** for checks on launch and every 24 hours. Automatic checks are off by default. The native app checks the latest stable [GitHub release](https://github.com/Krydix/Lichtsaal/releases). Builds without a public key only announce newer versions. With a key, a check also downloads the matching update in the background. The app verifies the signed manifest, version, package size and SHA-256 digest.
 
 On Apple Silicon, choose **Update and restart** to replace the entire app in its current folder. During playback, **Update after playback** waits for playback to stop. You can cancel the scheduled restart in Settings. The phone remote briefly disconnects. Lichtsaal restores the window, desktop or TV mode, browsing history, filters and scroll position. Open forms and unsaved edits can postpone the update. Queue and library data stay in their usual location.
 
@@ -125,7 +125,7 @@ The app checks that list 20 seconds after launch and then every six hours. It ve
 | Linux    | The same wheels              | `/usr/bin/python3` instead of the distribution's `yt-dlp` |
 | Windows  | `yt-dlp.exe` from yt-dlp     | In place of `helpers\yt-dlp.exe`, with the bundled FFmpeg |
 
-The shipped yt-dlp stays as the fallback. When an app or system update ships the same or a newer yt-dlp, the download is removed. `YT_DLP_BIN` turns this off. **Settings → Lichtsaal** shows the yt-dlp version in use, and **Update yt-dlp now** checks immediately.
+The shipped yt-dlp stays as the fallback. When an app or system update ships the same or a newer yt-dlp, the download is removed. `YT_DLP_BIN` turns this off. **Settings → General** shows the yt-dlp version in use, and **Update yt-dlp now** checks immediately.
 
 ### Secrets and variables for releases
 
@@ -160,7 +160,7 @@ With the built-in player selected, open **Settings → Library** (⌘,). Use **A
 
 Lichtsaal reads these folders and shows the titles to all paired devices. **Remove** leaves files and watch history intact. Disconnected folders keep their last index and appear offline. Reconnect at the same path and choose **Scan library** to refresh immediately. Phone admins can check numbered source status and rescan in Settings. Only the desktop app can show or change folder paths.
 
-**Managed storage** is separate from those read-only sources. It holds downloads in `torrents/` and imported titles in `library/Movies` and `library/TV Shows`. Choose an empty folder on a filesystem that supports hard links. Changes apply on restart once the folder is online and downloads, imports and seeding have finished. Existing files stay where they are. Add the previous Movies and TV Shows folders as sources if you want to keep browsing them. An explicit `LICHTSAAL_MEDIA_ROOT` takes precedence. External Kodi continues to use its own sources.
+**Storage** is separate from those read-only sources. It holds downloads in `torrents/` and imported titles in `library/Movies` and `library/TV Shows`. Choose an empty folder on a filesystem that supports hard links. Changes apply on restart once the folder is online and downloads, imports and seeding have finished. Existing files stay where they are. Add the previous Movies and TV Shows folders as sources if you want to keep browsing them. An explicit `LICHTSAAL_MEDIA_ROOT` takes precedence. External Kodi continues to use its own sources.
 
 For offline artwork put `poster.jpg` and `fanart.jpg` in a movie or series directory. For loose movies use the video stem with `-poster.jpg` or `-fanart.jpg`. Local metadata accepts `movie.nfo`, `tvshow.nfo` and movie files with a matching `.nfo` sidecar. Filename IDs take precedence over sidecar IDs. **Fix match** on a local title overrides both without renaming files.
 
@@ -189,7 +189,7 @@ After upgrading, pair previous non-owner remotes again. Account, Kodi connection
 - Tap **+** to queue a video or choose **Play next** from its menu. A checkmark means it’s already queued. **Undo** removes the entry you just added. Drag the numbered handle to reorder, swipe left to remove, or use the arrow and remove buttons.
 - The server remembers up to 500 unfinished YouTube videos across paired remotes. Playback resumes after 20 seconds watched unless you reached 95% or the last ten seconds. A timestamp in a pasted link takes priority, even in the queue. Tap **Start over** to go back to the beginning.
 - In **Queue**, tap the current chapter between the timestamps to jump to another chapter. Timestamps in comments and replies also seek the video.
-- In **Settings → Player**, choose the household audio language, subtitle mode and subtitle language. Changes apply when the next movie or episode starts. Auto YouTube quality follows the display resolution up to 4K. A manual limit takes precedence.
+- In **Settings → Playback**, choose the household audio language, subtitle mode and subtitle language. Changes apply when the next movie or episode starts. Auto YouTube quality follows the display resolution up to 4K. A manual limit takes precedence.
 - The built-in player starts with **Original** audio and **Automatic** English subtitles. Automatic prefers full subtitles when the audio is in another language and forced translations when the languages match. Always requests a full track when available. Off hides subtitles. Original uses catalog or track information when available and falls back to the file’s default or selected audio.
 - On **Remote**, use the audio and subtitle menus for both the built-in player and Kodi. Only selectable tracks appear. An admin’s language and subtitle choices for an episode carry over to that series. A guest’s changes apply to the current video. Changing a household preference clears earlier series choices for that preference.
 - With the built-in player, open an active subtitle track’s menu to change size or adjust timing in quarter-second steps. Tap the timing readout to reset it. These adjustments apply to the current video. Some image-based subtitles have a fixed size.

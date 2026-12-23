@@ -87,7 +87,7 @@ impl Render for Tip {
     }
 }
 
-fn tip(control: Stateful<Div>, words: impl Into<gpui::SharedString>) -> Stateful<Div> {
+pub(super) fn tip(control: Stateful<Div>, words: impl Into<gpui::SharedString>) -> Stateful<Div> {
     let words = words.into();
     control.tooltip(move |_, cx| cx.new(|_| Tip(words.clone())).into())
 }
@@ -188,8 +188,8 @@ impl Ui<'_, '_> {
             if !reason.is_empty() {
                 subtitle = format!("{subtitle}   ·   {reason}");
             }
-            let mut line = row()
-                .flex_wrap()
+            let mut line = self
+                .line()
                 .child(tip(
                     self.quiet()
                         .flex_none()

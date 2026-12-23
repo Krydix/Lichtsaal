@@ -11,6 +11,8 @@ use std::cell::{Cell, RefCell};
 mod activity;
 mod settings;
 mod videos;
+#[cfg(target_os = "macos")]
+pub(super) use settings::tab as settings_tab;
 
 // All desktop measurements scale with the same rem as GPUI's spacing utilities.
 fn unit(pixels: f32) -> gpui::Rems {
@@ -31,6 +33,9 @@ const ACCENT: u32 = 0xff334f;
 const ACCENT_HOVER: u32 = 0xff4b64;
 const GOOD: u32 = 0x35d07f;
 const INK: u32 = 0x111418;
+
+/// The width of a menu, and of the control in Settings that opens one.
+const MENU: f32 = 220.;
 
 fn row() -> Div {
     div().flex().items_center().gap_2().flex_none()
@@ -156,6 +161,18 @@ impl Ui<'_, '_> {
             })
     }
 
+    /// One entry of a list, as a card of its own.
+    fn line(&self) -> Div {
+        row()
+            .flex_wrap()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .rounded(unit(13.))
+            .bg(self.rgb(PANEL))
+            .border(unit(1.))
+            .border_color(self.rgba(0xffffff0e))
+    }
     fn label(&self, s: impl Into<String>) -> Div {
         div().text_size(unit(13.)).text_color(self.rgb(DIM)).child(s.into())
     }
@@ -341,16 +358,21 @@ impl Ui<'_, '_> {
     }
 
     /// The phone's section tabs, laid out across the top for a big screen.
-    fn topbar(&self, compact: bool) -> Div {
+    fn topbar(&self) -> Div {
+        // Names matter more than icons, so the icons give way first. In a
+        // small window only the open section keeps its name.
+        let room = f32::from(self.window.viewport_size().width) - if self.d.playing { 150. } else { 0. };
+        let compact = room < 1100.;
+        let icons = compact || room >= 1360.;
         let active_section = self.d.location.page.section();
         let tab = |s: Section, path: &str| {
             let active = active_section == s;
-            self.click(Action::Open(Page::Main(s)))
+            let tab = self.click(Action::Open(Page::Main(s)))
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap_2()
-                .px(unit(if compact && !active { 10. } else { 14. }))
+                .px(unit(if compact && !active { 10. } else if icons { 14. } else { 11. }))
                 .h(unit(38.))
                 .rounded(unit(10.))
                 .text_size(unit(13.))
@@ -358,8 +380,9 @@ impl Ui<'_, '_> {
                 .text_color(self.rgb(if active { TEXT } else { DIM }))
                 .when(active, |d| d.bg(self.rgba(0xffffff1a)))
                 .hover(|s| s.text_color(self.rgb(TEXT)))
-                .child(self.tinted(path, if active { 0xff6b7e } else { DIM }))
-                .when(!compact || active, |d| d.child(s.title()))
+                .when(icons, |d| d.child(self.tinted(path, if active { 0xff6b7e } else { DIM })))
+                .when(!compact || active, |d| d.child(s.title()));
+            if compact && !active { activity::tip(tab, s.title()) } else { tab }
         };
         let group = |items: &[(Section, &str)]| {
             let mut g = row()
@@ -377,6 +400,7 @@ impl Ui<'_, '_> {
         let round = |path: &str, action: Action, active: bool| {
             self.click(action)
                 .size(unit(42.))
+                .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -392,13 +416,15 @@ impl Ui<'_, '_> {
             .px_6()
             .h(unit(72.))
             .flex_none()
-            .child(
-                div()
-                    .text_size(unit(22.))
-                    .font_weight(FontWeight::EXTRA_BOLD)
-                    .mr_2()
-                    .child("Lichtsaal"),
-            )
+            .when(room >= 860., |bar| {
+                bar.child(
+                    div()
+                        .text_size(unit(22.))
+                        .font_weight(FontWeight::EXTRA_BOLD)
+                        .mr_2()
+                        .child("Lichtsaal"),
+                )
+            })
             .child(spacer())
             .child(group(&[
                 (Library, "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"),
@@ -981,15 +1007,8 @@ impl Ui<'_, '_> {
                 body = body.child(shelf(format!("Season {}", episode["season"])).mt_4());
             }
             body = body.child(
-                row()
-                    .flex_wrap()
+                self.line()
                     .gap_4()
-                    .px_4()
-                    .py_3()
-                    .rounded(unit(13.))
-                    .bg(self.rgb(PANEL))
-                    .border(unit(1.))
-                    .border_color(self.rgba(0xffffff0e))
                     .child(
                         div()
                             .w(unit(44.))
@@ -1026,14 +1045,7 @@ impl Ui<'_, '_> {
         for season in list(&item["seasons"]) {
             let number = season["number"].as_u64().unwrap_or_default();
             body = body.child(
-                row()
-                    .flex_wrap()
-                    .px_4()
-                    .py_3()
-                    .rounded(unit(13.))
-                    .bg(self.rgb(PANEL))
-                    .border(unit(1.))
-                    .border_color(self.rgba(0xffffff0e))
+                self.line()
                     .child(self.button(
                         format!("Season {number}   ›"),
                         Action::Open(Page::Season(item.clone(), number)),
@@ -1091,8 +1103,7 @@ impl Ui<'_, '_> {
         for (i, item) in items.iter().enumerate() {
             let path = format!("/api/queue/{}", encode(text(item, "queueId")));
             body = body.child(
-                row()
-                    .flex_wrap()
+                self.line()
                     .child(self.label(format!("{:02}", i + 1)))
                     .child(
                         self.click(youtube(item))
@@ -1149,7 +1160,7 @@ impl Ui<'_, '_> {
                     let media = &item["media"];
                     let tag = format!("{}={}", text(media, "source"), text(media, "id"));
                     body = body.child(
-                        row()
+                        self.line()
                             .child(
                                 div()
                                     .flex_1()
@@ -1165,10 +1176,18 @@ impl Ui<'_, '_> {
             Page::Devices => {
                 let mut body = column().child(title("Kodi devices"));
                 for device in list(&data["devices"]) {
-                    body = body.child(row().child(self.button(
-                        format!("{}    {}", text(device, "name"), text(device, "address")),
-                        Action::Form(Form::new("kodi", device)),
-                    )));
+                    body = body.child(
+                        self.line()
+                            .child(
+                                column()
+                                    .gap_1()
+                                    .flex_1()
+                                    .min_w(unit(200.))
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(text(device, "name").to_owned()))
+                                    .child(self.label(text(device, "address"))),
+                            )
+                            .child(self.button("Use…", Action::Form(Form::new("kodi", device)))),
+                    );
                 }
                 body.when(list(&data["devices"]).is_empty(), |d| {
                     d.child(self.label("No devices found."))
@@ -1183,7 +1202,7 @@ impl Ui<'_, '_> {
                 let mut body = column().child(title(format!("{}   ·   Season {number}", text(show, "title"))));
                 for episode in list(&data["episodes"]) {
                     body = body.child(
-                        row()
+                        self.line()
                             .child(
                                 div()
                                     .flex_1()
@@ -1211,7 +1230,7 @@ impl Ui<'_, '_> {
                         encode(id),
                         encode(text(item, "id"))
                     );
-                    body = body.child(row().child(div().flex_1().child(text(item, "title").to_owned())).child(
+                    body = body.child(self.line().child(div().flex_1().min_w(unit(240.)).child(text(item, "title").to_owned())).child(
                         self.button(
                             "Select",
                             confirm(
@@ -1288,13 +1307,20 @@ impl Ui<'_, '_> {
             );
         }
         header = header.child(spacer());
+        let settings = matches!(loc.page, Page::Main(Settings));
+        if settings && d.welcome {
+            header = header
+                .child(self.button("Open file…", Action::File))
+                .child(self.primary(if d.setup.is_none() { "Skip setup" } else { "Done" }, Action::Finish));
+        }
         let mut main = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .w_full()
-            .max_w(unit(1680.))
+            // Settings read better as a narrow page than spread over a wide window.
+            .max_w(unit(if section == Settings { 1100. } else { 1680. }))
             .mx_auto()
             .px_6()
             .pt_2()
@@ -1394,6 +1420,12 @@ impl Ui<'_, '_> {
         if self.page.loading && self.page.data.is_null() && d.form.is_none() && !matches!(loc.page, Page::Video(_)) {
             return main;
         }
+        // The categories come first, so their focus ids don't depend on the page.
+        let wide = self.width > 820.;
+        let tabs = settings.then(|| {
+            self.zone.set(Zone::Side);
+            self.settings_tabs(wide)
+        });
         self.zone.set(Zone::Content);
         let pane = if let Some(form) = &d.form {
             d.form_scroll
@@ -1403,7 +1435,19 @@ impl Ui<'_, '_> {
                 .pane("desktop-scroll", false, self.content().pb_6(), self.window, self.cx, self.projected)
         };
         self.zone.set(Zone::Chrome);
-        main.child(pane.flex_1().min_h_0())
+        match tabs {
+            Some(tabs) => main.child(
+                div()
+                    .flex()
+                    .when(!wide, |d| d.flex_col())
+                    .flex_1()
+                    .min_h_0()
+                    .gap(unit(if wide { 32. } else { 16. }))
+                    .child(tabs)
+                    .child(pane.flex_1().min_w_0().min_h_0()),
+            ),
+            None => main.child(pane.flex_1().min_h_0()),
+        }
     }
 
     /// The keys that work here, always on screen like a console's button guide.
@@ -1430,11 +1474,15 @@ impl Ui<'_, '_> {
                 .child(div().text_size(unit(12.)).text_color(self.rgb(DIM)).child(what.to_owned()))
         };
         let mut bar = row().gap_5().px_6().h(unit(46.)).flex_none().border_t(unit(1.)).border_color(self.rgba(0xffffff0e));
-        if d.editing {
+        if d.editing && d.form.is_some() {
+            bar = bar
+                .child(key("⏎", "Next field"))
+                .child(key(if cfg!(target_os = "macos") { "⌘S" } else { "Ctrl S" }, "Save"))
+                .child(key("esc", "Cancel"));
+        } else if d.editing {
             bar = bar
                 .child(key("⏎", "Search"))
-                .child(key("esc", "Stop typing"))
-                .child(key("tab", "Next field"));
+                .child(key("esc", "Stop typing"));
         } else {
             let on_card = d
                 .nav
@@ -1574,7 +1622,7 @@ impl Desktop {
         self.nav.begin();
         let ui = self.ui(window, cx, 0., None);
         // Preserve the focus IDs used to pick the library spotlight.
-        let _ = ui.topbar(f32::from(window.viewport_size().width) < 1240.);
+        let _ = ui.topbar();
         let _ = ui.main();
         self.artwork(ui.artwork.into_inner(), window, cx);
         self.pending_art.is_empty()
@@ -1621,7 +1669,6 @@ impl Desktop {
 
     fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>, mono: f32, page: Option<&PageFrame>) -> gpui::AnyElement {
         if page.is_none() { self.poll(cx); }
-        let w = f32::from(window.viewport_size().width);
         self.nav.begin();
         let overlay = self.overlay();
         let ui = self.ui(window, cx, mono, page);
@@ -1672,7 +1719,7 @@ impl Desktop {
                 )
                 .into_any_element();
         }
-        let topbar = ui.topbar(w < 1240.);
+        let topbar = ui.topbar();
         let main = ui.main();
         let hints = ui.hints();
         let root = div()
@@ -1731,7 +1778,7 @@ impl Desktop {
             .child(topbar.relative())
             .child(main.relative())
             .child(hints.relative())
-            .children(self.menu.as_ref().map(|menu| ui.video_menu(menu)));
+            .children(self.menu.as_ref().map(|menu| ui.menu(menu)));
         // The live page may already contain new results. Defer pagination,
         // image eviction and focus restoration until the camera lands.
         if page.is_some() { return root.into_any_element(); }
