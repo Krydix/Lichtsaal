@@ -80,8 +80,8 @@ jobs:
             - name: Test inside the latest released Mac app
               if: runner.os == 'macOS'
               run: |
-                  gh release download --repo "$GITHUB_REPOSITORY" --pattern Lichtsaal-macOS.zip --dir "$RUNNER_TEMP/app"
-                  ditto -x -k "$RUNNER_TEMP/app/Lichtsaal-macOS.zip" "$RUNNER_TEMP/app"
+                  gh release download --repo "$GITHUB_REPOSITORY" --pattern "Lichtsaal-macOS*.zip" --dir "$RUNNER_TEMP/app"
+                  ditto -x -k "$RUNNER_TEMP"/app/Lichtsaal-macOS*.zip "$RUNNER_TEMP/app"
                   python3 -I packaging/release/yt-dlp-channel.py test-mac work "$RUNNER_TEMP/app/Lichtsaal.app"
             - name: Test with the system Python, as the Linux app runs it
               if: runner.os == 'Linux'

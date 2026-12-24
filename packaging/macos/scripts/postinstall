@@ -1,0 +1,11 @@
+#!/bin/bash
+# Installer writes the app as root. Give it to the person who is signed in, like
+# a copy dragged from the DMG, so Lichtsaal can replace itself on later updates.
+set -euo pipefail
+app="$2/Lichtsaal.app"
+owner=$(stat -f %u /dev/console)
+# At the login window or during a remote install nobody owns the screen. Those
+# copies stay with root and keep updating through this package.
+if ((owner >= 500)) && [[ -d "$app" && ! -L "$app" ]]; then
+    chown -RhP "$owner" "$app"
+fi
