@@ -1,4 +1,10 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use axum::{Router, http::StatusCode, routing::get};
 
@@ -373,6 +379,39 @@ async fn serve(app: Router) -> String {
         let _ = axum::serve(listener, app).await;
     });
     format!("http://{address}")
+}
+
+/// A new download is attached by its job and by the restore loop of the
+/// runtime that the job just started. Both can be fetching the torrent file.
+/// Whatever happens to the slower fetch must not undo the start.
+#[tokio::test]
+async fn a_slower_second_fetch_of_the_torrent_file_does_not_undo_the_start() {
+    for second_fails in [false, true] {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let answered = Arc::new(AtomicUsize::new(0));
+        let route = {
+            let (hits, answered) = (hits.clone(), answered.clone());
+            get(move || async move {
+                let second = hits.fetch_add(1, Ordering::SeqCst) == 1;
+                tokio::time::sleep(Duration::from_millis(if second { 600 } else { 200 })).await;
+                answered.fetch_add(1, Ordering::SeqCst);
+                if second && second_fails { Err(StatusCode::FORBIDDEN) } else { Ok(super::metainfo::tests::torrent()) }
+            })
+        };
+        let base = serve(Router::new().route("/download", route)).await;
+        let searcher = FixtureSearcher { download_url: format!("{base}/download"), ..FixtureSearcher::default() };
+        let h = harness_with(TestGate::open(), searcher, TorrentState::single("Arrival.2016.mkv", 1_000, 0), |_| {}).await;
+        let selection = h.select().await;
+        let queued = h.supervisor.queue(&selection.request.id, &selection.candidate.id).await.unwrap();
+        assert_eq!(queued.state, DownloadState::Downloading);
+        while answered.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let stored = h.download(&selection.request.id).await;
+        assert_eq!((stored.state, stored.error.as_str()), (DownloadState::Downloading, ""));
+        assert_eq!(h.factory.runtime().metainfos.lock().unwrap().len(), 1);
+    }
 }
 
 #[tokio::test]

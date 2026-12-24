@@ -246,13 +246,12 @@ impl Supervisor {
         if let Ok(candidate) = self.inner.service.torrent_source(candidate_id).await {
             self.check_disk_space(candidate.size)?;
         }
-        let (mut download, _) = self.inner.service.prepare_torrent_acquisition(request_id, candidate_id).await?;
+        let (download, _) = self.inner.service.prepare_torrent_acquisition(request_id, candidate_id).await?;
         self.inner.needs_pause_sweep.store(true, Ordering::SeqCst);
         self.ensure_running().await?;
         if let Err(error) = self.attach(download.clone()).await {
             if !matches!(error, AppError::VpnClosed(_) | AppError::Cancelled) {
-                download.error = error.to_string();
-                let _ = self.inner.service.save_download_progress(download, None).await;
+                self.save_attach_error(&download.id, &error).await;
             }
             return Err(error);
         }
@@ -384,7 +383,7 @@ impl Supervisor {
                 return;
             }
         };
-        for mut download in downloads {
+        for download in downloads {
             if !self.is_current(run_id) {
                 return;
             }
@@ -397,12 +396,11 @@ impl Supervisor {
                 continue;
             }
             let id = download.id.clone();
-            match self.attach(download.clone()).await {
+            match self.attach(download).await {
                 Ok(()) | Err(AppError::VpnClosed(_) | AppError::Cancelled) => {}
                 Err(error) => {
                     tracing::warn!(download = %id, %error, "attach torrent download");
-                    download.error = error.to_string();
-                    let _ = self.inner.service.save_download_progress(download, None).await;
+                    self.save_attach_error(&id, &error).await;
                 }
             }
         }
@@ -417,6 +415,23 @@ impl Supervisor {
         self.inner.service.mark_download_state(download, Some(files), DownloadState::SeedStopped, "").await
     }
 
+    fn is_managed(&self, download_id: &str) -> bool {
+        self.inner.state.lock().run.as_ref().is_some_and(|run| run.managed.contains_key(download_id))
+    }
+
+    /// Notes on a download why it could not be attached, unless another
+    /// attempt attached it meanwhile.
+    async fn save_attach_error(&self, download_id: &str, error: &AppError) {
+        let _attach = self.inner.attach.lock().await;
+        if self.is_managed(download_id) {
+            return;
+        }
+        if let Ok(mut stored) = self.inner.service.get_download(download_id).await {
+            stored.error = error.to_string();
+            let _ = self.inner.service.save_download_progress(stored, None).await;
+        }
+    }
+
     /// Adds a download to the current runtime. A no-op when it is already
     /// managed.
     pub(super) async fn attach(&self, mut download: Download) -> AppResult<()> {
@@ -424,16 +439,23 @@ impl Supervisor {
         let source_url = source.download_url.trim();
         let magnet = source_url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:"));
         download.metainfo = self.inner.service.store().download_metainfo(download.id.clone()).await?;
+        let mut fetched = false;
         let known = self.inner.state.lock().run.as_ref().is_none_or(|run| run.managed.contains_key(&download.id));
         // Errors below are reduced to fixed messages: engine errors and
         // sources may contain provider URLs.
         if download.metainfo.is_empty() && !magnet && !known {
             // Before the lock, so that a dead link delays only its own download.
             let Some(net) = self.inner.gate.net() else { return Err(self.closed_error()) };
-            let (metainfo, info_hash) = fetch_metainfo(net, source_url).await.map_err(|reason| attach_error(&reason))?;
-            download.metainfo = metainfo;
-            download.info_hash = info_hash;
-            self.inner.service.save_download_progress(download.clone(), None).await?;
+            match fetch_metainfo(net, source_url).await {
+                Ok((metainfo, info_hash)) => {
+                    download.metainfo = metainfo;
+                    download.info_hash = info_hash;
+                    fetched = true;
+                }
+                // Another attempt got the file and started the download.
+                Err(_) if self.is_managed(&download.id) => return Ok(()),
+                Err(reason) => return Err(attach_error(&reason)),
+            }
         }
         let _attach = self.inner.attach.lock().await;
         let (run_id, runtime) = {
@@ -454,6 +476,11 @@ impl Supervisor {
             Ok(stored) if stored.state != download.state => return Ok(()),
             Err(AppError::NotFound) => return Ok(()),
             _ => {}
+        }
+        if fetched {
+            // Only now: during the fetch another attempt may have started this
+            // download, and this older copy would have undone that.
+            self.inner.service.save_download_progress(download.clone(), None).await?;
         }
         if download.info_hash.is_empty() {
             download.info_hash = source.info_hash.trim().to_lowercase();
