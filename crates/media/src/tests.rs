@@ -114,7 +114,8 @@ async fn request_flows_from_keyless_catalog_to_library_through_the_vpn_gate() {
     let (status, _) = call(&router, "POST", "/api/media/v1/settings/indexers", Some(json!({"name": "Local", "type": "torznab", "baseUrl": indexer_url, "enabled": true}))).await;
     assert_eq!(status, 201);
 
-    let (status, request) = call(&router, "POST", "/api/media/v1/requests", Some(json!({"media": found["items"][0]["media"], "title": "The Matrix", "scope": {"kind": "movie"}, "qualityProfile": "1080p", "requestedBy": "user:e2e"}))).await;
+    // This test picks the release itself. The automatic search would race with it once the gate opens.
+    let (status, request) = call(&router, "POST", "/api/media/v1/requests", Some(json!({"media": found["items"][0]["media"], "title": "The Matrix", "scope": {"kind": "movie"}, "qualityProfile": "1080p", "requestedBy": "user:e2e", "autoDownload": false}))).await;
     assert_eq!(status, 201, "{request}");
     let request_id = request["id"].as_str().unwrap().to_string();
     let request_path = format!("/api/media/v1/requests/{request_id}");
