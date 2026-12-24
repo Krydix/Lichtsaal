@@ -22,7 +22,7 @@ pub struct BrowserAuth {
     process: Mutex<Option<Child>>,
 }
 
-use platform::browser_candidates as candidates;
+use platform::{browser_candidates as candidates, devtools::Endpoint};
 
 /// Only cookies for youtube.com / google.com (and subdomains) are exported.
 pub fn is_session_cookie_domain(domain: &str) -> bool {
@@ -91,10 +91,12 @@ impl BrowserAuth {
         candidates(self.executable_override.as_deref()).into_iter().find(|candidate| candidate.exists())
     }
 
-    async fn debug(&self, path: &str) -> Option<Value> {
+    /// The version answer of our own browser, or None while it is closed.
+    async fn version(&self) -> Option<Value> {
+        let endpoint = Endpoint::find(self.debug_port, &self.profile_dir)?;
         let response = self
             .http
-            .get(format!("http://127.0.0.1:{}{path}", self.debug_port))
+            .get(format!("http://127.0.0.1:{}/json/version", endpoint.port))
             .timeout(Duration::from_secs(2))
             .send()
             .await
@@ -102,11 +104,12 @@ impl BrowserAuth {
         if !response.status().is_success() {
             return None;
         }
-        response.json().await.ok()
+        let version: Value = response.json().await.ok()?;
+        endpoint.is_browser(version["webSocketDebuggerUrl"].as_str()?).then_some(version)
     }
 
     async fn debugger_url(&self) -> Option<String> {
-        loopback_debugger_url(&self.debug("/json/version").await?)
+        loopback_debugger_url(&self.version().await?)
     }
 
     /// `{ supported, ready, browser }`; the caller adds `account`.
@@ -148,7 +151,7 @@ impl BrowserAuth {
     }
 
     pub async fn start(&self) -> Result<()> {
-        if self.debug("/json/version").await.is_some() {
+        if self.version().await.is_some() {
             return Ok(());
         }
         self.kill_process();
@@ -166,11 +169,12 @@ impl BrowserAuth {
         }
         builder.create(&self.profile_dir).map_err(|error| anyhow!("Unable to create the browser profile: {error}"))?;
         self.clear_stale_locks();
+        Endpoint::forget(&self.profile_dir)
+            .map_err(|error| anyhow!("Unable to prepare the browser profile: {error}"))?;
         let mut command = Command::new(&executable);
         command
             .arg("--remote-debugging-address=127.0.0.1")
             .arg(format!("--remote-debugging-port={}", self.debug_port))
-            .arg("--remote-allow-origins=*")
             .arg(format!("--user-data-dir={}", self.profile_dir.display()))
             .args(["--disable-gpu", "--no-default-browser-check", "--no-first-run", "https://www.youtube.com/"])
             .stdin(Stdio::null())
@@ -180,9 +184,9 @@ impl BrowserAuth {
         command.process_group(0);
         let child = command.spawn().map_err(|error| anyhow!("Unable to start the sign-in browser: {error}"))?;
         *self.process.lock() = Some(child);
-        for _ in 0..30 {
+        for _ in 0..100 {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            if self.debug("/json/version").await.is_some() {
+            if self.version().await.is_some() {
                 return Ok(());
             }
             if self.process_exited() {

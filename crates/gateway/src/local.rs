@@ -297,17 +297,20 @@ fn parse_name(name: &str) -> ParsedName {
     let trimmed = plain.trim();
     if !trimmed.contains(' ') && (trimmed.contains('.') || trimmed.contains('_')) {
         let tokens: Vec<&str> = trimmed.split(['.', '_']).filter(|token| !token.is_empty()).collect();
-        let mut end = tokens.len();
-        for (index, token) in tokens.iter().enumerate().skip(1) {
-            if let Some(year) = plausible_year(token) {
-                parsed.year = Some(year);
-                end = index;
-                break;
-            }
-            if RELEASE_MARKERS.contains(&token.to_ascii_lowercase().as_str()) {
-                end = index;
-                break;
-            }
+        let mut end = tokens
+            .iter()
+            .skip(1)
+            .position(|token| RELEASE_MARKERS.contains(&token.to_ascii_lowercase().as_str()))
+            .map_or(tokens.len(), |index| index + 1);
+        // The last year is the release: "Blade.Runner.2049.2017.1080p". One in
+        // the future is a title of its own.
+        let next_year = (now_seconds() / 31_556_952) as i64 + 1971;
+        let year = (1..end)
+            .rev()
+            .find_map(|index| plausible_year(tokens[index]).filter(|year| *year <= next_year).map(|year| (index, year)));
+        if let Some((index, year)) = year {
+            parsed.year = Some(year);
+            end = index;
         }
         parsed.title = clean_title(&tokens[..end].join(" "));
         return parsed;
@@ -399,17 +402,42 @@ fn season_from_folder(name: &str) -> Option<i64> {
     (rest.len() <= 4 && all_digits(rest)).then(|| rest.parse().ok()).flatten()
 }
 
-/// (season, episode, title hint) for an episode file stem.
-fn parse_episode(stem: &str, folder_season: Option<i64>) -> Option<(i64, i64, String)> {
+/// The last episode of a file that holds several, with the offset behind it:
+/// `S01E02E03`, `S01E02-E03`, `S01E02-03`.
+fn find_last_episode(lower: &[u8], first: i64, mut end: usize) -> (i64, usize) {
+    let mut last = first;
+    loop {
+        let mut cursor = end;
+        while cursor < lower.len() && matches!(lower[cursor], b' ' | b'.' | b'_' | b'-') {
+            cursor += 1;
+        }
+        let marked = lower.get(cursor) == Some(&b'e');
+        // A bare number has to follow directly: "S01E02 - 24 Hours" has a title.
+        if !marked && lower.get(end..cursor) != Some(b"-") {
+            break;
+        }
+        let Some((episode, next)) = read_number(lower, cursor + usize::from(marked), 3) else { break };
+        let followed = word_end(lower, next) || (marked && lower[next] == b'e');
+        if !followed || episode <= last || episode - first > 20 {
+            break;
+        }
+        (last, end) = (episode, next);
+    }
+    (last, end)
+}
+
+/// (season, first episode, last episode, title hint) for an episode file stem.
+fn parse_episode(stem: &str, folder_season: Option<i64>) -> Option<(i64, i64, i64, String)> {
     let lower = stem.to_ascii_lowercase();
     let lower = lower.as_bytes();
     let (season, episode, end) = find_season_episode(lower)
         .or_else(|| find_cross_notation(lower))
         .or_else(|| folder_season.and_then(|season| find_episode_only(lower).map(|(episode, end)| (season, episode, end))))?;
+    let (last, end) = find_last_episode(lower, episode, end);
     // "Show - S01E02 - The Title [1080p]": only a dash-separated tail is a title.
     let (tail, _) = split_groups(stem.get(end..).unwrap_or(""));
     let hint = tail.trim().strip_prefix('-').map(clean_title).unwrap_or_default();
-    Some((season, episode, hint))
+    Some((season, episode, last, hint))
 }
 
 fn is_sample(stem: &str) -> bool {
@@ -453,7 +481,17 @@ struct Episode {
     file: PathBuf,
     season: i64,
     episode: i64,
+    /// The last episode when the file holds several.
+    #[serde(default)]
+    last: i64,
     title_hint: String,
+}
+
+impl Episode {
+    /// The numbers of all episodes in the file.
+    fn numbers(&self) -> std::ops::RangeInclusive<i64> {
+        self.episode..=self.last.max(self.episode)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -624,18 +662,18 @@ fn scan_shows(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Show> {
         let mut videos = Vec::new();
         collect_videos(&path, root, 3, &mut videos);
         // (season, episode) -> largest file.
-        let mut best: BTreeMap<(i64, i64), (PathBuf, u64, String)> = BTreeMap::new();
+        let mut best: BTreeMap<(i64, i64), (PathBuf, u64, i64, String)> = BTreeMap::new();
         for (file, size) in videos {
             let folder_season = file
                 .strip_prefix(&path)
                 .ok()
                 .and_then(|relative| relative.parent())
                 .and_then(|parent| parent.components().find_map(|part| season_from_folder(&part.as_os_str().to_string_lossy())));
-            let Some((season, episode, hint)) = parse_episode(file_stem(&file), folder_season) else { continue };
+            let Some((season, episode, last, hint)) = parse_episode(file_stem(&file), folder_season) else { continue };
             match best.get(&(season, episode)) {
-                Some((_, existing, _)) if *existing >= size => {}
+                Some((_, existing, ..)) if *existing >= size => {}
                 _ => {
-                    best.insert((season, episode), (file, size, hint));
+                    best.insert((season, episode), (file, size, last, hint));
                 }
             }
         }
@@ -644,13 +682,14 @@ fn scan_shows(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Show> {
         }
         let episodes = best
             .into_iter()
-            .map(|((season, episode), (file, _, title_hint))| Episode {
+            .map(|((season, episode), (file, _, last, title_hint))| Episode {
                 id: 0,
                 added: added(&file),
                 key: format!("{key}#S{season:02}E{episode:02}"),
                 file,
                 season,
                 episode,
+                last,
                 title_hint,
             })
             .collect();
@@ -1179,7 +1218,7 @@ impl LocalPlayer {
         let next = show.episodes.get(index + 1)?;
         if show.offline
             || previous.season == 0
-            || !((next.season == previous.season && next.episode == previous.episode + 1)
+            || !((next.season == previous.season && next.episode == previous.numbers().end() + 1)
                 || (next.season == previous.season + 1 && next.episode == 1))
         {
             return None;
@@ -1851,7 +1890,7 @@ impl Player for LocalPlayer {
         let matching: Vec<&Episode> = match scope["kind"].as_str() {
             Some("episode") => candidates
                 .into_iter()
-                .filter(|episode| wanted(episode.season, "season") && wanted(episode.episode, "episode"))
+                .filter(|episode| wanted(episode.season, "season") && episode.numbers().any(|number| wanted(number, "episode")))
                 .collect(),
             Some("season") => candidates.into_iter().filter(|episode| wanted(episode.season, "season")).collect(),
             _ => Vec::new(),
@@ -1886,7 +1925,7 @@ impl Player for LocalPlayer {
             let Some(show) = show else { return Ok(()) };
             let mut counts: HashMap<String, u64> = HashMap::new();
             for episode in &show.episodes {
-                *counts.entry(season_episode_key(Some(&json!(episode.season)), None)).or_default() += 1;
+                *counts.entry(season_episode_key(Some(&json!(episode.season)), None)).or_default() += episode.numbers().count() as u64;
             }
             if let Some(seasons) = payload["seasons"].as_array_mut() {
                 for season in seasons.iter_mut().filter(|season| season.is_object()) {
@@ -1912,7 +1951,8 @@ impl Player for LocalPlayer {
             let available: HashSet<String> = show
                 .episodes
                 .iter()
-                .map(|episode| season_episode_key(Some(&json!(episode.season)), Some(&json!(episode.episode))))
+                .flat_map(|episode| episode.numbers().map(move |number| (episode.season, number)))
+                .map(|(season, number)| season_episode_key(Some(&json!(season)), Some(&json!(number))))
                 .collect();
             let season_number = payload.get("number").cloned();
             if let Some(episodes) = payload["episodes"].as_array_mut() {

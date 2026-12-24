@@ -6,6 +6,7 @@ use std::{
 
 mod awake;
 pub use awake::Awake;
+pub mod devtools;
 #[cfg(windows)]
 pub mod dpapi;
 pub mod files;

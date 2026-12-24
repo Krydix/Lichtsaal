@@ -132,6 +132,10 @@ fn reject(decision: &mut ReleaseDecision, code: &str, field: &str, value: String
     );
 }
 
+/// Worth more than a healthy swarm or a better codec, so that a release with
+/// the exact year usually wins.
+const YEAR_PENALTY: i32 = 150;
+
 /// Rejects releases that are not the requested title, year, season or
 /// episode, whatever their quality.
 pub(super) fn apply_identity(decision: &mut ReleaseDecision, query: &ReleaseSearchQuery, parsed: &releases::Release) {
@@ -140,7 +144,21 @@ pub(super) fn apply_identity(decision: &mut ReleaseDecision, query: &ReleaseSear
         let message = format!("parsed title {:?} does not match requested title {:?}", parsed.title, request.title);
         reject(decision, "title_mismatch", "title", parsed.title.clone(), message);
     }
-    if query.year > 0 && parsed.year > 0 && parsed.year != query.year {
+    let years_apart = if query.year > 0 && parsed.year > 0 { parsed.year.abs_diff(query.year) } else { 0 };
+    // Festival and cinema dates of one film are often a year apart. The title
+    // already has to match, so such a release only ranks lower.
+    if years_apart == 1 {
+        decision.score = decision.score.saturating_sub(YEAR_PENALTY);
+        decision.reasons.push(DecisionReason {
+            code: "year_nearby".to_string(),
+            kind: REASON_SCORE.to_string(),
+            field: "year".to_string(),
+            value: parsed.year.to_string(),
+            points: -YEAR_PENALTY,
+            message: format!("release year {} is one year from the requested year {}", parsed.year, query.year),
+        });
+    }
+    if years_apart > 1 {
         let message = format!("release year {} does not match requested year {}", parsed.year, query.year);
         reject(decision, "year_mismatch", "year", parsed.year.to_string(), message);
     }
@@ -291,6 +309,8 @@ mod tests {
         assert!(good.accepted, "{good:?}");
         assert!(good.score > 0);
         assert_eq!(codes(&decide(&movie, "Blade.Runner.1982.1080p.BluRay.x264-GROUP")), ["year_mismatch", "title_mismatch"]);
+        let nearby = decide(&movie, "Blade.Runner.2049.2018.1080p.BluRay.x264-GROUP");
+        assert!(codes(&nearby).is_empty() && nearby.score < decide(&movie, "Blade.Runner.2049.2017.1080p.BluRay.x264-GROUP").score);
         assert!(codes(&decide(&movie, "Blade.Runner.2049.S01E01.1080p.WEB-DL")).contains(&"media_kind_mismatch"));
         assert!(!decide(&movie, "Blade.Runner.2049.2017.2160p.WEB-DL.x265-GROUP").accepted, "the 1080p profile accepts 4K");
         assert!(!decide(&movie, "Blade.Runner.2049.2017.1080p.CAM-GROUP").accepted);

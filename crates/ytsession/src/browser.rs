@@ -39,7 +39,7 @@ pub struct BrowserAuth {
     next_id: AtomicU64,
 }
 
-use platform::browser_candidates;
+use platform::{browser_candidates, devtools::Endpoint};
 
 fn find_browser_executable(executable_override: Option<&str>) -> Option<PathBuf> {
     browser_candidates(executable_override)
@@ -51,7 +51,6 @@ fn browser_arguments(debug_port: u16, profile_dir: &Path) -> Vec<String> {
     vec![
         "--remote-debugging-address=127.0.0.1".to_owned(),
         format!("--remote-debugging-port={debug_port}"),
-        "--remote-allow-origins=*".to_owned(),
         format!("--user-data-dir={}", profile_dir.display()),
         "--disable-gpu".to_owned(),
         "--no-default-browser-check".to_owned(),
@@ -150,20 +149,23 @@ impl BrowserAuth {
         })
     }
 
-    /// `browserDebug`: a DevTools HTTP endpoint answer, or `None` when nothing is listening.
-    async fn debug(&self, pathname: &str) -> Option<Value> {
-        let url = format!("http://127.0.0.1:{}{pathname}", self.debug_port);
+    /// The version answer of our own browser, or `None` while it is closed.
+    async fn version(&self) -> Option<Value> {
+        let endpoint = Endpoint::find(self.debug_port, &self.profile_dir)?;
+        let url = format!("http://127.0.0.1:{}/json/version", endpoint.port);
         let response = self.http.get(url).send().await.ok()?;
         if !response.status().is_success() {
             return None;
         }
-        response.json().await.ok()
+        let version: Value = response.json().await.ok()?;
+        let socket = version.get("webSocketDebuggerUrl")?.as_str()?;
+        endpoint.is_browser(socket).then_some(version)
     }
 
     /// `browserAuthStatus` without the `account` part (the caller adds it).
     pub async fn status(&self) -> (bool, bool, Option<String>) {
         let executable = find_browser_executable(self.executable_override.as_deref());
-        let version = self.debug("/json/version").await;
+        let version = self.version().await;
         let ready = version
             .as_ref()
             .and_then(|version| version.get("webSocketDebuggerUrl"))
@@ -204,7 +206,7 @@ impl BrowserAuth {
 
     /// `startBrowserAuth`: opens the isolated sign-in browser unless one is already answering.
     pub async fn start(&self) -> Result<()> {
-        if self.debug("/json/version").await.is_some() {
+        if self.version().await.is_some() {
             return Ok(());
         }
         if let Some(previous) = self.take_process() {
@@ -222,6 +224,7 @@ impl BrowserAuth {
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&self.profile_dir)?;
         self.clear_stale_locks();
+        Endpoint::forget(&self.profile_dir)?;
 
         let mut command = tokio::process::Command::new(&executable);
         command
@@ -261,9 +264,9 @@ impl BrowserAuth {
             }
         });
 
-        for _ in 0..30 {
+        for _ in 0..100 {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            if self.debug("/json/version").await.is_some() {
+            if self.version().await.is_some() {
                 return Ok(());
             }
             if !self.process_alive() {
@@ -277,7 +280,7 @@ impl BrowserAuth {
 
     /// `readBrowserCookies`: YouTube/Google cookies of the sign-in browser. Never log the result.
     pub async fn read_cookies(&self) -> Result<Vec<Value>> {
-        let version = self.debug("/json/version").await;
+        let version = self.version().await;
         let websocket_url =
             loopback_websocket_url(version.as_ref()).ok_or_else(|| anyhow!(NOT_READY))?;
         let reply = tokio::time::timeout(
@@ -291,7 +294,7 @@ impl BrowserAuth {
 
     /// `stopBrowserAuth`: asks the browser to close, or kills the process we spawned.
     pub async fn stop(&self) {
-        let version = self.debug("/json/version").await;
+        let version = self.version().await;
         match loopback_websocket_url(version.as_ref()) {
             Some(websocket_url) => {
                 let _ = tokio::time::timeout(
@@ -335,7 +338,6 @@ mod tests {
             [
                 "--remote-debugging-address=127.0.0.1",
                 "--remote-debugging-port=9333",
-                "--remote-allow-origins=*",
                 "--user-data-dir=/tmp/profile dir",
                 "--disable-gpu",
                 "--no-default-browser-check",

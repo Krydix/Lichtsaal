@@ -86,7 +86,7 @@ impl Settings {
             max_cookie_header_length: 7000,
             browser_executable: None,
             browser_profile_dir: default_browser_profile_dir(),
-            browser_debug_port: 9222,
+            browser_debug_port: 0,
         }
     }
 
@@ -111,8 +111,8 @@ impl Settings {
             browser_profile_dir: env_string("YOUTUBE_BROWSER_PROFILE_DIR")
                 .map(PathBuf::from)
                 .unwrap_or(defaults.browser_profile_dir),
-            browser_debug_port: u16::try_from(env_number("YOUTUBE_BROWSER_DEBUG_PORT", 9222))
-                .unwrap_or(9222),
+            browser_debug_port: u16::try_from(env_number("YOUTUBE_BROWSER_DEBUG_PORT", 0))
+                .unwrap_or(0),
             ..defaults
         }
     }

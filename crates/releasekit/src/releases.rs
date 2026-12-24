@@ -60,6 +60,7 @@ static EPISODE_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)(?:^|[^A-Z0-9])S([0-9]{1,2})[ ._-]*E([0-9]{1,3})(?:[ ._-]*(?:-?[ ._-]*E?)([0-9]{1,3}))?",
     )
 });
+static NEXT_EPISODE_RE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[ ._-]*E([0-9]{1,3})"));
 static X_EPISODE_RE: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)(?:^|[^A-Z0-9])([0-9]{1,2})X([0-9]{1,3})(?:[ ._-]*-[ ._-]*([0-9]{1,3}))?")
 });
@@ -201,25 +202,36 @@ fn int(value: &str) -> i32 {
 }
 
 /// Episode list for a match of [`EPISODE_RE`] or [`X_EPISODE_RE`]: group 2 is
-/// the first episode, optional group 3 the end of a range.
+/// the first episode, optional group 3 the end of a range. Files that list
+/// every episode (`E01E02E03`) go on behind the match.
 ///
 /// The range end is ignored when it runs straight into more letters or
 /// digits. Without that check the `108` of `S02E07.1080p` would be read as
 /// the end of an episode range.
 fn episodes(name: &str, captures: &regex::Captures<'_>) -> Vec<i32> {
     let first = int(&captures[2]);
-    match captures.get(3) {
-        Some(last) if !name[last.end()..].starts_with(|c: char| c.is_ascii_alphanumeric()) => {
-            expand_episodes(first, int(last.as_str()))
-        }
-        _ => vec![first],
+    let Some(second) = captures.get(3) else {
+        return vec![first];
+    };
+    let (mut last, mut end) = (int(second.as_str()), second.end());
+    while let Some(next) = NEXT_EPISODE_RE.captures(&name[end..]) {
+        last = int(&next[1]);
+        end += next[0].len();
     }
+    if name[end..].starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return vec![first];
+    }
+    expand_episodes(first, last)
 }
 
 /// Start offset and value of the last four-digit year that is not part of a
-/// longer run of digits.
+/// longer run of digits. A year that starts the name ("1917") or lies in the
+/// future ("Blade Runner 2049") belongs to the title.
 fn last_year(name: &str) -> Option<(usize, i32)> {
     let bytes = name.as_bytes();
+    let next_year = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(i32::MAX, |now| (now.as_secs() / 31_556_952) as i32 + 1971);
     YEAR_RE
         .find_iter(name)
         .collect::<Vec<_>>()
@@ -228,7 +240,9 @@ fn last_year(name: &str) -> Option<(usize, i32)> {
         .find_map(|m| {
             let before = m.start() > 0 && bytes[m.start() - 1].is_ascii_digit();
             let after = m.end() < bytes.len() && bytes[m.end()].is_ascii_digit();
-            (!before && !after).then(|| (m.start(), int(m.as_str())))
+            let titled = name[..m.start()].contains(|c: char| c.is_alphanumeric());
+            let year = int(m.as_str());
+            (!before && !after && titled && year <= next_year).then_some((m.start(), year))
         })
 }
 
@@ -545,5 +559,21 @@ mod tests {
                 r#""season-pack""#
             ]
         );
+    }
+
+    #[test]
+    fn numbers_in_titles_and_lists_of_episodes() {
+        for (name, title, year) in [
+            ("Blade.Runner.2049.1080p.BluRay.x265-GROUP", "Blade Runner 2049", 0),
+            ("1917.1080p.BluRay.x265-GROUP", "1917", 0),
+            ("1917.2019.1080p.BluRay.x265-GROUP", "1917", 2019),
+        ] {
+            let parsed = parse(name);
+            assert_eq!((parsed.title.as_str(), parsed.year), (title, year), "{name}");
+        }
+        assert_eq!(parse("Show.S01E02E03E04.1080p.WEB").episodes, [2, 3, 4]);
+        assert_eq!(parse("Show.S01E02-E03-E04.1080p.WEB").episodes, [2, 3, 4]);
+        assert_eq!(parse("Show.S01E02E03.1080p.WEB").episodes, [2, 3]);
+        assert_eq!(parse("Show.S02E07.1080p.WEB").episodes, [7]);
     }
 }

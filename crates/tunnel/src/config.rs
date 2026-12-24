@@ -92,6 +92,13 @@ impl WgConfig {
                 ("interface", "postup" | "preup" | "postdown" | "predown") => {
                     bail!("Choose a WireGuard profile without shell hooks.")
                 }
+                // Obfuscated servers do not answer a standard handshake.
+                ("interface", "s1" | "s2" | "s3" | "s4" | "h1" | "h2" | "h3" | "h4" | "i1") => {
+                    bail!("This profile is for AmneziaWG. Export a standard WireGuard profile.")
+                }
+                // Everything else configures the system's own WireGuard client,
+                // such as ListenPort, Table, FwMark or SaveConfig.
+                ("interface" | "peer", _) => {}
                 _ => bail!("Unsupported WireGuard setting. Export a standard client profile."),
             }
         }
@@ -154,6 +161,8 @@ mod tests {
         ] {
             assert!(WgConfig::parse(&bad).is_err());
         }
+        assert!(WgConfig::parse(&text.replace("[Peer]", "ListenPort = 51820\nTable = off\nSaveConfig = true\n[Peer]")).is_ok());
+        assert!(WgConfig::parse(&text.replace("[Peer]", "H1 = 1234567\n[Peer]")).is_err());
         let config = WgConfig::parse(&text).unwrap();
         assert_eq!(config.address, Ipv4Addr::new(10, 5, 0, 2));
         assert_eq!(config.dns, vec![Ipv4Addr::new(103, 86, 96, 100)]);
