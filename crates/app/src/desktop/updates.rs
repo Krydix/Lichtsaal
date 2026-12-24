@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
-const MAC_ZIP: &str = "Lichtsaal-macOS.zip";
+const MAC_ZIP: &str = "Lichtsaal-macOS-arm64.zip";
 const API: &str = "https://api.github.com/repos/Krydix/Lichtsaal/releases/latest";
 const RELEASES: &str = "https://github.com/Krydix/Lichtsaal/releases/download";
 const KEY: Option<&str> = option_env!("LICHTSAAL_UPDATE_PUBLIC_KEY");

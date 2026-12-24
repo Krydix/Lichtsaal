@@ -51,8 +51,25 @@ fn workspace(app: &Path) -> Result<tempfile::TempDir> {
     Ok(dir)
 }
 
+/// A writable parent folder is not enough. Moving a folder into another one also
+/// needs write access to the folder itself, and the PKG installs the app as root.
+fn movable(app: &Path) -> Result<()> {
+    let path = CString::new(app.as_os_str().as_bytes())?;
+    // SAFETY: the path is a live, NUL-terminated string.
+    if unsafe { libc::access(path.as_ptr(), libc::W_OK) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("No permission to replace the app");
+    }
+    Ok(())
+}
+
+/// Otherwise the update uses the PKG, which asks for an administrator.
 pub(crate) fn can_replace() -> bool {
-    bundle().and_then(|app| workspace(&app)).is_ok()
+    bundle()
+        .and_then(|app| {
+            movable(&app)?;
+            workspace(&app)
+        })
+        .is_ok()
 }
 
 fn validate(app: &Path, version: &Version) -> Result<()> {
@@ -212,6 +229,8 @@ fn supervise(mut pipe: UnixStream) -> Result<()> {
     let parent = unsafe { libc::getppid() };
     ensure!(parent > 1, "Missing running app");
     let app = bundle()?;
+    // Fail while the old app is still open, not after it has quit.
+    movable(&app)?;
     let original = app.metadata()?;
     let version = Version::parse(std::str::from_utf8(&receive(&mut pipe, 128)?)?)?;
     ensure!(
@@ -462,6 +481,22 @@ mod tests {
             assert_eq!(app.join("previous").exists(), s.rolled_back);
             assert!(!staged.parent().unwrap().exists());
         }
+    }
+
+    // An app installed by the PKG belongs to root. Only its folder is writable.
+    #[test]
+    fn unwritable_bundle_is_refused_before_quitting() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("Lichtsaal.app");
+        fixture(&app, "exit 0");
+        movable(&app).unwrap();
+        fs::set_permissions(&app, fs::Permissions::from_mode(0o555)).unwrap();
+        let dir = workspace(&app).unwrap();
+        let staged = dir.path().join("Lichtsaal.app");
+        fixture(&staged, "exit 0");
+        assert!(exchange(&app, &staged).is_err());
+        assert!(movable(&app).is_err());
+        fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     // Run after make mac, using the freshly built archive without launching it.

@@ -53,6 +53,16 @@ jobs:
             - run: cargo +stable clippy --release --locked --workspace --all-targets --no-deps
             - run: cargo +stable test --release --locked --workspace --no-fail-fast
             - run: make mac-installers
+            - name: Install the PKG and check that the app can replace itself
+              run: |
+                  sudo installer -pkg target/release/Lichtsaal-macOS-arm64.pkg -target /
+                  app=/Applications/Lichtsaal.app
+                  stat -f '%Su %N' /dev/console "$app"
+                  codesign --verify --deep --strict "$app"
+                  # The updater swaps the bundle with one in a private sibling folder.
+                  work=$(mktemp -d /Applications/.Lichtsaal-update-XXXXXX)
+                  mv "$app" "$work/"
+                  rm -rf "$work"
             - run: python3 packaging/benchmark.py --quick --output target/release/mac-playback.json
             - name: Test the newest yt-dlp update in this build
               run: |
