@@ -79,6 +79,7 @@ struct Inner {
     wait_for_presentation: bool,
     render: Mutex<Option<RenderCtx>>,
     frame_ready: Arc<AtomicBool>,
+    redraw: AtomicBool,
     on_frame: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     listeners: Mutex<Vec<EventListener>>,
     finished: AtomicBool,
@@ -179,6 +180,7 @@ impl Player {
             wait_for_presentation,
             render: Mutex::new(None),
             frame_ready: Arc::new(AtomicBool::new(false)),
+            redraw: AtomicBool::new(false),
             on_frame: Mutex::new(None),
             listeners: Mutex::new(Vec::new()),
             finished: AtomicBool::new(false),
@@ -471,7 +473,8 @@ impl Player {
             bail!("frame buffer is too small");
         }
         self.inner.frame_ready.store(false, Ordering::Release);
-        if unsafe { ffi::mpv_render_context_update(context.0) } & ffi::RENDER_UPDATE_FRAME == 0 {
+        let again = self.inner.redraw.swap(false, Ordering::AcqRel);
+        if unsafe { ffi::mpv_render_context_update(context.0) } & ffi::RENDER_UPDATE_FRAME == 0 && !again {
             return Ok(false);
         }
         let format = cstr("bgr0")?;
@@ -491,11 +494,17 @@ impl Player {
 
     /// Forgets a pending frame that will not be drawn, such as the last one after a stop.
     pub fn discard_frame(&self) {
+        self.inner.redraw.store(false, Ordering::Release);
         self.inner.frame_ready.store(false, Ordering::Release);
     }
 
     pub fn has_new_frame(&self) -> bool {
-        self.inner.frame_ready.load(Ordering::Acquire)
+        self.inner.frame_ready.load(Ordering::Acquire) || self.inner.redraw.load(Ordering::Acquire)
+    }
+
+    /// Asks for the current picture once more, for example at another size.
+    pub fn redraw(&self) {
+        self.inner.redraw.store(true, Ordering::Release);
     }
 }
 

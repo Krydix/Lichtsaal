@@ -1,6 +1,7 @@
 [package]
 name = "media"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 version.workspace = true
 description = "Media request application core: catalog, requests, release selection, VPN-gated downloads, verified import and library scans."

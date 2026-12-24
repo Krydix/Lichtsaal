@@ -1081,7 +1081,8 @@ impl Desktop {
     pub fn key(&mut self, event: &KeyDownEvent, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
-        let command = stroke.modifiers.platform || stroke.modifiers.control;
+        // Windows reports AltGr as Ctrl+Alt. "@" on a German keyboard is text.
+        let command = !event.prefer_character_input && (stroke.modifiers.platform || stroke.modifiers.control);
         if let Some(menu) = &mut self.menu {
             let count = menu.items.len();
             match key {

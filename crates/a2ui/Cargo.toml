@@ -1,6 +1,7 @@
 [package]
 name = "a2ui"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 version.workspace = true
 description = "A2UI v1.0 surfaces for a display-only renderer: envelopes, bindings, functions and a resolved tree."

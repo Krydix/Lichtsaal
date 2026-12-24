@@ -1,6 +1,7 @@
 [package]
 name = "releasekit"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 version.workspace = true
 description = "Release-name parsing, quality scoring and indexer clients. All network access goes through vpnnet."

@@ -10,6 +10,8 @@ pub mod devtools;
 #[cfg(windows)]
 pub mod dpapi;
 pub mod files;
+mod motion;
+pub use motion::reduce_motion;
 
 pub fn system_language() -> String {
     #[cfg(target_os = "macos")]
@@ -54,6 +56,23 @@ pub fn allow_sparse(file: &fs::File) -> io::Result<()> {
 
 pub fn data_base() -> Option<PathBuf> {
     dirs::data_local_dir()
+}
+
+/// Folders that hold the Firefox profiles of this user, including those of
+/// the Snap and Flatpak packages.
+pub fn firefox_profiles() -> Vec<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return data_base().map(|base| base.join("Firefox/Profiles")).into_iter().collect();
+    }
+    if cfg!(windows) {
+        return dirs::config_dir().map(|base| base.join("Mozilla/Firefox/Profiles")).into_iter().collect();
+    }
+    let home = dirs::home_dir().map(|home| {
+        [".mozilla/firefox", "snap/firefox/common/.mozilla/firefox", ".var/app/org.mozilla.firefox/.mozilla/firefox"]
+            .map(|folder| home.join(folder))
+    });
+    let config = dirs::config_dir().map(|base| base.join("mozilla/firefox"));
+    home.into_iter().flatten().chain(config).collect()
 }
 
 pub fn video_base() -> Option<PathBuf> {

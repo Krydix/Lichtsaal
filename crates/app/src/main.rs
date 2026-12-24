@@ -20,9 +20,9 @@ use lichtsaal_server::{Config, Server};
 use player::Player;
 
 /// Runs the backend on its own threads for the lifetime of the app.
-fn start_backend(player: Player) -> anyhow::Result<(tokio::runtime::Runtime, Server)> {
+fn start_backend(output: Arc<dyn gateway::VideoOutput>) -> anyhow::Result<(tokio::runtime::Runtime, Server)> {
     let mut config = Config::from_env()?;
-    config.output = Some(Arc::new(output::Screen(player)));
+    config.output = Some(output);
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().thread_name("backend").build()?;
     let server = runtime.block_on(Server::start(config))?;
     Ok((runtime, server))
@@ -85,24 +85,26 @@ fn main() {
     };
     let mut backend = None;
     let mut pairing_url = None;
-    if let Some(player) = &player {
-        match start_backend(player.clone()) {
-            Ok((runtime, server)) => {
-                // Looked up again while the app runs, because the network changes.
-                let (addr, code) = (server.addr, server.pairing.remote.clone());
-                pairing_url = Some(Arc::new(move || {
-                    let url = lichtsaal_server::network::addresses(addr).into_iter().next()?;
-                    Some(format!("{url}/#pair={code}"))
-                }) as player_view::PairingUrl);
-                backend = Some((runtime, server));
-            }
-            Err(problem) => notice = Some(format!("{problem:#}")),
+    let output: Arc<dyn gateway::VideoOutput> = match &player {
+        Some(player) => Arc::new(output::Screen(player.clone())),
+        None => Arc::new(output::Broken(notice.clone().unwrap_or_default())),
+    };
+    match start_backend(output) {
+        Ok((runtime, server)) => {
+            // Looked up again while the app runs, because the network changes.
+            let (addr, code) = (server.addr, server.pairing.remote.clone());
+            pairing_url = Some(Arc::new(move || {
+                let url = lichtsaal_server::network::addresses(addr).into_iter().next()?;
+                Some(format!("{url}/#pair={code}"))
+            }) as player_view::PairingUrl);
+            backend = Some((runtime, server));
         }
-        if let Some(file) = &file
-            && let Err(problem) = player.play(file, None, 0.0, None)
-        {
-            notice = Some(problem.to_string());
-        }
+        Err(problem) => notice = Some(format!("{problem:#}")),
+    }
+    if let (Some(player), Some(file)) = (&player, &file)
+        && let Err(problem) = player.play(file, None, 0.0, None)
+    {
+        notice = Some(problem.to_string());
     }
 
     let scene = backend.as_ref().map(|(runtime, server)| browse::start(runtime, server));

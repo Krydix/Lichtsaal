@@ -19,6 +19,10 @@ const BODY: f32 = 30.;
 
 const BODONI: &str = "Bodoni Moda";
 const JOST: &str = "Jost";
+/// The theatre's programme. macOS ships the typefaces it was drawn with, other
+/// systems use the closest ones that come with the app.
+pub const PROGRAMME: &str = if cfg!(target_os = "macos") { "Bodoni 72" } else { BODONI };
+pub const PLACARD: &str = if cfg!(target_os = "macos") { "Futura" } else { JOST };
 const NEWSREADER: &str = "Newsreader";
 
 /// Registers the page's typefaces so every platform prints the same page.

@@ -32,7 +32,7 @@ Windows includes libmpv, FFmpeg, the Vulkan loader, standalone yt-dlp and Deno. 
 
 ## Build from source
 
-Use recent stable Rust, Node.js 22 and pnpm 10. Run `pnpm install --frozen-lockfile` and `pnpm build` first on Windows and Linux. CI runs native tests on each OS and checks the Windows and Linux packages by decoding a generated video from a temporary directory.
+Use Rust 1.100 or newer (`rustup update stable`), Node.js 22 and pnpm 10. Run `pnpm install --frozen-lockfile` and `pnpm build` first on Windows and Linux. CI runs native tests on each OS and checks the Windows and Linux packages by decoding a generated video from a temporary directory.
 
 ### Windows x64
 
@@ -58,7 +58,7 @@ python3 packaging/test-playback.py target/release/Lichtsaal-linux-amd64.deb
 
 ### macOS
 
-Use a Mac with Xcode, a recent Rust toolchain (edition 2024), Node.js 22 and pnpm 10. Run `brew install mpv yt-dlp ffmpeg` before building.
+Use a Mac with Xcode, Rust 1.100 or newer (`rustup update stable`), Node.js 22 and pnpm 10. Run `brew install mpv yt-dlp ffmpeg` before building.
 
 ```sh
 pnpm install

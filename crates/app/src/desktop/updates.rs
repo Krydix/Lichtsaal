@@ -161,18 +161,36 @@ impl Installer {
         self.name == MAC_ZIP
     }
 
-    fn launch(&self) -> Result<()> {
+    /// Whether a program took the installer.
+    fn launch(&self) -> Result<bool> {
         ensure!(!self.restart(), "An app archive cannot be opened as an installer");
         let path = self.path()?;
         self.verify(&path)?;
         #[cfg(target_os = "macos")]
         std::process::Command::new("/usr/bin/open").arg(&path).spawn()?;
         #[cfg(target_os = "linux")]
-        std::process::Command::new("/usr/bin/xdg-open").arg(&path).spawn()?;
+        let opened = opened(std::process::Command::new("xdg-open").arg(&path));
         #[cfg(windows)]
         std::process::Command::new(&path).spawn()?;
-        Ok(())
+        #[cfg(not(target_os = "linux"))]
+        let opened = true;
+        Ok(opened)
     }
+}
+
+/// xdg-open reports with its exit code whether a program accepts the file.
+/// It may also stay open for as long as that program runs.
+#[cfg(target_os = "linux")]
+fn opened(command: &mut std::process::Command) -> bool {
+    let Ok(mut child) = command.spawn() else { return false };
+    for _ in 0..50 {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 #[derive(Clone, Default)]
@@ -185,6 +203,8 @@ pub(super) enum State {
     Available(Version),
     Ready(Installer),
     Opening,
+    /// No program on this computer opens the installer.
+    Manual(Installer),
     #[cfg(target_os = "macos")]
     Waiting(Installer),
     #[cfg(target_os = "macos")]
@@ -213,6 +233,10 @@ impl State {
             Self::Restored => "The update could not start. Your previous version has been restored.",
             #[cfg(target_os = "macos")]
             Self::RestartFailed => "Could not replace the app. Check free space and write access, or install from View releases.",
+            Self::Manual(pkg) => {
+                let path = pkg.path().map(|path| path.display().to_string()).unwrap_or_default();
+                return format!("No program on this computer opens the installer. Install it from a terminal: {path}");
+            }
             Self::Opening => "Verifying the installer…",
             Self::Error => "Could not check or verify the update. Try again or view releases.",
         }
@@ -321,16 +345,17 @@ impl Desktop {
             return;
         }
         self.live.update_state = State::Opening;
-        let task = self.services.runtime.spawn_blocking(move || package.launch());
+        let installer = package.clone();
+        let task = self.services.runtime.spawn_blocking(move || installer.launch());
         cx.spawn(async move |view, cx| {
-            let opened = matches!(task.await, Ok(Ok(())));
+            let opened = task.await;
             let _ = view.update(cx, |d, cx| {
-                if opened {
-                    cx.quit();
-                } else {
-                    d.live.update_state = State::Error;
-                    cx.notify();
-                }
+                d.live.update_state = match opened {
+                    Ok(Ok(true)) => return cx.quit(),
+                    Ok(Ok(false)) => State::Manual(package),
+                    _ => State::Error,
+                };
+                cx.notify();
             });
         })
         .detach();
@@ -342,6 +367,14 @@ mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use serde_json::json;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_installer_without_a_program_keeps_the_app_open() {
+        assert!(opened(&mut std::process::Command::new("true")));
+        assert!(!opened(&mut std::process::Command::new("false")));
+        assert!(!opened(&mut std::process::Command::new("lichtsaal-no-such-program")));
+    }
 
     #[test]
     fn stable_versions_only() {
