@@ -240,13 +240,11 @@ impl Edge {
 }
 
 impl Scroll {
-    #[cfg(target_os = "macos")]
     pub fn position(&self) -> [f32; 2] {
         let p = self.handle.offset();
         [p.x.into(), p.y.into()]
     }
 
-    #[cfg(target_os = "macos")]
     pub fn restore(&self, [x, y]: [f32; 2]) {
         self.handle.set_offset(gpui::point(px(x), px(y)));
     }

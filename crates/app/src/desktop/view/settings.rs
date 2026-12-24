@@ -19,7 +19,6 @@ const TABS: [(Option<&str>, &str); 6] = [
 ];
 
 /// The category an update restart left open.
-#[cfg(any(target_os = "macos", test))]
 pub(in crate::desktop) fn tab(name: &str) -> Option<&'static str> {
     TABS.iter().filter_map(|(tab, _)| *tab).find(|tab| *tab == name)
 }
@@ -911,7 +910,6 @@ impl Ui<'_, '_> {
                 ))
             };
         }
-        #[cfg(target_os = "macos")]
         if matches!(update, updates::State::Waiting(_)) {
             buttons = buttons.child(self.button("Cancel restart", Action::InstallUpdate));
         }

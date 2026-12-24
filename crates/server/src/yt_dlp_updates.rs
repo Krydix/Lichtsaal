@@ -68,8 +68,9 @@ struct Download {
 enum Target {
     /// The bundled launcher in `Lichtsaal.app/Contents/Helpers`.
     Mac(PathBuf),
-    /// The distribution's yt-dlp, replaced by wheels run with the system Python.
-    Linux,
+    /// The distribution's yt-dlp or the AppImage's `helpers/yt-dlp`, replaced
+    /// by wheels run with the system Python.
+    Linux(PathBuf),
     /// `helpers/yt-dlp.exe` next to `Lichtsaal.exe`.
     Windows(PathBuf),
 }
@@ -87,8 +88,11 @@ impl Target {
         if cfg!(windows) && path.ends_with("helpers/yt-dlp.exe") && path.is_file() {
             return Some(Self::Windows(path));
         }
-        if cfg!(target_os = "linux") && tool == "yt-dlp" && Path::new(ytsession::SYSTEM_PYTHON).is_file() {
-            return Some(Self::Linux);
+        if cfg!(target_os = "linux")
+            && (tool == "yt-dlp" || path.ends_with("helpers/yt-dlp"))
+            && Path::new(ytsession::SYSTEM_PYTHON).is_file()
+        {
+            return Some(Self::Linux(path));
         }
         None
     }
@@ -122,7 +126,7 @@ impl Target {
                 command.arg("--lichtsaal-self-test").env("LICHTSAAL_YT_DLP_PACKAGES", site);
                 command
             }
-            (Self::Linux, Some(site)) => {
+            (Self::Linux(_), Some(site)) => {
                 let mut command = std::process::Command::new(ytsession::SYSTEM_PYTHON);
                 command.args(["-I", "-c", ytsession::PYTHON_YT_DLP, "--version"]).env("LICHTSAAL_YT_DLP_PACKAGES", site);
                 command
@@ -132,13 +136,8 @@ impl Target {
                 command.arg("--version");
                 command
             }
-            (Self::Mac(tool) | Self::Windows(tool), None) => {
+            (Self::Mac(tool) | Self::Windows(tool) | Self::Linux(tool), None) => {
                 let mut command = platform::background_command(&tool.to_string_lossy());
-                command.arg("--version");
-                command
-            }
-            (Self::Linux, None) => {
-                let mut command = std::process::Command::new("yt-dlp");
                 command.arg("--version");
                 command
             }
@@ -412,7 +411,7 @@ impl YtDlpUpdates {
                 let exe = self.fetch(download).await?;
                 std::fs::write(site.join(WINDOWS_EXE), exe)?;
             }
-            Target::Mac(_) | Target::Linux => {
+            Target::Mac(_) | Target::Linux(_) => {
                 if manifest.python.is_empty() {
                     return unchanged();
                 }

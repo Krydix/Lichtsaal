@@ -29,6 +29,16 @@ def test_package(package, work):
         env["PATH"] = os.pathsep.join(map(str, (system / "System32", system)))
         for helper in ("yt-dlp.exe", "deno.exe"):
             run(app / "helpers" / helper, "--version", cwd=work, env=env)
+    elif package.suffix == ".AppImage":
+        # Runs without FUSE, as on a system that has none. Only the image's own
+        # tools may be found, not those of the build environment.
+        run(package, "--appimage-extract", cwd=work, stdout=subprocess.DEVNULL)
+        app = work / "squashfs-root/usr/lib/lichtsaal"
+        executable = package
+        ffmpeg = app / "helpers/ffmpeg"
+        env.update(PATH="/usr/bin:/bin", APPIMAGE_EXTRACT_AND_RUN="1", TMPDIR=str(work))
+        for helper in ("yt-dlp", "deno"):
+            run(app / "helpers" / helper, "--version", cwd=work, env=env)
     else:
         run("dpkg-deb", "-x", package, work)
         executable = work / "usr/bin/lichtsaal"

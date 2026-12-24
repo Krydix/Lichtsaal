@@ -21,10 +21,11 @@ Open the DMG for your Mac and drag Lichtsaal to Applications, or use the PKG ins
 
 ## Windows and Linux previews
 
-| Platform         | Installation                                                                                                     | App data                                                       | Default managed storage                            |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------- |
-| Windows x64      | Run `Lichtsaal-windows-x64-setup.exe` for a per-user install, or extract the entire ZIP and open `Lichtsaal.exe` | `%LOCALAPPDATA%\Lichtsaal`                                     | `Lichtsaal` in the user's Videos folder            |
-| Ubuntu 24.04 x64 | Run `sudo apt install ./Lichtsaal-linux-amd64.deb` and open Lichtsaal from the app menu                          | `$XDG_DATA_HOME/Lichtsaal`, usually `~/.local/share/Lichtsaal` | `Lichtsaal` in the XDG videos folder or `~/Videos` |
+| Platform         | Installation                                                                                                          | App data                                                       | Default managed storage                            |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------- |
+| Windows x64      | Run `Lichtsaal-windows-x64-setup.exe` for a per-user install, or extract the entire ZIP and open `Lichtsaal.exe`      | `%LOCALAPPDATA%\Lichtsaal`                                     | `Lichtsaal` in the user's Videos folder            |
+| Linux x64        | Make `Lichtsaal-linux-x86_64.AppImage` executable and open it. It runs on Ubuntu 24.04, Debian 13, Fedora 40 or newer | `$XDG_DATA_HOME/Lichtsaal`, usually `~/.local/share/Lichtsaal` | `Lichtsaal` in the XDG videos folder or `~/Videos` |
+| Ubuntu 24.04 x64 | Run `sudo apt install ./Lichtsaal-linux-amd64.deb` and open Lichtsaal from the app menu                               | `$XDG_DATA_HOME/Lichtsaal`, usually `~/.local/share/Lichtsaal` | `Lichtsaal` in the XDG videos folder or `~/Videos` |
 
 Both builds include the phone remote and use the built-in player with image output. The shared wgpu video shader still needs a native surface bridge on these platforms. Test playback, audio, fullscreen, sleep prevention and phone pairing on real hardware before relying on either preview. Chrome or Chromium is optional for the separate YouTube sign-in window. Importing an existing browser session is Mac-only.
 
@@ -54,6 +55,8 @@ Install the packages listed in the Linux dependency step of [CI](.github/workflo
 cargo build --release --locked -p app
 bash packaging/linux/package.sh
 python3 packaging/test-playback.py target/release/Lichtsaal-linux-amd64.deb
+bash packaging/linux/appimage.sh
+python3 packaging/test-playback.py target/release/Lichtsaal-linux-x86_64.AppImage
 ```
 
 ### macOS
@@ -80,9 +83,11 @@ Run `make mac-installers` to build the app, ZIP, DMG and PKG together. For a pub
 
 Under **Settings → General**, choose **Check now** or enable **Automatic updates** for checks on launch and every 24 hours. Automatic checks are off by default. The native app checks the latest stable [GitHub release](https://github.com/Krydix/Lichtsaal/releases). Builds without a public key only announce newer versions. With a key, a check also downloads the matching update in the background. The app verifies the signed manifest, version, package size and SHA-256 digest.
 
-On Apple Silicon, choose **Update and restart** to replace the entire app in its current folder. During playback, **Update after playback** waits for playback to stop. You can cancel the scheduled restart in Settings. The phone remote briefly disconnects. Lichtsaal restores the window, desktop or TV mode, browsing history, filters and scroll position. Open forms and unsaved edits can postpone the update. Queue and library data stay in their usual location.
+On Apple Silicon, with the AppImage on Linux and with an installed copy on Windows, choose **Update and restart** to replace the entire app in its current folder. During playback, **Update after playback** waits for playback to stop. You can cancel the scheduled restart in Settings. The phone remote briefly disconnects. Lichtsaal restores the window, desktop or TV mode, browsing history, filters and scroll position. Open forms and unsaved edits can postpone the update. Queue and library data stay in their usual location.
 
-The updater verifies the extracted bundle and its code signature before quitting. It waits for the old server to exit, swaps bundles atomically, and keeps the previous copy until the new server and window start. If startup fails, it attempts to restore and reopen the previous app. This rollback covers the app bundle only. A Mac app that you have no permission to replace, an older build or a release without a signed app ZIP uses the PKG installer, which asks for an administrator password. The PKG then gives the app to the signed-in user, so later updates replace it directly. Versions 0.2.4 to 0.2.7 could not replace an app installed by the PKG and reopened the old version. They use the installer once for their next update. Windows and Linux use their existing installers. Linux needs a desktop handler for Debian packages.
+The updater verifies the extracted bundle and its code signature before quitting. It waits for the old server to exit, swaps bundles atomically, and keeps the previous copy until the new server and window start. If startup fails, it attempts to restore and reopen the previous app. This rollback covers the app bundle only. A Mac app that you have no permission to replace, an older build or a release without a signed app ZIP uses the PKG installer, which asks for an administrator password. The PKG then gives the app to the signed-in user, so later updates replace it directly. Versions 0.2.4 to 0.2.7 could not replace an app installed by the PKG and reopened the old version. They use the installer once for their next update. On Linux the AppImage works the same way as the Mac bundle, including the rollback. The Debian package belongs to the package manager, so an update opens the new package instead and needs a desktop handler for it.
+
+On Windows the signed setup replaces the files. It runs without a window or administrator rights, waits for the app to exit and opens it again. If setup fails, it opens the installed version, which says that the update did not start. A copy from the ZIP opens the installer.
 
 **Copy diagnostics** includes the latest playback sample, codec, output, frame timings, dropped frames, process CPU use and audio sync when available. Start a video and let it play for a few seconds first. The sample omits media names and paths.
 
@@ -100,7 +105,7 @@ Bump the workspace version in `Cargo.toml`, refresh `Cargo.lock` and build every
 python3 packaging/sign-updates.py --key "$key" --expected-public-key "$LICHTSAAL_UPDATE_PUBLIC_KEY" --directory "$staging"
 ```
 
-Attach the unchanged Apple Silicon `Lichtsaal-macOS-arm64.zip`, PKG, Windows setup EXE and DEB files along with `Lichtsaal-updates.json` and `Lichtsaal-updates.json.sig` to the same draft GitHub release. Check that the stable tag matches the workspace version (for example `v0.2.1`) before publishing. The DMG remains available for manual installs. Include the PKG for older clients.
+Attach the unchanged Apple Silicon `Lichtsaal-macOS-arm64.zip`, PKG, Windows setup EXE, AppImage and DEB files along with `Lichtsaal-updates.json` and `Lichtsaal-updates.json.sig` to the same draft GitHub release. Check that the stable tag matches the workspace version (for example `v0.2.1`) before publishing. The DMG remains available for manual installs. Include the PKG for older clients.
 
 ### Releases from CI
 
@@ -108,7 +113,7 @@ The [Release workflow](.github/workflows/release.yml) does the steps above on Gi
 
 1. Set `version` in `Cargo.toml`, refresh `Cargo.lock`, commit and push.
 2. Push a matching tag, for example `git tag v0.3.0 && git push origin v0.3.0`.
-3. CI builds the Mac app, ZIP, DMG and PKG and signs and notarizes them. It builds the Windows setup EXE and ZIP and the Debian package. It then signs `Lichtsaal-updates.json` and creates a draft release with `SHA256SUMS.txt`.
+3. CI builds the Mac app, ZIP, DMG and PKG and signs and notarizes them. It builds the Windows setup EXE and ZIP, the AppImage and the Debian package. It then signs `Lichtsaal-updates.json` and creates a draft release with `SHA256SUMS.txt`.
 4. Check the draft and publish it. Installed apps see it on their next check.
 
 If GitHub has no free runner for a job, the [Retry workflow](.github/workflows/retry.yml) re-runs it, up to six attempts in total. It never retries a build or test that failed.

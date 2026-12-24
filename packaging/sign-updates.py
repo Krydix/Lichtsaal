@@ -12,7 +12,7 @@ PACKAGES = (
     # Never list Lichtsaal-macOS.zip: versions 0.2.4 to 0.2.7 fail to install it.
     "Lichtsaal-macOS-arm64.zip",
     "Lichtsaal-macOS-arm64.pkg", "Lichtsaal-macOS-x86_64.pkg",
-    "Lichtsaal-windows-x64-setup.exe", "Lichtsaal-linux-amd64.deb", "Lichtsaal-linux-arm64.deb",
+    "Lichtsaal-linux-x86_64.AppImage", "Lichtsaal-windows-x64-setup.exe", "Lichtsaal-linux-amd64.deb", "Lichtsaal-linux-arm64.deb",
 )
 
 

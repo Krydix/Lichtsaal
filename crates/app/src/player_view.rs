@@ -288,7 +288,6 @@ impl PlayerView {
         let desktop = services.map(|services| {
             let desktop = cx.new(|cx| {
                 let mut d = Desktop::new(services, focus.clone(), diagnostics.clone());
-                #[cfg(target_os = "macos")]
                 d.restore_update_session();
                 d.start_updates(cx);
                 if desktop_mode { d.browse(cx); }
@@ -385,7 +384,6 @@ impl PlayerView {
                                                 } else {
                                                     d.playing = update.state.active;
                                                 }
-                                                #[cfg(target_os = "macos")]
                                                 d.resume_pending_update(cx);
                                             });
                                         }
@@ -1005,7 +1003,6 @@ impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(desktop) = &self.desktop && let Some(display) = window.display(cx) {
             let pixels = f32::from(display.bounds().size.height) * window.scale_factor();
-            #[cfg(target_os = "macos")]
             desktop.read(cx).update_window.set((window.window_bounds(), self.desktop_mode));
             desktop.read(cx).display_height(pixels.round() as u32);
         }

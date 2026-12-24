@@ -60,8 +60,7 @@ fn main() {
         }
         return;
     }
-    #[cfg(target_os = "macos")]
-    let restart = desktop::updates::mac::startup().unwrap_or_else(|e| {
+    let restart = desktop::updates::restart::startup().unwrap_or_else(|e| {
         eprintln!("Lichtsaal update failed: {e:#}");
         std::process::exit(1);
     });
@@ -72,8 +71,7 @@ fn main() {
         Ok(path) => path.to_string_lossy().into_owned(),
         Err(_) => file,
     });
-    #[cfg(target_os = "macos")]
-    let file = file.filter(|_| restart.is_none());
+    let file = file.filter(|file| restart.is_none() && !file.starts_with("--lichtsaal-"));
     let player = Player::new().and_then(|player| {
         let _ = player.prefer_audio(&platform::system_language());
         player.enable_video(|| {})?;
@@ -111,17 +109,16 @@ fn main() {
     let desktop = backend
         .as_ref()
         .and_then(|(runtime, server)| desktop::Services::new(runtime, server));
-    #[cfg(target_os = "macos")]
     let (desktop, restart) = {
         let mut desktop = desktop;
-        let restart = restart.map(|(session, pipe)| {
+        let restart = restart.map(|(session, receipt)| {
             let Some(services) = desktop.as_mut() else {
                 eprintln!("Could not start the updated backend: {notice:?}");
                 std::process::exit(1);
             };
             let window = session.window();
             services.restart = Some(session);
-            (window, pipe)
+            (window, receipt)
         });
         (desktop, restart)
     };
@@ -131,7 +128,6 @@ fn main() {
         board::fonts(cx);
         let bounds = Bounds::centered(None, size(px(1120.0), px(680.0)), cx);
         let window_bounds = WindowBounds::Windowed(bounds);
-        #[cfg(target_os = "macos")]
         let window_bounds = restart.as_ref().map_or(window_bounds, |r| r.0);
         let (player, notice, pairing_url) = (player.clone(), notice.clone(), pairing_url.clone());
         cx.open_window(
@@ -140,9 +136,8 @@ fn main() {
                 window.set_window_title("Lichtsaal");
                 let view = cx.new(|cx| player_view::PlayerView::new(player, notice, pairing_url, scene, desktop, cx));
                 window.focus(&view.read(cx).focus.clone(), cx);
-                #[cfg(target_os = "macos")]
-                if let Some((_, pipe)) = restart {
-                    window.on_next_frame(move |_, _| desktop::updates::mac::acknowledge(pipe));
+                if let Some((_, receipt)) = restart {
+                    window.on_next_frame(move |_, _| desktop::updates::restart::acknowledge(receipt));
                 }
                 view
             },

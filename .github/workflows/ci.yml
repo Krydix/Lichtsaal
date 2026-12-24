@@ -115,7 +115,8 @@ jobs:
                   sudo apt-get install -y build-essential pkg-config dpkg-dev libmpv-dev ffmpeg yt-dlp \
                     libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libxkbcommon-x11-dev \
                     libwayland-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libx11-dev \
-                    libvulkan-dev mesa-vulkan-drivers libssl-dev libasound2-dev libxkbfile-dev libzstd-dev
+                    libvulkan-dev mesa-vulkan-drivers libssl-dev libasound2-dev libxkbfile-dev libzstd-dev \
+                    squashfs-tools patchelf
             - name: Prepare verified Windows media tools for tests
               if: runner.os == 'Windows'
               run: |
@@ -137,9 +138,14 @@ jobs:
             - if: runner.os == 'Windows'
               run: python packaging/windows/package.py --installer
             - if: runner.os == 'Linux'
-              run: bash packaging/linux/package.sh
+              run: |
+                  bash packaging/linux/package.sh
+                  bash packaging/linux/appimage.sh
             - name: Decode a local clip in the unpacked app
               run: python packaging/test-playback.py target/release/${{ matrix.package }}
+            - name: Decode a local clip in the AppImage
+              if: runner.os == 'Linux'
+              run: python packaging/test-playback.py target/release/Lichtsaal-linux-x86_64.AppImage
             - name: Install, upgrade and remove the Windows app
               if: runner.os == 'Windows'
               run: python packaging/windows/test-installer.py
@@ -155,6 +161,7 @@ jobs:
                   name: ${{ matrix.os }}-test
                   path: |
                       target/release/${{ matrix.package }}
+                      target/release/Lichtsaal-linux-x86_64.AppImage
                       target/release/Lichtsaal-windows-x64-setup.exe
                       target/release/linux-playback.json
                       target/release/windows-playback.json

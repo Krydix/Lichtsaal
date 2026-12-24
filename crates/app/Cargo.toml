@@ -14,7 +14,7 @@ path = "src/main.rs"
 dirs = "6"
 ring = "0.17"
 hex = "0.4"
-semver = "1"
+semver = { version = "1", features = ["serde"] }
 tempfile = "3"
 platform.workspace = true
 anyhow.workspace = true
@@ -49,4 +49,4 @@ gpui_platform = { version = "0.3.0", features = ["x11", "wayland"] }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }

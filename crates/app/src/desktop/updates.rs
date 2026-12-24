@@ -1,7 +1,25 @@
 //! Desktop-only release checks. Neither the remote nor release metadata can
 //! choose an installer URL, a program to run, or a signing key.
+mod session;
+pub(crate) use session::Session;
+// Each system replaces the app in its own way behind the same functions:
+// `can_replace`, `prepare`, `startup` and `acknowledge`.
+#[cfg(unix)]
+pub(crate) mod unix;
+#[cfg(unix)]
+pub(crate) use unix as restart;
 #[cfg(target_os = "macos")]
-pub(crate) mod mac;
+#[path = "updates/mac.rs"]
+mod bundle;
+#[cfg(target_os = "linux")]
+#[path = "updates/linux.rs"]
+mod bundle;
+#[cfg(windows)]
+pub(crate) mod windows;
+#[cfg(windows)]
+pub(crate) use windows as restart;
+#[cfg(windows)]
+use windows as bundle;
 use super::Desktop;
 use anyhow::{Context as _, Result, ensure};
 use gpui::Context;
@@ -16,7 +34,6 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
-const MAC_ZIP: &str = "Lichtsaal-macOS-arm64.zip";
 const API: &str = "https://api.github.com/repos/Krydix/Lichtsaal/releases/latest";
 const RELEASES: &str = "https://github.com/Krydix/Lichtsaal/releases/download";
 const KEY: Option<&str> = option_env!("LICHTSAAL_UPDATE_PUBLIC_KEY");
@@ -55,9 +72,11 @@ fn newer(release: &Value, current: &Version) -> Result<Option<Version>> {
 pub(super) struct Installer {
     version: Version,
     name: &'static str,
+    /// Replaces the running app instead of opening an installer.
+    restart: bool,
     size: u64,
     hash: [u8; 32],
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     proof: std::sync::Arc<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -78,9 +97,10 @@ fn manifest(key: &str, body: &[u8], sig: &[u8], version: Version, name: &'static
     Ok(Installer {
         version,
         name,
+        restart: name == bundle::PACKAGE,
         size,
         hash,
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         proof: std::sync::Arc::new((body.to_vec(), sig.to_vec())),
     })
 }
@@ -94,14 +114,15 @@ async fn small(mut response: Response) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn folder() -> Result<PathBuf> {
+    let cache = dirs::cache_dir().context("Missing cache folder")?;
+    Ok(cache.join("Lichtsaal").join("updates"))
+}
+
 impl Installer {
     fn path(&self) -> Result<PathBuf> {
-        let base = dirs::cache_dir()
-            .context("Missing cache folder")?
-            .join("Lichtsaal")
-            .join("updates");
         // Keep only one package. Every reuse and launch rechecks the signed digest.
-        Ok(base.join(self.name))
+        Ok(folder()?.join(self.name))
     }
 
     fn verify(&self, path: &Path) -> Result<()> {
@@ -158,12 +179,12 @@ impl Installer {
     }
 
     pub(super) fn restart(&self) -> bool {
-        self.name == MAC_ZIP
+        self.restart
     }
 
     /// Whether a program took the installer.
     fn launch(&self) -> Result<bool> {
-        ensure!(!self.restart(), "An app archive cannot be opened as an installer");
+        ensure!(!self.restart(), "This update replaces the app itself");
         let path = self.path()?;
         self.verify(&path)?;
         #[cfg(target_os = "macos")]
@@ -205,13 +226,9 @@ pub(super) enum State {
     Opening,
     /// No program on this computer opens the installer.
     Manual(Installer),
-    #[cfg(target_os = "macos")]
     Waiting(Installer),
-    #[cfg(target_os = "macos")]
     Restarting,
-    #[cfg(target_os = "macos")]
     Restored,
-    #[cfg(target_os = "macos")]
     RestartFailed,
     Error,
 }
@@ -225,13 +242,9 @@ impl State {
             Self::Unpublished => "No stable release has been published yet.",
             Self::Available(v) => return format!("Version {v} is available on GitHub."),
             Self::Ready(pkg) => return format!("Version {} is ready to install.", pkg.version),
-            #[cfg(target_os = "macos")]
             Self::Waiting(_) => "Update scheduled. Lichtsaal will restart when playback stops.",
-            #[cfg(target_os = "macos")]
             Self::Restarting => "Preparing the new app. Lichtsaal will reopen automatically…",
-            #[cfg(target_os = "macos")]
             Self::Restored => "The update could not start. Your previous version has been restored.",
-            #[cfg(target_os = "macos")]
             Self::RestartFailed => "Could not replace the app. Check free space and write access, or install from View releases.",
             Self::Manual(pkg) => {
                 let path = pkg.path().map(|path| path.display().to_string()).unwrap_or_default();
@@ -267,16 +280,16 @@ async fn check() -> Result<State> {
     let base = format!("{RELEASES}/v{version}/Lichtsaal-updates.json");
     let body = small(client.get(&base).send().await?.error_for_status()?).await?;
     let sig = small(client.get(format!("{base}.sig")).send().await?.error_for_status()?).await?;
-    // Older releases only signed the installer. Never use an unsigned ZIP.
-    #[cfg(target_os = "macos")]
-    let name = if cfg!(target_arch = "aarch64") && mac::can_replace()
-        && serde_json::from_slice::<Value>(&body)?["files"].get(MAC_ZIP).is_some()
-    {
-        MAC_ZIP
-    } else {
-        name
-    };
-    let installer = manifest(key, &body, &sig, version, name)?;
+    // A release may only hold the installer. Never use an unsigned file.
+    let listed = serde_json::from_slice::<Value>(&body)?["files"].get(bundle::PACKAGE).is_some();
+    let replace = listed && restart::can_replace();
+    #[cfg(target_os = "linux")]
+    if !replace && bundle::is_image() {
+        // The Debian package would install a second copy.
+        return Ok(State::Available(version));
+    }
+    let mut installer = manifest(key, &body, &sig, version, if replace { bundle::PACKAGE } else { name })?;
+    installer.restart = replace;
     installer.download(&client).await?;
     Ok(State::Ready(installer))
 }
@@ -296,7 +309,6 @@ impl Desktop {
     }
 
     fn auto_update(&mut self, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
         if matches!(self.live.update_state, State::Restored) {
             return;
         }
@@ -306,7 +318,6 @@ impl Desktop {
     }
 
     pub(super) fn check_update(&mut self, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
         if matches!(self.live.update_state, State::Restarting | State::Waiting(_)) {
             return;
         }
@@ -329,7 +340,6 @@ impl Desktop {
     }
 
     pub(super) fn install_update(&mut self, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
         if let State::Waiting(package) = &self.live.update_state {
             self.live.update_state = State::Ready(package.clone());
             cx.notify();
@@ -339,7 +349,6 @@ impl Desktop {
             return;
         };
         let package = package.clone();
-        #[cfg(target_os = "macos")]
         if package.restart() {
             self.restart_update(package, cx);
             return;

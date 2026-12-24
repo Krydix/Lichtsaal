@@ -24,8 +24,7 @@ use std::{
 use tokio::{runtime::Handle, task::AbortHandle};
 
 pub struct Services {
-    #[cfg(target_os = "macos")]
-    pub(crate) restart: Option<updates::mac::Session>,
+    pub(crate) restart: Option<updates::Session>,
     runtime: Handle,
     addr: std::net::SocketAddr,
     owner_code: String,
@@ -42,7 +41,6 @@ impl Services {
     }
     pub fn new(runtime: &tokio::runtime::Runtime, server: &Server) -> Option<Self> {
         Some(Self {
-            #[cfg(target_os = "macos")]
             restart: None,
             runtime: runtime.handle().clone(),
             addr: server.addr,
@@ -234,7 +232,6 @@ pub(crate) struct PageFrame {
 
 pub struct Desktop {
     live: PageFrame,
-    #[cfg(target_os = "macos")]
     pub(crate) update_window: std::cell::Cell<(gpui::WindowBounds, bool)>,
     art_revision: u64,
     preparing_art: bool,
@@ -284,7 +281,6 @@ impl Desktop {
         Self {
             diagnostics,
             live: PageFrame::default(),
-            #[cfg(target_os = "macos")]
             update_window: Default::default(),
             art_revision: 0,
             preparing_art: false,

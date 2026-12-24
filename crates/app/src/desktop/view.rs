@@ -11,7 +11,6 @@ use std::cell::{Cell, RefCell};
 mod activity;
 mod settings;
 mod videos;
-#[cfg(target_os = "macos")]
 pub(super) use settings::tab as settings_tab;
 
 // All desktop measurements scale with the same rem as GPUI's spacing utilities.
