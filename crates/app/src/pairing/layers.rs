@@ -1,9 +1,9 @@
 //! Multiplane artwork. The clean auditorium fills the space revealed behind
 //! the original machine. Cut the silhouettes once, never on a playback frame.
 use super::{
-    Card, HEIGHT, LIT, Layout, Projection, WIDTH,
+    Card, HEIGHT, LIT, Layout, Projection, Reels, WIDTH,
     camera::{Plane, Shot},
-    exchange, plate,
+    exchange, exchange_time, plate,
 };
 use gpui::{Div, RenderImage, div, img, prelude::*, px, rgb};
 use std::sync::{Arc, LazyLock};
@@ -194,7 +194,7 @@ fn sprite(art: &Arc<RenderImage>, plane: Plane, x: f32, y: f32) -> impl IntoElem
 }
 
 impl Shot {
-    pub fn compose(self, window: &gpui::Window, content: Div, card: Option<&Card>, projection: Option<&Projection>, live_exchange: Option<f32>) -> Div {
+    pub fn compose(self, window: &gpui::Window, content: Div, card: Option<&Card>, projection: Option<&Projection>, live_exchange: Option<f32>, reels: Reels) -> Div {
         let l = &*LAYERS;
         let room = self.room;
         let booth = self.booth;
@@ -223,9 +223,9 @@ impl Shot {
                     .object_fit(gpui::ObjectFit::Fill),
             );
         }
-        let lifted = card
-            .and_then(Card::exchange_time)
-            .is_some_and(exchange::reel_lifted);
+        // Over the credits the video position drives the change, not the card.
+        let exchange_time = exchange_time(live_exchange, card);
+        let lifted = exchange_time.is_some_and(exchange::reel_lifted);
         if booth.x(490.) > 0. {
             let machine = if lifted { &l.spindle } else { &l.machine };
             stage = stage.child(sprite(machine, booth, 0., 240.));
@@ -235,7 +235,7 @@ impl Shot {
             for i in 0..34 {
                 let depth = (i % 7) as f32 / 7.;
                 let x = room.x(510. + (i * 137 % 300) as f32 - 460. * depth * self.phase);
-                let y = room.y(384. + (i * 79 % 201) as f32 - self.tick as f32 * (0.2 + depth));
+                let y = room.y(384. + (i * 79 % 201) as f32 - self.elapsed * 24. * (0.2 + depth));
                 if x > 0. && x < room.x(800.) {
                     stage = stage.child(
                         div()
@@ -303,13 +303,15 @@ impl Shot {
                 .top(px(booth.y))
                 .w(px(WIDTH * u))
                 .h(px(HEIGHT * u))
+                // Keep the arms out of the letterbox, as in the idle scene.
+                .overflow_hidden()
                 .when(self.plate > 0., |d| {
                     d.child(img(LIT.clone()).absolute().size_full().opacity(self.plate))
                 });
-            let foreground = if let Some(elapsed) = live_exchange.or_else(|| card.and_then(Card::exchange_time)) {
-                layout.exchange(foreground, elapsed, self.plate)
+            let foreground = if let Some(elapsed) = exchange_time {
+                layout.exchange(foreground, elapsed, self.plate, reels)
             } else {
-                layout.transport(foreground, true)
+                layout.transport(foreground, true, reels)
             };
             let foreground = layout.beam(foreground, self.plate);
             stage = stage.child(foreground.when(self.ink > 0., |d| {

@@ -190,6 +190,7 @@ pub struct PlayerView {
     player: Option<Player>,
     error: Option<String>,
     projector: pairing::Projector,
+    reel_clock: pairing::ReelClock,
     camera: Camera,
     projecting: Arc<AtomicBool>,
     window_pixels: Arc<frames::WindowPixels>,
@@ -416,6 +417,7 @@ impl PlayerView {
             player,
             error,
             projector: Default::default(),
+            reel_clock: Default::default(),
             camera: if desktop_mode { Camera::Inside } else { Camera::Home },
             projecting,
             window_pixels,
@@ -1062,6 +1064,11 @@ impl Render for PlayerView {
         let exchange = preview.filter(|_| credits).map(|_| {
             if holding { 10. } else { (10. - (state.duration - state.position)).clamp(0., 10.) as f32 }
         });
+        let rolling = state.active && !state.paused && !state.buffering;
+        let exchange = self.reel_clock.follow(Instant::now(), exchange, rolling);
+        if exchange.is_some() && rolling {
+            window.request_animation_frame();
+        }
         if exchange.is_some() {
             self.painted_art = self.scene.images.values().cloned().collect();
             self.projector.card = Some(Card::Next(self.scene.clone()));
@@ -1224,8 +1231,11 @@ impl Render for PlayerView {
         if returning && shot.is_some_and(|s| s.ink > 0.) {
             self.projector.card = home_card();
         }
+        if shot.is_some() {
+            self.projector.follow(exchange);
+        }
         let project = |content| match shot {
-            Some(s) => s.compose(window, content, self.projector.card.as_ref(), projection.as_ref(), exchange),
+            Some(s) => s.compose(window, content, self.projector.card.as_ref(), projection.as_ref(), exchange, self.projector.reels),
             None => content,
         };
         let stage = match (picture, &self.error, shared) {

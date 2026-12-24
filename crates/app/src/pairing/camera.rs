@@ -1,5 +1,6 @@
 //! Coordinates are in the same 1672 x 940 space as the projector artwork.
-//! The camera moves in small film steps. Playback itself uses its own clock.
+//! The camera glides on every display refresh. Only the gate weave and lamp
+//! flicker keep the cadence of film. Playback itself uses its own clock.
 use super::{CENTER, HEIGHT, Layout, WIDTH};
 use std::time::Instant;
 
@@ -8,6 +9,9 @@ const SCREEN_Y: f32 = 425.;
 // layers. A moving double exposure would split the lens and curtain edges.
 const DISSOLVE: f32 = 0.375;
 const LENGTH: f32 = DISSOLVE + 1.12;
+// Camera positions per second. Every refresh of a 60 or 120 Hz display gets
+// its own position.
+const GRID: f32 = 120.;
 
 #[derive(Default)]
 pub enum Camera {
@@ -137,7 +141,7 @@ pub struct Shot {
     pub plate: f32,
     pub ink: f32,
     pub phase: f32,
-    pub tick: u32,
+    pub elapsed: f32,
 }
 
 fn smooth(t: f32) -> f32 {
@@ -151,8 +155,10 @@ impl Shot {
         // The entire window, including any letterboxing, fits on the paper.
         // No reflow or stretching as the image takes over the viewport.
         let end = (w / 708.).max(h / 592.);
-        let tick = (elapsed * 24.).floor() as u32;
-        let t = tick as f32 / 24.;
+        let tick = (elapsed * 24.).floor();
+        // Text on the moving screen is rasterized once for each size, and GPUI
+        // keeps those glyphs. A fixed grid of times bounds the number of sizes.
+        let t = (elapsed * GRID).round() / GRID;
         let phase = smooth((t - DISSOLVE) / 1.07);
         // Fade the type first. Keep exposure continuous between film ticks
         // and give the renderer a frame to upload the incoming artwork.
@@ -163,10 +169,10 @@ impl Shot {
         let weave = (phase * std::f32::consts::PI).sin();
         let cx = w * 0.5
             + (CENTER - WIDTH * 0.5) * start * shift
-            + (tick as f32 * 2.7).sin() * weave * start;
+            + (tick * 2.7).sin() * weave * start;
         let cy = h * 0.5
             + (SCREEN_Y - HEIGHT * 0.5) * start * shift
-            + (tick as f32 * 4.9).sin() * weave * start * 1.6;
+            + (tick * 4.9).sin() * weave * start * 1.6;
         let room = Plane {
             x: cx - CENTER * zoom,
             y: cy - SCREEN_Y * zoom,
@@ -189,7 +195,7 @@ impl Shot {
         let width = w * zoom / end;
         let height = h * zoom / end;
         let mono = 1. - smooth((elapsed - DISSOLVE - 0.61) / 0.48);
-        let veil = mono * (0.105 + 0.02 * (tick as f32 * 2.3).sin());
+        let veil = mono * (0.105 + 0.02 * (tick * 2.3).sin());
         Self {
             room,
             booth,
@@ -203,7 +209,7 @@ impl Shot {
             plate,
             ink,
             phase,
-            tick,
+            elapsed: t,
         }
     }
 }
@@ -317,8 +323,8 @@ mod tests {
         assert!(step(View::Live, 1500).is_none());
         assert_eq!(step(View::Home, 2000).unwrap().mono, 0.);
         let back = step(View::Home, 2800).unwrap();
-        assert_eq!(forward.phase, back.phase);
-        assert_eq!(forward.booth.x, back.booth.x);
+        assert!((forward.phase - back.phase).abs() < 0.0001);
+        assert!((forward.booth.x - back.booth.x).abs() < 0.01);
         assert_eq!(step(View::Live, 2800).unwrap().width, back.width);
         let interrupted = step(View::Live, 3010).unwrap();
         assert_eq!(step(View::Home, 3010).unwrap().width, interrupted.width);
@@ -331,6 +337,21 @@ mod tests {
                 .is_none()
         );
         assert!(matches!(camera, Camera::Home));
+    }
+
+    #[test]
+    fn the_camera_moves_on_every_refresh_without_stepping() {
+        for hz in [60, 120] {
+            let widths: Vec<_> = (0..=(LENGTH * hz as f32) as u32)
+                .map(|i| Shot::at(1920., 1080., i as f32 / hz as f32).width)
+                .collect();
+            let first = (DISSOLVE * hz as f32).ceil() as usize + 1;
+            let last = ((DISSOLVE + 1.07) * hz as f32) as usize - 1;
+            for pair in widths[first..last].windows(2) {
+                let step = pair[1] - pair[0];
+                assert!(step > 0. && step < 30. * 60. / hz as f32, "{hz} Hz: {step}");
+            }
+        }
     }
 
     #[test]

@@ -122,7 +122,9 @@ fn main() {
         });
         (desktop, restart)
     };
-    application().run(move |cx: &mut App| {
+    let app = application();
+    pairing::start_clock();
+    app.run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         set_dock_icon();
         board::fonts(cx);
