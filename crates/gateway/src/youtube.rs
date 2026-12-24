@@ -186,6 +186,25 @@ pub fn download_filenames(requested_title: Option<&str>) -> (String, String) {
     (ascii, safe)
 }
 
+/// Is this the connection and not the video? Then trying another video is no use.
+pub fn is_offline(error: &anyhow::Error) -> bool {
+    const SIGNS: [&str; 14] = [
+        "name resolution", "getaddrinfo", "name or service not known", "nodename nor servname", "failed to resolve",
+        "could not resolve", "network is unreachable", "network is down", "no route to host", "timed out",
+        "connection refused", "connection reset", "connection aborted", "unable to connect",
+    ];
+    let text = format!("{error:#}").to_lowercase();
+    SIGNS.iter().any(|sign| text.contains(sign))
+}
+
+/// Live video comes as a playlist of short pieces that keeps growing. It has
+/// no length, so the player follows it itself.
+pub fn is_live_playlist(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| {
+        url.host_str().is_some_and(|host| host == "manifest.googlevideo.com") || url.path().ends_with(".m3u8") || url.path().contains("/manifest/")
+    })
+}
+
 /// Replaces yt-dlp's long advice text with what the user can act on.
 fn friendly_lookup_error(error: anyhow::Error) -> anyhow::Error {
     let text = error.to_string();
@@ -285,6 +304,12 @@ impl YtDlp {
         self.stream_cache.lock().clear();
         *self.prefer_account_until.lock() = None;
         *self.native_retry.lock() = None;
+    }
+
+    /// A new stream in place of one whose link no longer works.
+    pub async fn renew(&self, video_id: &str, separate_audio: bool, refused: &str) -> Result<ResolvedStream> {
+        self.stream_cache.lock().retain(|_, entry| entry.stream.url != refused && entry.stream.audio.as_deref() != Some(refused));
+        self.resolve_streams(video_id, separate_audio).await
     }
 
     pub fn max_height(&self) -> u32 {

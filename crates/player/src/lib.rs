@@ -79,9 +79,11 @@ struct Inner {
     wait_for_presentation: bool,
     render: Mutex<Option<RenderCtx>>,
     frame_ready: Arc<AtomicBool>,
+    redraw: AtomicBool,
     on_frame: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     listeners: Mutex<Vec<EventListener>>,
     finished: AtomicBool,
+    failure: Mutex<Option<String>>,
     closed: AtomicBool,
 }
 
@@ -178,9 +180,11 @@ impl Player {
             wait_for_presentation,
             render: Mutex::new(None),
             frame_ready: Arc::new(AtomicBool::new(false)),
+            redraw: AtomicBool::new(false),
             on_frame: Mutex::new(None),
             listeners: Mutex::new(Vec::new()),
             finished: AtomicBool::new(false),
+            failure: Mutex::new(None),
             closed: AtomicBool::new(false),
         });
         // A weak reference lets the player shut down when its last owner goes away.
@@ -249,6 +253,7 @@ impl Player {
         };
         let mut options = vec![tracks.to_string()];
         self.inner.finished.store(false, Ordering::Release);
+        self.inner.failure.lock().take();
         if start_seconds > 0.0 {
             options.push(format!("start={start_seconds:.3}"));
         }
@@ -314,6 +319,10 @@ impl Player {
 
     pub fn take_finished(&self) -> bool {
         self.inner.finished.swap(false, Ordering::AcqRel)
+    }
+    /// Why the last video could not be played (on), once.
+    pub fn take_failure(&self) -> Option<String> {
+        self.inner.failure.lock().take()
     }
     pub fn subtitle_size(&self) -> f64 {
         self.number("sub-scale").unwrap_or(1.)
@@ -464,7 +473,8 @@ impl Player {
             bail!("frame buffer is too small");
         }
         self.inner.frame_ready.store(false, Ordering::Release);
-        if unsafe { ffi::mpv_render_context_update(context.0) } & ffi::RENDER_UPDATE_FRAME == 0 {
+        let again = self.inner.redraw.swap(false, Ordering::AcqRel);
+        if unsafe { ffi::mpv_render_context_update(context.0) } & ffi::RENDER_UPDATE_FRAME == 0 && !again {
             return Ok(false);
         }
         let format = cstr("bgr0")?;
@@ -484,11 +494,17 @@ impl Player {
 
     /// Forgets a pending frame that will not be drawn, such as the last one after a stop.
     pub fn discard_frame(&self) {
+        self.inner.redraw.store(false, Ordering::Release);
         self.inner.frame_ready.store(false, Ordering::Release);
     }
 
     pub fn has_new_frame(&self) -> bool {
-        self.inner.frame_ready.load(Ordering::Acquire)
+        self.inner.frame_ready.load(Ordering::Acquire) || self.inner.redraw.load(Ordering::Acquire)
+    }
+
+    /// Asks for the current picture once more, for example at another size.
+    pub fn redraw(&self) {
+        self.inner.redraw.store(true, Ordering::Release);
     }
 }
 
@@ -515,6 +531,7 @@ fn event_loop(weak: std::sync::Weak<Inner>) {
                     }
                     ffi::END_FILE_ERROR => {
                         let message = unsafe { CStr::from_ptr(ffi::mpv_error_string(end.error)) }.to_string_lossy().into_owned();
+                        *inner.failure.lock() = Some(message.clone());
                         PlayerEvent::Failed(message)
                     }
                     _ => continue,

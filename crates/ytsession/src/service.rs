@@ -22,6 +22,8 @@ use crate::tracking::{TrackingState, WatchEvent, mark_video_watched_with_yt_dlp}
 
 const NO_SESSION: &str = "No YouTube session connected.";
 
+const WATCH_CONFIG_TTL_MS: i64 = 30 * 60 * 1000;
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -34,6 +36,8 @@ pub(crate) struct Service {
     state: Mutex<StoredState>,
     tracking: Mutex<HashMap<String, Arc<tokio::sync::Mutex<TrackingState>>>>,
     home_config: Mutex<Option<InnertubeConfig>>,
+    /// What a watch page says about YouTube's own API, for the session it was read with.
+    watch_config: Mutex<Option<(String, i64, InnertubeConfig)>>,
     youtube: YouTubeClient,
     browser: BrowserAuth,
 }
@@ -54,6 +58,7 @@ impl Service {
             state: Mutex::new(state),
             tracking: Mutex::default(),
             home_config: Mutex::default(),
+            watch_config: Mutex::default(),
             settings,
         })
     }
@@ -190,6 +195,7 @@ impl Service {
             .await?;
         let page = parse_watch_page(&html)?;
         let config = extract_innertube_config(&html)?;
+        *lock(&self.watch_config) = Some((cookie_header.clone(), now_ms(), config.clone()));
 
         let fetched_comments = match &page.comments_continuation {
             Some(continuation) if !page.has_inline_comments => Some(
@@ -224,15 +230,36 @@ impl Service {
         let replies = body.get("replies") == Some(&Value::Bool(true));
 
         let cookie_header = self.cookie_header().unwrap_or_default();
-        let html = self
-            .youtube
-            .fetch_page(watch_url(&video_id), &cookie_header)
-            .await?;
-        let config = extract_innertube_config(&html)?;
-        let payload = self
-            .youtube
-            .next_continuation(&cookie_header, &video_id, continuation, &config)
-            .await?;
+        // Further pages only need the API's address, not the whole watch page again.
+        let known = lock(&self.watch_config)
+            .as_ref()
+            .filter(|(session, read, _)| {
+                *session == cookie_header && now_ms() - read < WATCH_CONFIG_TTL_MS
+            })
+            .map(|(.., config)| config.clone());
+        let mut payload = None;
+        if let Some(config) = &known {
+            payload = self
+                .youtube
+                .next_continuation(&cookie_header, &video_id, continuation, config)
+                .await
+                .ok();
+        }
+        let payload = match payload {
+            Some(payload) => payload,
+            None => {
+                let html = self
+                    .youtube
+                    .fetch_page(watch_url(&video_id), &cookie_header)
+                    .await?;
+                let config = extract_innertube_config(&html)?;
+                *lock(&self.watch_config) =
+                    Some((cookie_header.clone(), now_ms(), config.clone()));
+                self.youtube
+                    .next_continuation(&cookie_header, &video_id, continuation, &config)
+                    .await?
+            }
+        };
         let (comments, next_page_token) = normalize_comments_payload(&payload, replies);
         Ok(
             json!({ "source": self.source(), "comments": comments, "nextPageToken": next_page_token }),

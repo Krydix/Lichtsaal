@@ -67,6 +67,8 @@ pub(super) struct Managed {
     pub last_completed_bytes: i64,
     pub last_progress_at: DateTime<Utc>,
     pub attached_at: DateTime<Utc>,
+    pub metainfo_saved: bool,
+    pub last_saved: DateTime<Utc>,
 }
 
 pub(super) type SharedManaged = Arc<tokio::sync::Mutex<Managed>>;
@@ -100,7 +102,15 @@ pub(super) struct Inner {
     /// Downloads may be persisted as active without a runtime (after a
     /// crash, or when the gate closed during startup).
     needs_pause_sweep: AtomicBool,
+    last_cleanup: parking_lot::Mutex<Option<std::time::Instant>>,
 }
+
+/// How long the partial data of a failed download is kept, so that trying
+/// again can continue with it.
+const KEEP_FAILED: chrono::Duration = chrono::Duration::days(7);
+const CLEANUP_EVERY: Duration = Duration::from_secs(60);
+/// Events and the search results of finished requests are kept this long.
+const KEEP_HISTORY: chrono::Duration = chrono::Duration::days(30);
 
 #[derive(Clone)]
 pub struct Supervisor {
@@ -127,6 +137,7 @@ impl Supervisor {
                 attach: tokio::sync::Mutex::new(()),
                 state: parking_lot::Mutex::new(State::default()),
                 needs_pause_sweep: AtomicBool::new(true),
+                last_cleanup: parking_lot::Mutex::new(None),
             }),
         })
     }
@@ -149,6 +160,18 @@ impl Supervisor {
     /// * gate open with another network (a reconnect): the old runtime is
     ///   closed first, then a new one is created and downloads resume.
     pub async fn sync_gate(&self) {
+        let due = {
+            let mut last = self.inner.last_cleanup.lock();
+            let due = last.is_none_or(|last| last.elapsed() >= CLEANUP_EVERY);
+            if due {
+                *last = Some(std::time::Instant::now());
+            }
+            due
+        };
+        if due {
+            let supervisor = self.clone();
+            tokio::spawn(async move { supervisor.clean_up().await });
+        }
         if self.inner.gate.net().is_some() {
             match self.ensure_running().await {
                 Ok(()) | Err(AppError::VpnClosed(_) | AppError::Cancelled) => {}
@@ -159,6 +182,50 @@ impl Supervisor {
         let running = self.inner.state.lock().run.is_some();
         if running || self.inner.needs_pause_sweep.swap(false, Ordering::SeqCst) {
             self.stop(true).await;
+        }
+    }
+
+    /// Deletes payloads nothing needs any more and forgets old history.
+    pub(super) async fn clean_up(&self) {
+        let store = self.inner.service.store();
+        match store.list_unused_payloads(self.now() - KEEP_FAILED).await {
+            Ok(hashes) => {
+                for hash in hashes {
+                    self.remove_payload(&hash).await;
+                }
+            }
+            Err(error) => tracing::error!(%error, "list unused torrent data"),
+        }
+        if let Err(error) = store.prune_history(self.now() - KEEP_HISTORY).await {
+            tracing::error!(%error, "prune old events");
+        }
+    }
+
+    /// Deletes one payload directory. The library keeps its own hard links.
+    /// A torrent that is still attached keeps its data until it is dropped.
+    pub(super) async fn remove_payload(&self, info_hash: &str) {
+        if info_hash.len() != 40 || !info_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return;
+        }
+        let managed: Vec<SharedManaged> = self.inner.state.lock().run.iter().flat_map(|run| run.managed.values().cloned()).collect();
+        for managed in managed {
+            if managed.lock().await.torrent.info_hash() == info_hash {
+                return;
+            }
+        }
+        let directory = self.inner.config.data_dir.join(info_hash);
+        let removed = tokio::task::spawn_blocking(move || {
+            let mut record = directory.clone().into_os_string();
+            record.push(".resume");
+            let _ = std::fs::remove_file(record);
+            match directory.symlink_metadata() {
+                Ok(metadata) if platform::plain_directory(&metadata) => std::fs::remove_dir_all(&directory),
+                _ => Ok(()),
+            }
+        })
+        .await;
+        if let Ok(Err(error)) = removed {
+            tracing::warn!(%info_hash, error = %error.kind(), "could not delete unused torrent data yet");
         }
     }
 
@@ -179,13 +246,12 @@ impl Supervisor {
         if let Ok(candidate) = self.inner.service.torrent_source(candidate_id).await {
             self.check_disk_space(candidate.size)?;
         }
-        let (mut download, _) = self.inner.service.prepare_torrent_acquisition(request_id, candidate_id).await?;
+        let (download, _) = self.inner.service.prepare_torrent_acquisition(request_id, candidate_id).await?;
         self.inner.needs_pause_sweep.store(true, Ordering::SeqCst);
         self.ensure_running().await?;
         if let Err(error) = self.attach(download.clone()).await {
             if !matches!(error, AppError::VpnClosed(_) | AppError::Cancelled) {
-                download.error = error.to_string();
-                let _ = self.inner.service.save_download_progress(download, None).await;
+                self.save_attach_error(&download.id, &error).await;
             }
             return Err(error);
         }
@@ -286,14 +352,24 @@ impl Supervisor {
         monitor.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         restore.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // Both intervals fire immediately; the first restore re-attaches
-        // persisted downloads.
+        // persisted downloads. Attaching can wait for a slow server, so it
+        // must not hold up the progress of the others.
         monitor.tick().await;
-        loop {
-            tokio::select! {
-                _ = cancel.cancelled() => return,
-                _ = restore.tick() => self.restore(run_id).await,
-                _ = monitor.tick() => self.refresh(run_id).await,
+        let attaching = async {
+            loop {
+                restore.tick().await;
+                self.restore(run_id).await;
             }
+        };
+        let polling = async {
+            loop {
+                monitor.tick().await;
+                self.refresh(run_id).await;
+            }
+        };
+        tokio::select! {
+            _ = cancel.cancelled() => {}
+            _ = async { tokio::join!(attaching, polling) } => {}
         }
     }
 
@@ -307,7 +383,7 @@ impl Supervisor {
                 return;
             }
         };
-        for mut download in downloads {
+        for download in downloads {
             if !self.is_current(run_id) {
                 return;
             }
@@ -320,12 +396,11 @@ impl Supervisor {
                 continue;
             }
             let id = download.id.clone();
-            match self.attach(download.clone()).await {
+            match self.attach(download).await {
                 Ok(()) | Err(AppError::VpnClosed(_) | AppError::Cancelled) => {}
                 Err(error) => {
                     tracing::warn!(download = %id, %error, "attach torrent download");
-                    download.error = error.to_string();
-                    let _ = self.inner.service.save_download_progress(download, None).await;
+                    self.save_attach_error(&id, &error).await;
                 }
             }
         }
@@ -340,43 +415,80 @@ impl Supervisor {
         self.inner.service.mark_download_state(download, Some(files), DownloadState::SeedStopped, "").await
     }
 
+    fn is_managed(&self, download_id: &str) -> bool {
+        self.inner.state.lock().run.as_ref().is_some_and(|run| run.managed.contains_key(download_id))
+    }
+
+    /// Notes on a download why it could not be attached, unless another
+    /// attempt attached it meanwhile.
+    async fn save_attach_error(&self, download_id: &str, error: &AppError) {
+        let _attach = self.inner.attach.lock().await;
+        if self.is_managed(download_id) {
+            return;
+        }
+        if let Ok(mut stored) = self.inner.service.get_download(download_id).await {
+            stored.error = error.to_string();
+            let _ = self.inner.service.save_download_progress(stored, None).await;
+        }
+    }
+
     /// Adds a download to the current runtime. A no-op when it is already
     /// managed.
     pub(super) async fn attach(&self, mut download: Download) -> AppResult<()> {
+        let source = self.inner.service.torrent_source(&download.candidate_id).await?;
+        let source_url = source.download_url.trim();
+        let magnet = source_url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:"));
+        download.metainfo = self.inner.service.store().download_metainfo(download.id.clone()).await?;
+        let mut fetched = false;
+        let known = self.inner.state.lock().run.as_ref().is_none_or(|run| run.managed.contains_key(&download.id));
+        // Errors below are reduced to fixed messages: engine errors and
+        // sources may contain provider URLs.
+        if download.metainfo.is_empty() && !magnet && !known {
+            // Before the lock, so that a dead link delays only its own download.
+            let Some(net) = self.inner.gate.net() else { return Err(self.closed_error()) };
+            match fetch_metainfo(net, source_url).await {
+                Ok((metainfo, info_hash)) => {
+                    download.metainfo = metainfo;
+                    download.info_hash = info_hash;
+                    fetched = true;
+                }
+                // Another attempt got the file and started the download.
+                Err(_) if self.is_managed(&download.id) => return Ok(()),
+                Err(reason) => return Err(attach_error(&reason)),
+            }
+        }
         let _attach = self.inner.attach.lock().await;
-        let (run_id, runtime, net) = {
+        let (run_id, runtime) = {
             let state = self.inner.state.lock();
             let Some(run) = &state.run else { return Err(self.closed_error()) };
             if run.managed.contains_key(&download.id) {
                 return Ok(());
             }
-            (run.id, run.runtime.clone(), run.net.clone())
+            (run.id, run.runtime.clone())
         };
         if !self.is_current(run_id) {
             return Err(self.closed_error());
         }
         // The caller may have read this download a moment ago. If it failed, finished or was
         // cancelled since, starting it again would bring a dead download back to life.
-        if self.inner.service.get_download(&download.id).await.is_ok_and(|stored| stored.state != download.state) {
-            return Ok(());
+        // It may also be gone, when another release took its place.
+        match self.inner.service.get_download(&download.id).await {
+            Ok(stored) if stored.state != download.state => return Ok(()),
+            Err(AppError::NotFound) => return Ok(()),
+            _ => {}
         }
-        let source = self.inner.service.torrent_source(&download.candidate_id).await?;
+        if fetched {
+            // Only now: during the fetch another attempt may have started this
+            // download, and this older copy would have undone that.
+            self.inner.service.save_download_progress(download.clone(), None).await?;
+        }
         if download.info_hash.is_empty() {
             download.info_hash = source.info_hash.trim().to_lowercase();
         }
-        // Errors below are reduced to fixed messages: engine errors and
-        // sources may contain provider URLs.
-        let source_url = source.download_url.trim();
         let handle = if !download.metainfo.is_empty() {
             runtime.add_metainfo(&download.metainfo).await.map_err(|_| attach_error("the stored metainfo was rejected"))?
-        } else if source_url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:")) {
-            runtime.add_magnet(source_url).await.map_err(|_| attach_error("the magnet link was rejected"))?
         } else {
-            let (metainfo, info_hash) = fetch_metainfo(net, source_url).await.map_err(|reason| attach_error(&reason))?;
-            download.metainfo = metainfo;
-            download.info_hash = info_hash;
-            self.inner.service.save_download_progress(download.clone(), None).await?;
-            runtime.add_metainfo(&download.metainfo).await.map_err(|_| attach_error("the torrent file was rejected"))?
+            runtime.add_magnet(source_url).await.map_err(|_| attach_error("the magnet link was rejected"))?
         };
         let now = self.now();
         let managed = Arc::new(tokio::sync::Mutex::new(Managed {
@@ -387,8 +499,10 @@ impl Supervisor {
             last_completed_bytes: download.completed_bytes,
             last_progress_at: initial_progress_at(&download, now, self.inner.config.stall_timeout),
             attached_at: now,
+            metainfo_saved: !download.metainfo.is_empty(),
+            last_saved: now,
             torrent: handle.clone(),
-            download: download.clone(),
+            download: Download { metainfo: Vec::new(), ..download.clone() },
         }));
         let registered = {
             let mut state = self.inner.state.lock();

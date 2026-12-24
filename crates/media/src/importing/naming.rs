@@ -122,7 +122,7 @@ fn safe_video_extension(path: &str) -> Result<String, String> {
 
 /// A single path segment that is valid on every common filesystem: no
 /// separators, control or reserved characters, no leading/trailing dots or
-/// spaces, at most 120 characters, never a Windows device name.
+/// spaces, at most 120 characters and 180 bytes, never a Windows device name.
 pub(crate) fn safe_segment(value: &str) -> String {
     let mapped: String = value
         .trim()
@@ -139,8 +139,14 @@ pub(crate) fn safe_segment(value: &str) -> String {
     if WINDOWS_RESERVED_NAME.is_match(&value) {
         value.insert(0, '_');
     }
-    if value.chars().count() > 120 {
-        value = value.chars().take(120).collect::<String>().trim_end_matches([' ', '.']).to_string();
+    // Filesystems allow 255 bytes in a name. The year, the id, the episode and
+    // the quality still have to fit behind a title.
+    let mut end = value.char_indices().nth(120).map_or(value.len(), |(index, _)| index);
+    if end > 180 {
+        end = value.floor_char_boundary(180);
+    }
+    if end < value.len() {
+        value = value[..end].trim_end_matches([' ', '.']).to_string();
     }
     value
 }
@@ -219,7 +225,9 @@ mod tests {
         assert_eq!(safe_segment("..."), "Untitled");
         assert_eq!(safe_segment("nul.txt"), "_nul.txt");
         assert_eq!(safe_segment("Trailing dot. "), "Trailing dot");
-        assert_eq!(safe_segment(&"é".repeat(200)).chars().count(), 120);
+        assert_eq!(safe_segment(&"e".repeat(200)).len(), 120);
+        assert_eq!(safe_segment(&"é".repeat(200)).chars().count(), 90);
+        assert_eq!(safe_segment(&"映".repeat(119)).chars().count(), 60);
         assert_eq!(safe_segment(".."), "Untitled");
         assert_eq!(quality_suffix(&ParsedRelease { source: "../x".into(), ..Default::default() }), " [X]");
     }

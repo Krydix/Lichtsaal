@@ -24,23 +24,35 @@ const CHROME_EPOCH_OFFSET: i64 = 11_644_473_600;
 struct Browser {
     id: &'static str,
     name: &'static str,
-    /// Folder under `~/Library/Application Support`.
+    /// Folder under `~/Library/Application Support`. Firefox is found on every system.
     folder: &'static str,
     /// Keychain entry holding the cookie key; `None` for Firefox, which stores cookies in the clear.
     keychain: Option<(&'static str, &'static str)>,
 }
 
 const BROWSERS: [Browser; 4] = [
-    Browser { id: "firefox", name: "Firefox", folder: "Firefox/Profiles", keychain: None },
+    Browser { id: "firefox", name: "Firefox", folder: "", keychain: None },
     Browser { id: "chrome", name: "Chrome", folder: "Google/Chrome", keychain: Some(("Chrome Safe Storage", "Chrome")) },
     Browser { id: "brave", name: "Brave", folder: "BraveSoftware/Brave-Browser", keychain: Some(("Brave Safe Storage", "Brave")) },
     Browser { id: "edge", name: "Edge", folder: "Microsoft Edge", keychain: Some(("Microsoft Edge Safe Storage", "Microsoft Edge")) },
 ];
 
-fn support_dir() -> Option<PathBuf> {
-    // Existing-browser import uses macOS-specific storage. Other platforms
-    // use the separate sign-in window.
-    if cfg!(target_os = "macos") { platform::data_base() } else { None }
+impl Browser {
+    /// Cookie stores of every profile. Chrome and its relatives protect their
+    /// cookies differently on each system, and Windows ties them to the browser
+    /// itself. They are only read on a Mac; elsewhere the separate sign-in
+    /// window does the same job.
+    fn stores(&self) -> Vec<PathBuf> {
+        let firefox = self.keychain.is_none();
+        let roots = if firefox {
+            platform::firefox_profiles()
+        } else if cfg!(target_os = "macos") {
+            platform::data_base().map(|base| base.join(self.folder)).into_iter().collect()
+        } else {
+            Vec::new()
+        };
+        roots.iter().flat_map(|root| cookie_stores(root, firefox)).collect()
+    }
 }
 
 /// Cookie stores of every profile of a browser.
@@ -64,10 +76,9 @@ fn cookie_stores(root: &Path, firefox: bool) -> Vec<PathBuf> {
 
 /// Browsers on this computer that have a cookie store, as `[{id, name}]`.
 pub fn installed() -> Vec<Value> {
-    let Some(support) = support_dir() else { return Vec::new() };
     BROWSERS
         .iter()
-        .filter(|browser| !cookie_stores(&support.join(browser.folder), browser.keychain.is_none()).is_empty())
+        .filter(|browser| !browser.stores().is_empty())
         .map(|browser| json!({ "id": browser.id, "name": browser.name }))
         .collect()
 }
@@ -210,8 +221,7 @@ fn keychain_password(service: &str, account: &str, browser: &str) -> Result<Stri
 
 fn read_blocking(id: &str) -> Result<Vec<Value>> {
     let browser = BROWSERS.iter().find(|browser| browser.id == id).ok_or_else(|| anyhow!("Unknown browser."))?;
-    let support = support_dir().ok_or_else(|| anyhow!("Unable to find the home folder."))?;
-    let stores = cookie_stores(&support.join(browser.folder), browser.keychain.is_none());
+    let stores = browser.stores();
     if stores.is_empty() {
         bail!("{} has no cookie store on this computer.", browser.name);
     }

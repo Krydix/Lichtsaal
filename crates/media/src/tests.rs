@@ -114,7 +114,8 @@ async fn request_flows_from_keyless_catalog_to_library_through_the_vpn_gate() {
     let (status, _) = call(&router, "POST", "/api/media/v1/settings/indexers", Some(json!({"name": "Local", "type": "torznab", "baseUrl": indexer_url, "enabled": true}))).await;
     assert_eq!(status, 201);
 
-    let (status, request) = call(&router, "POST", "/api/media/v1/requests", Some(json!({"media": found["items"][0]["media"], "title": "The Matrix", "scope": {"kind": "movie"}, "qualityProfile": "1080p", "requestedBy": "user:e2e"}))).await;
+    // This test picks the release itself. The automatic search would race with it once the gate opens.
+    let (status, request) = call(&router, "POST", "/api/media/v1/requests", Some(json!({"media": found["items"][0]["media"], "title": "The Matrix", "scope": {"kind": "movie"}, "qualityProfile": "1080p", "requestedBy": "user:e2e", "autoDownload": false}))).await;
     assert_eq!(status, 201, "{request}");
     let request_id = request["id"].as_str().unwrap().to_string();
     let request_path = format!("/api/media/v1/requests/{request_id}");
@@ -142,7 +143,9 @@ async fn request_flows_from_keyless_catalog_to_library_through_the_vpn_gate() {
     assert_eq!(waiting["error"], "VPN dropped");
     // A runtime may exist from the earlier open session, but it never saw a torrent.
     assert!(factory.count() == 0 || factory.runtime().torrents.lock().unwrap().is_empty(), "a torrent was started while the gate was closed");
-    let (_, jobs) = call(&router, "GET", &format!("/api/media/v1/jobs?requestId={request_id}"), None).await;
+    let jobs_path = format!("/api/media/v1/jobs?requestId={request_id}");
+    wait_for("the job to wait", async || call(&router, "GET", &jobs_path, None).await.1["items"][0]["status"] == "waiting").await;
+    let (_, jobs) = call(&router, "GET", &jobs_path, None).await;
     assert_eq!((jobs["items"][0]["status"].as_str(), jobs["items"][0]["lastError"].as_str()), (Some("waiting"), Some("VPN dropped")));
 
     // Gate opens: the waiting job is woken and the torrent starts.
@@ -160,6 +163,8 @@ async fn request_flows_from_keyless_catalog_to_library_through_the_vpn_gate() {
     gate.set_closed("VPN dropped again");
     wait_for("the runtime to be torn down", async || first_runtime.is_closed()).await;
     wait_for("the download to be paused", async || call(&router, "GET", &format!("/api/media/v1/downloads?requestId={request_id}"), None).await.1["items"][0]["state"] == "paused_vpn").await;
+    // The download is stored first and its request right after it.
+    wait_for("the request to wait for the VPN again", async || call(&router, "GET", &request_path, None).await.1["status"] == "awaiting_vpn").await;
     let (_, paused) = call(&router, "GET", &request_path, None).await;
     assert_eq!((paused["status"].as_str(), paused["error"].as_str()), (Some("awaiting_vpn"), Some(PAUSED_VPN_REASON)));
 
@@ -295,10 +300,10 @@ async fn a_requested_film_downloads_by_itself_and_plays_over_http_while_it_downl
     // The fake engine fails where a real one waits: a read past the buffer ends the body early instead of inventing data.
     assert!(get(Some("bytes=999000-1000999"), "GET").await.1.is_err());
 
-    // Ending the session ends its stream.
+    // The film is still on the screen, so ending the session keeps its stream.
     let (status, stopped) = call(&router, "DELETE", "/api/media/v1/watch", None).await;
     assert_eq!((status, stopped["watch"]["phase"].as_str()), (200, Some("playing")));
-    assert_eq!(get(None, "GET").await.0.0, 404);
+    assert_eq!(get(None, "HEAD").await.0.0, 200);
     assert_eq!(call(&router, "GET", "/api/media/v1/watch", None).await.1, json!({"watch": null}));
     media.shutdown().await;
 }

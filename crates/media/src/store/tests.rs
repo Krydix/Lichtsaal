@@ -260,7 +260,7 @@ async fn torrent_intent_is_encrypted_and_cancelled_with_request() {
     service.save_download_progress(download.clone(), Some(files.clone())).await.unwrap();
     let mut stale_request = service.get_request(&request.id).await.unwrap();
     let loaded = service.get_download(&download.id).await.unwrap();
-    assert_eq!(loaded.metainfo, download.metainfo);
+    assert_eq!(store.download_metainfo(download.id.clone()).await.unwrap(), download.metainfo);
     assert_eq!(loaded.files.len(), 1);
     let public = serde_json::to_string(&loaded).unwrap();
     assert!(!public.contains("metainfo") && !public.contains("/data/torrents") && !public.contains("credential-bearing-source"), "{public}");
@@ -347,4 +347,28 @@ async fn external_ids_merge_without_overwriting_and_builtin_seeding_keeps_user_c
     store.seed_builtin_indexer(builtin).await.unwrap();
     assert!(!store.get_indexer("builtin-yts".into()).await.unwrap().enabled, "re-seeding re-enabled a disabled provider");
     assert_eq!(store.list_indexers().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn running_work_is_listed_before_newer_finished_work_and_history_is_pruned() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open_store(directory.path()).await;
+    let service = service_with_searcher(&store, FixtureSearcher::default());
+    let running = selected_request(&service, movie_command("1", "Running")).await;
+    for id in 2..6 {
+        let done = selected_request(&service, movie_command(&id.to_string(), "Done")).await;
+        service.cancel_request(&done.request.id, "user:test", "").await.unwrap();
+    }
+    let requests = service.list_requests(2).await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].id, running.request.id, "newest first, with the running one kept");
+    assert_eq!(service.list_downloads("", 2).await.unwrap()[1].id, running.download.id);
+    assert_eq!(service.list_jobs("", 2).await.unwrap()[1].aggregate_id, running.request.id);
+
+    assert!(store.prune_history(chrono::Utc::now() + chrono::Duration::days(1)).await.unwrap() > 0);
+    assert!(service.list_events(0, 100).await.unwrap().is_empty());
+    // A download still knows its release.
+    service.torrent_source(&running.download.candidate_id).await.unwrap();
+    assert_eq!(service.list_downloads("", 100).await.unwrap().len(), 5);
+    assert_eq!(service.latest_request_release_search(&running.request.id).await.unwrap().items.len(), 1);
 }

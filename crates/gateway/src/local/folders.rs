@@ -39,15 +39,12 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 
 impl Folders {
     pub fn load(data: &Path) -> Result<Self> {
-        match fs::read(data.join("library-folders.json")) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e.into()),
-        }
+        let read = platform::files::read_private(&data.join("library-folders.json"), |bytes| serde_json::from_slice(bytes));
+        Ok(read?.unwrap_or_default())
     }
 
     pub fn save(&self, data: &Path) -> Result<()> {
-        write_private(&data.join("library-folders.json"), &serde_json::to_vec_pretty(self)?)?;
+        platform::files::write_private(&data.join("library-folders.json"), &serde_json::to_vec_pretty(self)?)?;
         Ok(())
     }
 
@@ -130,7 +127,7 @@ impl Inner {
             "managed-{:x}",
             Sha256::digest(self.library_dir.as_os_str().as_encoded_bytes())
         );
-        let mut own = self.snapshot(&managed_id, library.managed_online, || {
+        let mut own = self.snapshot(&managed_id, &self.library_dir, &mut library.managed_online, || {
             let mut items = Library::default();
             let movies = self.library_dir.join(&self.movies_folder);
             let series = self.library_dir.join(&self.series_folder);
@@ -147,8 +144,8 @@ impl Inner {
         for source in folders.sources {
             let path = &source.path;
             let prefix = source.prefix();
-            let online = path.canonicalize().is_ok_and(|p| p == *path) && fs::read_dir(path).is_ok();
-            let mut part = self.snapshot(&prefix, online, || {
+            let mut online = path.canonicalize().is_ok_and(|p| p == *path) && fs::read_dir(path).is_ok();
+            let mut part = self.snapshot(&prefix, path, &mut online, || {
                 let mut part = Library::default();
                 match source.kind {
                     FolderKind::Movies => part.movies = scan_movies(path, path, path),
@@ -171,7 +168,7 @@ impl Inner {
             library.movies.append(&mut part.movies);
             library.shows.append(&mut part.shows);
         }
-        let matches: BTreeMap<String, String> = load_json(&self.data_dir.join("library-matches.json"));
+        let matches: BTreeMap<String, String> = load_kept(&self.data_dir.join("library-matches.json"));
         let prefs: Value = load_json(&self.data_dir.join("preferences.json"));
         for (key, name) in library
             .movies
@@ -189,22 +186,26 @@ impl Inner {
         Ok(assign_library_ids(library))
     }
 
-    fn snapshot(&self, id: &str, online: bool, scan: impl FnOnce() -> Library) -> Library {
+    fn snapshot(&self, id: &str, root: &Path, online: &mut bool, scan: impl FnOnce() -> Library) -> Library {
         let path = self.data_dir.join("library-index").join(format!("{id}.json"));
-        if !online {
-            let mut cached: Library = load_json(&path);
+        let mut cached: Library = load_json(&path);
+        // Linux leaves the empty mount point behind when a drive is gone, and
+        // its titles are only away. The same goes for a drive that came back empty.
+        let gone = || (!cached.movies.is_empty() || !cached.shows.is_empty()) && fs::read_dir(root).map_or(true, |mut entries| entries.next().is_none());
+        if !*online || gone() {
             for movie in &mut cached.movies {
                 movie.offline = true;
             }
             for show in &mut cached.shows {
                 show.offline = true;
             }
+            *online = false;
             return cached;
         }
         let items = scan();
         if let Ok(bytes) = serde_json::to_vec(&items)
             && fs::read(&path).ok().as_ref() != Some(&bytes)
-            && let Err(e) = write_private(&path, &bytes)
+            && let Err(e) = platform::files::write_private(&path, &bytes)
         {
             tracing::warn!(%e, "Could not cache the library for offline browsing");
         }
@@ -248,14 +249,14 @@ impl LocalPlayer {
         .ok_or_else(|| anyhow!("Unknown library title."))?;
         let path = self.inner.data_dir.join("library-matches.json");
         tokio::task::spawn_blocking(move || -> Result<()> {
-            let mut matches: BTreeMap<String, String> = load_json(&path);
+            let mut matches: BTreeMap<String, String> = load_kept(&path);
             if let Some(value) = tag {
                 ensure!(parse_tag(&value).is_some(), "Invalid catalog identifier.");
                 matches.insert(key, value);
             } else {
                 matches.remove(&key);
             }
-            write_private(&path, &serde_json::to_vec(&matches)?)?;
+            platform::files::write_private(&path, &serde_json::to_vec(&matches)?)?;
             Ok(())
         })
         .await??;
@@ -283,7 +284,7 @@ impl LocalPlayer {
             return tokio::task::spawn_blocking(move || {
                 let data = serde_json::to_vec_pretty(&backup)?;
                 ensure!(data.len() as u64 <= LIMIT, "Progress backup exceeds 32 MiB.");
-                write_private(&path, &data)?;
+                platform::files::write_private(&path, &data)?;
                 Ok(backup.items.len())
             })
             .await?;
@@ -316,7 +317,7 @@ impl LocalPlayer {
                     count += 1;
                 }
             }
-            write_private(
+            platform::files::write_private(
                 &inner.data_dir.join("library-watch.json"),
                 &serde_json::to_vec_pretty(&next)?,
             )?;

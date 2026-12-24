@@ -37,6 +37,10 @@ pub(super) async fn cancel(State(state): State<SharedState>, Extension(correlati
     ok(&state.service.cancel_request(&id, &actor_id(&headers), &correlation.0).await?)
 }
 
+pub(super) async fn retry(State(state): State<SharedState>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    ok(&state.service.retry_request(&id, &actor_id(&headers)).await?)
+}
+
 pub(super) async fn search_releases(State(state): State<SharedState>, Extension(correlation): Extension<CorrelationId>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
     ok(&state.service.search_request_releases(&id, &actor_id(&headers), &correlation.0).await?)
 }

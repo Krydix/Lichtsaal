@@ -1,6 +1,7 @@
 [package]
 name = "player"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 version.workspace = true
 description = "Built-in media player: a thin, safe layer over libmpv."

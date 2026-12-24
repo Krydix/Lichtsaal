@@ -661,8 +661,9 @@ impl Player for KodiPlayer {
             .as_array()
             .map(|paths| paths.iter().filter(|path| !path.is_null()).map(js_string).collect())
             .unwrap_or_default();
+        let source = media["source"].as_str().unwrap_or("");
         let media_type = media["type"].as_str().unwrap_or("");
-        if media["source"] != "tmdb"
+        if !matches!(source, "tmdb" | "imdb")
             || !matches!(media_type, "movie" | "tv")
             || !js_truthy(media.get("id"))
             || !js_truthy(scope.get("kind"))
@@ -675,7 +676,7 @@ impl Player for KodiPlayer {
                 self.rpc("VideoLibrary.GetMovies", Some(json!({ "properties": ["title", "file", "uniqueid"] }))).await?;
             let movies = list(&mut result, "movies");
             let movie = movies.iter().find(|item| {
-                kodi_unique_id_matches(item, &media["id"]) || kodi_path_matches(text(item, "file"), &relative_paths)
+                unique_id_matches_source(item, source, &media["id"]) || kodi_path_matches(text(item, "file"), &relative_paths)
             });
             return Ok(Availability {
                 available: movie.is_some(),
@@ -687,7 +688,7 @@ impl Player for KodiPlayer {
         let mut shows =
             self.rpc("VideoLibrary.GetTVShows", Some(json!({ "properties": ["title", "file", "uniqueid"] }))).await?;
         let shows = list(&mut shows, "tvshows");
-        let show = shows.iter().find(|item| kodi_unique_id_matches(item, &media["id"]));
+        let show = shows.iter().find(|item| unique_id_matches_source(item, source, &media["id"]));
         let mut params = json!({ "properties": ["file", "season", "episode", "uniqueid"] });
         if let Some(show) = show {
             params["tvshowid"] = show["tvshowid"].clone();
@@ -1203,7 +1204,7 @@ mod tests {
             .unwrap();
         assert!(!season_missing_file.available);
 
-        let invalid = kodi.availability(&json!({ "media": { "source": "imdb", "type": "movie", "id": 1 } })).await;
+        let invalid = kodi.availability(&json!({ "media": { "source": "tvdb", "type": "movie", "id": 1 } })).await;
         assert_eq!(invalid.unwrap_err().to_string(), "Invalid Kodi availability task.");
     }
 

@@ -214,6 +214,14 @@ string_enum!(
     }
 );
 
+/// Where a failed request picks up its work again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryFrom {
+    Search,
+    Import,
+    LibraryScan,
+}
+
 impl RequestStatus {
     pub const ACTIVE: &'static [RequestStatus] = &[
         Self::Requested,

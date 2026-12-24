@@ -249,7 +249,7 @@ impl Layout {
         // for two lines if squeezing onto one would make the title too small.
         let title: gpui::SharedString = next.title.replace(['\n', '\r'], " ").into();
         let mut style = window.text_style();
-        style.font_family = "Bodoni 72".into();
+        style.font_family = crate::board::PROGRAMME.into();
         style.font_weight = FontWeight::BOLD;
         let run = style.to_run(title.len());
         let line = window
@@ -301,7 +301,7 @@ impl Layout {
                     div()
                         .w_full()
                         .line_height(px(title_size * 1.04 * u))
-                        .font_family("Bodoni 72")
+                        .font_family(crate::board::PROGRAMME)
                         .font_weight(FontWeight::BOLD)
                         .line_clamp(if title_size > 36. { 1 } else { 2 })
                         .child(title),
@@ -311,7 +311,7 @@ impl Layout {
         div()
             .absolute()
             .inset_0()
-            .font_family("Futura")
+            .font_family(crate::board::PLACARD)
             .text_color(rgb(IVORY))
             .child(beam)
             .child(caption)

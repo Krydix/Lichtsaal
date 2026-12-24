@@ -90,6 +90,7 @@ pub fn router(state: HttpState) -> Router {
         .route("/requests", post(requests::create).get(requests::list))
         .route("/requests/preview", post(requests::preview_releases))
         .route("/requests/{id}", get(requests::get).delete(requests::cancel))
+        .route("/requests/{id}/retry", post(requests::retry))
         .route("/requests/{id}/releases", get(requests::latest_releases))
         .route("/requests/{id}/releases/search", post(requests::search_releases))
         .route("/requests/{id}/releases/best", post(requests::download_best))
@@ -187,6 +188,7 @@ impl IntoResponse for ApiError {
             AppError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             AppError::NotConfigured => (StatusCode::SERVICE_UNAVAILABLE, "not_configured"),
             AppError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
+            AppError::Unreachable(_) => (StatusCode::SERVICE_UNAVAILABLE, "sources_unreachable"),
             AppError::VpnClosed(_) => (StatusCode::SERVICE_UNAVAILABLE, "vpn_unavailable"),
             AppError::Cancelled => (StatusCode::SERVICE_UNAVAILABLE, "shutting_down"),
             AppError::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid_request"),

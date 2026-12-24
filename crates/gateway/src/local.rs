@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use bytes::Bytes;
+use futures::StreamExt;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -53,6 +54,9 @@ const WATCH_SAVE_INTERVAL: Duration = Duration::from_secs(10);
 /// A failed (or empty) metadata lookup is retried after this long.
 const METADATA_RETRY_SECONDS: u64 = 600;
 const METADATA_TIMEOUT: Duration = Duration::from_secs(20);
+/// Titles looked up at the same time.
+const METADATA_LOOKUPS: usize = 6;
+const METADATA_SAVE_INTERVAL: Duration = Duration::from_secs(15);
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(10);
 const IMAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Positions below this are not worth resuming.
@@ -104,6 +108,10 @@ pub trait VideoOutput: Send + Sync {
     }
     fn take_finished(&self) -> bool {
         false
+    }
+    /// Why the last video ended early or did not start, once.
+    fn take_failure(&self) -> Option<String> {
+        None
     }
     fn loaded(&self, _file: &Path) -> bool {
         true
@@ -289,17 +297,20 @@ fn parse_name(name: &str) -> ParsedName {
     let trimmed = plain.trim();
     if !trimmed.contains(' ') && (trimmed.contains('.') || trimmed.contains('_')) {
         let tokens: Vec<&str> = trimmed.split(['.', '_']).filter(|token| !token.is_empty()).collect();
-        let mut end = tokens.len();
-        for (index, token) in tokens.iter().enumerate().skip(1) {
-            if let Some(year) = plausible_year(token) {
-                parsed.year = Some(year);
-                end = index;
-                break;
-            }
-            if RELEASE_MARKERS.contains(&token.to_ascii_lowercase().as_str()) {
-                end = index;
-                break;
-            }
+        let mut end = tokens
+            .iter()
+            .skip(1)
+            .position(|token| RELEASE_MARKERS.contains(&token.to_ascii_lowercase().as_str()))
+            .map_or(tokens.len(), |index| index + 1);
+        // The last year is the release: "Blade.Runner.2049.2017.1080p". One in
+        // the future is a title of its own.
+        let next_year = (now_seconds() / 31_556_952) as i64 + 1971;
+        let year = (1..end)
+            .rev()
+            .find_map(|index| plausible_year(tokens[index]).filter(|year| *year <= next_year).map(|year| (index, year)));
+        if let Some((index, year)) = year {
+            parsed.year = Some(year);
+            end = index;
         }
         parsed.title = clean_title(&tokens[..end].join(" "));
         return parsed;
@@ -391,17 +402,42 @@ fn season_from_folder(name: &str) -> Option<i64> {
     (rest.len() <= 4 && all_digits(rest)).then(|| rest.parse().ok()).flatten()
 }
 
-/// (season, episode, title hint) for an episode file stem.
-fn parse_episode(stem: &str, folder_season: Option<i64>) -> Option<(i64, i64, String)> {
+/// The last episode of a file that holds several, with the offset behind it:
+/// `S01E02E03`, `S01E02-E03`, `S01E02-03`.
+fn find_last_episode(lower: &[u8], first: i64, mut end: usize) -> (i64, usize) {
+    let mut last = first;
+    loop {
+        let mut cursor = end;
+        while cursor < lower.len() && matches!(lower[cursor], b' ' | b'.' | b'_' | b'-') {
+            cursor += 1;
+        }
+        let marked = lower.get(cursor) == Some(&b'e');
+        // A bare number has to follow directly: "S01E02 - 24 Hours" has a title.
+        if !marked && lower.get(end..cursor) != Some(b"-") {
+            break;
+        }
+        let Some((episode, next)) = read_number(lower, cursor + usize::from(marked), 3) else { break };
+        let followed = word_end(lower, next) || (marked && lower[next] == b'e');
+        if !followed || episode <= last || episode - first > 20 {
+            break;
+        }
+        (last, end) = (episode, next);
+    }
+    (last, end)
+}
+
+/// (season, first episode, last episode, title hint) for an episode file stem.
+fn parse_episode(stem: &str, folder_season: Option<i64>) -> Option<(i64, i64, i64, String)> {
     let lower = stem.to_ascii_lowercase();
     let lower = lower.as_bytes();
     let (season, episode, end) = find_season_episode(lower)
         .or_else(|| find_cross_notation(lower))
         .or_else(|| folder_season.and_then(|season| find_episode_only(lower).map(|(episode, end)| (season, episode, end))))?;
+    let (last, end) = find_last_episode(lower, episode, end);
     // "Show - S01E02 - The Title [1080p]": only a dash-separated tail is a title.
     let (tail, _) = split_groups(stem.get(end..).unwrap_or(""));
     let hint = tail.trim().strip_prefix('-').map(clean_title).unwrap_or_default();
-    Some((season, episode, hint))
+    Some((season, episode, last, hint))
 }
 
 fn is_sample(stem: &str) -> bool {
@@ -445,7 +481,17 @@ struct Episode {
     file: PathBuf,
     season: i64,
     episode: i64,
+    /// The last episode when the file holds several.
+    #[serde(default)]
+    last: i64,
     title_hint: String,
+}
+
+impl Episode {
+    /// The numbers of all episodes in the file.
+    fn numbers(&self) -> std::ops::RangeInclusive<i64> {
+        self.episode..=self.last.max(self.episode)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -616,18 +662,18 @@ fn scan_shows(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Show> {
         let mut videos = Vec::new();
         collect_videos(&path, root, 3, &mut videos);
         // (season, episode) -> largest file.
-        let mut best: BTreeMap<(i64, i64), (PathBuf, u64, String)> = BTreeMap::new();
+        let mut best: BTreeMap<(i64, i64), (PathBuf, u64, i64, String)> = BTreeMap::new();
         for (file, size) in videos {
             let folder_season = file
                 .strip_prefix(&path)
                 .ok()
                 .and_then(|relative| relative.parent())
                 .and_then(|parent| parent.components().find_map(|part| season_from_folder(&part.as_os_str().to_string_lossy())));
-            let Some((season, episode, hint)) = parse_episode(file_stem(&file), folder_season) else { continue };
+            let Some((season, episode, last, hint)) = parse_episode(file_stem(&file), folder_season) else { continue };
             match best.get(&(season, episode)) {
-                Some((_, existing, _)) if *existing >= size => {}
+                Some((_, existing, ..)) if *existing >= size => {}
                 _ => {
-                    best.insert((season, episode), (file, size, hint));
+                    best.insert((season, episode), (file, size, last, hint));
                 }
             }
         }
@@ -636,13 +682,14 @@ fn scan_shows(folder: &Path, library_dir: &Path, root: &Path) -> Vec<Show> {
         }
         let episodes = best
             .into_iter()
-            .map(|((season, episode), (file, _, title_hint))| Episode {
+            .map(|((season, episode), (file, _, last, title_hint))| Episode {
                 id: 0,
                 added: added(&file),
                 key: format!("{key}#S{season:02}E{episode:02}"),
                 file,
                 season,
                 episode,
+                last,
                 title_hint,
             })
             .collect();
@@ -766,38 +813,10 @@ fn load_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> T {
     }
 }
 
-/// Atomic, owner-only write (temporary sibling, then rename).
-fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let folder = path.parent().unwrap_or(Path::new("."));
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(folder)?;
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
-    let temporary = folder.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = (|| {
-        let mut file = options.open(&temporary)?;
-        file.write_all(contents)?;
-        file.flush()?;
-        drop(file);
-        std::fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
+/// Like [`load_json`] for what nothing can fetch again: a damaged file comes
+/// back from its last good copy.
+fn load_kept<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> T {
+    platform::files::read_private(path, |bytes| serde_json::from_slice(bytes)).ok().flatten().unwrap_or_default()
 }
 
 fn metadata_key(kind: &str, tmdb: Option<&str>, imdb: Option<&str>) -> Option<String> {
@@ -1088,10 +1107,9 @@ struct Current {
     last_saved: Instant,
 }
 
-#[derive(Default)]
-struct ScanCache {
-    cached: Option<(Instant, Arc<Library>)>,
-}
+/// How long a request waits for an outdated library to be read again before
+/// it answers with what is known. Reading a big or sleeping drive takes longer.
+const SCAN_PATIENCE: Duration = Duration::from_millis(1500);
 
 struct Inner {
     http: reqwest::Client,
@@ -1101,7 +1119,9 @@ struct Inner {
     series_folder: String,
     output: Option<Arc<dyn VideoOutput>>,
     metadata_source: RwLock<Option<Arc<dyn MetadataSource>>>,
-    scan: tokio::sync::Mutex<ScanCache>,
+    cached: Mutex<Option<(Instant, Arc<Library>)>>,
+    /// One disk walk at a time.
+    scan: tokio::sync::Mutex<()>,
     // Lock order: `current`, then `watch`, then `metadata`.
     current: Mutex<Option<Current>>,
     watch: Mutex<WatchFile>,
@@ -1119,8 +1139,12 @@ pub struct LocalPlayer {
 impl LocalPlayer {
     /// `data_dir` holds `library-watch.json` and `library-metadata.json`.
     pub fn new(http: reqwest::Client, data_dir: PathBuf, config: LocalConfig) -> Self {
-        let watch = load_json(&data_dir.join("library-watch.json"));
-        let metadata = MetadataCache { file: load_json(&data_dir.join("library-metadata.json")), pending: HashSet::new() };
+        let watch = load_kept(&data_dir.join("library-watch.json"));
+        let mut metadata = MetadataCache { file: load_json(&data_dir.join("library-metadata.json")), pending: HashSet::new() };
+        // Older versions kept backdrops at the size of a poster.
+        for data in metadata.file.titles.values_mut().filter_map(|entry| entry.data.as_mut()) {
+            data.backdrop_url = data.backdrop_url.replacen("https://image.tmdb.org/t/p/w500/", "https://image.tmdb.org/t/p/w1280/", 1);
+        }
         Self {
             inner: Arc::new(Inner {
                 http,
@@ -1130,7 +1154,8 @@ impl LocalPlayer {
                 series_folder: config.series_folder,
                 output: config.output,
                 metadata_source: RwLock::new(config.metadata),
-                scan: tokio::sync::Mutex::new(ScanCache::default()),
+                cached: Mutex::new(None),
+                scan: tokio::sync::Mutex::new(()),
                 current: Mutex::new(None),
                 watch: Mutex::new(watch),
                 metadata: Mutex::new(metadata),
@@ -1162,6 +1187,9 @@ impl LocalPlayer {
     pub fn take_finished(&self) -> bool {
         self.inner.output.as_ref().is_some_and(|o| o.take_finished())
     }
+    pub fn take_failure(&self) -> Option<String> {
+        self.inner.output.as_ref()?.take_failure()
+    }
     /// Only hand the analyser paths we would allow the player to open.
     pub(crate) async fn analysis_files(&self, episode: bool, id: i64) -> Option<(PathBuf, Option<PathBuf>)> {
         let library = self.inner.library().await.ok()?;
@@ -1190,7 +1218,7 @@ impl LocalPlayer {
         let next = show.episodes.get(index + 1)?;
         if show.offline
             || previous.season == 0
-            || !((next.season == previous.season && next.episode == previous.episode + 1)
+            || !((next.season == previous.season && next.episode == previous.numbers().end() + 1)
                 || (next.season == previous.season + 1 && next.episode == 1))
         {
             return None;
@@ -1229,19 +1257,39 @@ impl Inner {
     }
 
     async fn library(self: &Arc<Self>) -> Result<Arc<Library>> {
-        // Coalesce concurrent movie, series and catalog requests into one disk walk.
-        let mut cache = self.scan.lock().await;
-        if let Some((at, library)) = &cache.cached
+        let known = self.cached.lock().clone();
+        if let Some((at, library)) = &known
             && at.elapsed() < library.ttl()
         {
             return Ok(library.clone());
         }
+        // The walk goes on when nobody waits for it any more.
+        let asked = Instant::now();
+        let inner = self.clone();
+        let walk = tokio::spawn(async move { inner.walk(asked).await });
+        let Some((_, known)) = known else { return walk.await? };
+        match tokio::time::timeout(SCAN_PATIENCE, walk).await {
+            Ok(library) => library?,
+            Err(_) => Ok(known),
+        }
+    }
+
+    /// Coalesces concurrent movie, series and catalog requests into one disk walk.
+    async fn walk(self: &Arc<Self>, asked: Instant) -> Result<Arc<Library>> {
+        let _single = self.scan.lock().await;
+        if let Some((at, library)) = &*self.cached.lock()
+            && (*at >= asked || at.elapsed() < library.ttl())
+        {
+            return Ok(library.clone());
+        }
+        // Counts from the start: what changes during the walk may be missed.
+        let started = Instant::now();
         let inner = self.clone();
         let library = tokio::task::spawn_blocking(move || inner.scan_folders())
             .await
             .map_err(|_| anyhow!("Unable to read the library folder."))??;
         let library = Arc::new(library);
-        cache.cached = Some((Instant::now(), library.clone()));
+        *self.cached.lock() = Some((started, library.clone()));
         Ok(library)
     }
 
@@ -1294,46 +1342,58 @@ impl Inner {
         }
         let inner = self.clone();
         runtime.spawn(async move {
-            for want in wants {
-                match want {
-                    Want::Title { key, kind, name } => {
-                        let lookup = async {
-                            if name.tmdb.is_none() && name.imdb.is_none() {
-                                source.identify(kind, &name.title, name.year?).await
-                            } else {
-                                source.lookup(kind, name.tmdb.as_deref(), name.imdb.as_deref()).await
-                            }
-                        };
-                        let data = tokio::time::timeout(METADATA_TIMEOUT, lookup).await.ok().flatten();
-                        let mut cache = inner.metadata.lock();
-                        cache.pending.remove(&key);
-                        cache.file.titles.insert(key, TitleEntry { fetched_at: now_seconds(), data });
-                    }
-                    Want::Season { key, tmdb, imdb, season, .. } => {
-                        let lookup = source.season(tmdb.as_deref(), imdb.as_deref(), season);
-                        let episodes = tokio::time::timeout(METADATA_TIMEOUT, lookup).await.unwrap_or_default();
-                        let mut cache = inner.metadata.lock();
-                        cache.pending.remove(&key);
-                        match cache.file.seasons.get_mut(&key) {
-                            // A lookup that failed must not wipe the names already known.
-                            Some(known) if episodes.is_empty() => known.fetched_at = now_seconds(),
-                            _ => {
-                                cache.file.seasons.insert(key, SeasonEntry { fetched_at: now_seconds(), episodes });
-                            }
-                        }
-                    }
+            let mut lookups = futures::stream::iter(wants.into_iter().map(|want| inner.look_up(source.as_ref(), want))).buffer_unordered(METADATA_LOOKUPS);
+            // A first import takes minutes. Keep what is there in case it is cut short.
+            let mut saved = Instant::now();
+            while lookups.next().await.is_some() {
+                if saved.elapsed() >= METADATA_SAVE_INTERVAL {
+                    inner.save_metadata().await;
+                    inner.request_artwork();
+                    saved = Instant::now();
                 }
             }
+            drop(lookups);
             inner.save_metadata().await;
             inner.request_artwork();
         });
+    }
+
+    async fn look_up(&self, source: &dyn MetadataSource, want: Want) {
+        match want {
+            Want::Title { key, kind, name } => {
+                let lookup = async {
+                    if name.tmdb.is_none() && name.imdb.is_none() {
+                        source.identify(kind, &name.title, name.year?).await
+                    } else {
+                        source.lookup(kind, name.tmdb.as_deref(), name.imdb.as_deref()).await
+                    }
+                };
+                let data = tokio::time::timeout(METADATA_TIMEOUT, lookup).await.ok().flatten();
+                let mut cache = self.metadata.lock();
+                cache.pending.remove(&key);
+                cache.file.titles.insert(key, TitleEntry { fetched_at: now_seconds(), data });
+            }
+            Want::Season { key, tmdb, imdb, season, .. } => {
+                let lookup = source.season(tmdb.as_deref(), imdb.as_deref(), season);
+                let episodes = tokio::time::timeout(METADATA_TIMEOUT, lookup).await.unwrap_or_default();
+                let mut cache = self.metadata.lock();
+                cache.pending.remove(&key);
+                match cache.file.seasons.get_mut(&key) {
+                    // A lookup that failed must not wipe the names already known.
+                    Some(known) if episodes.is_empty() => known.fetched_at = now_seconds(),
+                    _ => {
+                        cache.file.seasons.insert(key, SeasonEntry { fetched_at: now_seconds(), episodes });
+                    }
+                }
+            }
+        }
     }
 
     async fn save_metadata(&self) {
         let _order = self.metadata_save.lock().await;
         let serialized = serde_json::to_vec_pretty(&self.metadata.lock().file).unwrap_or_default();
         let path = self.data_dir.join("library-metadata.json");
-        let written = tokio::task::spawn_blocking(move || write_private(&path, &serialized)).await;
+        let written = tokio::task::spawn_blocking(move || platform::files::write_private(&path, &serialized)).await;
         if let Ok(Err(error)) = written {
             tracing::warn!(%error, "Unable to save library metadata");
         }
@@ -1345,7 +1405,7 @@ impl Inner {
         let _order = self.watch_save.lock().await;
         let serialized = serde_json::to_vec_pretty(&*self.watch.lock()).unwrap_or_default();
         let path = self.data_dir.join("library-watch.json");
-        let written = tokio::task::spawn_blocking(move || write_private(&path, &serialized)).await;
+        let written = tokio::task::spawn_blocking(move || platform::files::write_private(&path, &serialized)).await;
         if let Ok(Err(error)) = written {
             tracing::warn!(%error, "Unable to save library watch state");
         }
@@ -1381,9 +1441,15 @@ impl Inner {
             current.settled = false;
             return (None, false);
         }
+        // A slow drive or a drive that wakes up: the output has nothing to
+        // report yet, and that must not count as being at the beginning.
+        let loading = state.duration <= 0.0 && state.position <= 0.0;
+        if state.active && loading && (current.start > 0.0 || current.position > 0.0) {
+            return (Some(current.item.clone()), false);
+        }
         if !current.settled {
             let near_start = (state.position - current.start).abs() <= SETTLE_WINDOW_SECONDS;
-            if state.active && (near_start || age >= SETTLE_AFTER) {
+            if state.active && (near_start || (age >= SETTLE_AFTER && state.position > 0.0)) {
                 current.settled = true;
             } else if !state.active && age >= START_GRACE {
                 *guard = None;
@@ -1420,7 +1486,7 @@ impl Inner {
             return false;
         }
         let (position, duration) =
-            if state.active { (state.position, state.duration) } else { (current.position, current.duration) };
+            if state.active && state.duration > 0.0 { (state.position, state.duration) } else { (current.position, current.duration) };
         self.record(&current.key, position, duration, ended);
         true
     }
@@ -1715,7 +1781,7 @@ impl Player for LocalPlayer {
     }
 
     async fn scan_library(&self) -> Result<()> {
-        self.inner.scan.lock().await.cached = None;
+        self.inner.cached.lock().take();
         self.inner.library().await?;
         Ok(())
     }
@@ -1824,7 +1890,7 @@ impl Player for LocalPlayer {
         let matching: Vec<&Episode> = match scope["kind"].as_str() {
             Some("episode") => candidates
                 .into_iter()
-                .filter(|episode| wanted(episode.season, "season") && wanted(episode.episode, "episode"))
+                .filter(|episode| wanted(episode.season, "season") && episode.numbers().any(|number| wanted(number, "episode")))
                 .collect(),
             Some("season") => candidates.into_iter().filter(|episode| wanted(episode.season, "season")).collect(),
             _ => Vec::new(),
@@ -1859,7 +1925,7 @@ impl Player for LocalPlayer {
             let Some(show) = show else { return Ok(()) };
             let mut counts: HashMap<String, u64> = HashMap::new();
             for episode in &show.episodes {
-                *counts.entry(season_episode_key(Some(&json!(episode.season)), None)).or_default() += 1;
+                *counts.entry(season_episode_key(Some(&json!(episode.season)), None)).or_default() += episode.numbers().count() as u64;
             }
             if let Some(seasons) = payload["seasons"].as_array_mut() {
                 for season in seasons.iter_mut().filter(|season| season.is_object()) {
@@ -1885,7 +1951,8 @@ impl Player for LocalPlayer {
             let available: HashSet<String> = show
                 .episodes
                 .iter()
-                .map(|episode| season_episode_key(Some(&json!(episode.season)), Some(&json!(episode.episode))))
+                .flat_map(|episode| episode.numbers().map(move |number| (episode.season, number)))
+                .map(|(season, number)| season_episode_key(Some(&json!(season)), Some(&json!(number))))
                 .collect();
             let season_number = payload.get("number").cloned();
             if let Some(episodes) = payload["episodes"].as_array_mut() {

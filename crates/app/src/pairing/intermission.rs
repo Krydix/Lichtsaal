@@ -49,7 +49,7 @@ impl Layout {
             .items_center()
             .justify_center()
             .gap(px(12. * u))
-            .font_family("Futura")
+            .font_family(crate::board::PLACARD)
             .text_color(ink)
             .child(
                 div()
@@ -92,7 +92,7 @@ impl Layout {
                             .when(still.is_none(), |d| {
                                 d.text_color(rgb(0xeeeeee))
                                     .text_size(px(35. * u))
-                                    .font_family("Bodoni 72")
+                                    .font_family(crate::board::PROGRAMME)
                                     .child("L i c h t s a a l")
                             }),
                     ),
@@ -106,7 +106,7 @@ impl Layout {
                         48.
                     },
                 )
-                .font_family("Bodoni 72")
+                .font_family(crate::board::PROGRAMME)
                 .font_weight(FontWeight::BOLD),
             )
             .child(text(next.meta.clone(), 24.))

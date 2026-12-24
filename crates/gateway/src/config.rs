@@ -49,7 +49,7 @@ impl Settings {
                     .or_else(|| env_text("KODIYT_MEDIA_BASE_URL"))
                     .unwrap_or_else(|| config.public_base_url.clone()),
             ),
-            browser_debug_port: env_number("YOUTUBE_BROWSER_DEBUG_PORT", 9222),
+            browser_debug_port: env_number("YOUTUBE_BROWSER_DEBUG_PORT", 0),
             browser_profile_dir: env_text("YOUTUBE_BROWSER_PROFILE_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(ytsession::default_browser_profile_dir),

@@ -249,6 +249,7 @@ const TOOLS: &[Tool] = &[
         &[],
     ),
     tool("cancel_request", "Cancel a request", "Cancels a request and its download.", || json!({"request_id": {"type": "string"}}), &["request_id"]),
+    tool("retry_request", "Try a failed request again", "Continues a request that failed, from the step that went wrong.", || json!({"request_id": {"type": "string"}}), &["request_id"]),
     Tool {
         needs: Needs::Watch,
         ..tool(
@@ -437,7 +438,7 @@ fn release(candidate: &Value) -> Value {
     out["score"] = decision["score"].clone();
     if decision["accepted"] != true {
         let reasons = decision["reasons"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let rejected: Vec<&str> = reasons.iter().filter(|reason| reason["kind"] == "reject").filter_map(|reason| reason["message"].as_str()).collect();
+        let rejected: Vec<&str> = reasons.iter().filter(|reason| reason["kind"] == "rejection").filter_map(|reason| reason["message"].as_str()).collect();
         let shown: Vec<&str> = if rejected.is_empty() { reasons.iter().filter_map(|reason| reason["message"].as_str()).take(3).collect() } else { rejected };
         out["rejectedBecause"] = json!(shown);
     }
@@ -846,7 +847,7 @@ impl Mcp {
 
 pub(super) async fn call(mcp: &Mcp, caller: Caller, name: &str, args: &Value) -> Result<Value> {
     // The same line the remote draws: guests watch, the household downloads.
-    if matches!(name, "request_title" | "find_releases" | "choose_release" | "cancel_request" | "watch_request" | "watch_control") {
+    if matches!(name, "request_title" | "find_releases" | "choose_release" | "cancel_request" | "retry_request" | "watch_request" | "watch_control") {
         ensure!(caller.household, "Only a household member can request and download. Pair this assistant with the household code.");
     }
     let library_target = || Ok::<_, anyhow::Error>(json!({"type": text(args, "type")?, "id": whole(args, "id")?}));
@@ -885,6 +886,10 @@ pub(super) async fn call(mcp: &Mcp, caller: Caller, name: &str, args: &Value) ->
         "list_activity" => mcp.activity(args).await,
         "cancel_request" => {
             let request = mcp.send("DELETE", &format!("/api/media/v1/requests/{}", encode(text(args, "request_id")?)), Value::Null).await?;
+            Ok(json!({"request": pick(&request, REQUEST)}))
+        }
+        "retry_request" => {
+            let request = mcp.send("POST", &format!("/api/media/v1/requests/{}/retry", encode(text(args, "request_id")?)), Value::Null).await?;
             Ok(json!({"request": pick(&request, REQUEST)}))
         }
         "watch_request" => {

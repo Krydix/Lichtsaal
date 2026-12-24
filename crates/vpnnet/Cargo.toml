@@ -1,6 +1,7 @@
 [package]
 name = "vpnnet"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 version.workspace = true
 description = "The only network surface acquisition code may use: sockets that exist solely inside the VPN tunnel."

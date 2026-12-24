@@ -28,6 +28,7 @@ use crate::{
     metainfo::{self, BLOCK, Info, MAX_INFO_BYTES},
     sources::{self, AnnounceParams},
     storage::Storage,
+    resume,
     wire::{self, Bits, Msg},
 };
 
@@ -41,6 +42,8 @@ const METADATA_PIECE: usize = 16 * 1024;
 /// Blocks a peer may have waiting to be sent; matches the `reqq` we advertise.
 const MAX_QUEUED_UPLOADS: usize = 250;
 const DISK_RETRY: Duration = Duration::from_secs(30);
+/// How often the verified pieces are recorded while a download is running.
+const RECORD_EVERY: Duration = Duration::from_secs(60);
 /// How far ahead of the reading position a streamed file is fetched first.
 const STREAM_WINDOW: u64 = 48 << 20;
 /// The end of a streamed file holds the index of most containers; players read it before the picture.
@@ -80,6 +83,8 @@ pub(crate) struct Shared {
     pub left: u64,
     pub name_hint: Option<String>,
     pub storage: Option<Arc<Storage>>,
+    /// Files whose data on disk is still being checked.
+    pub checking: usize,
     /// Counts every change of `have`, so readers can wait for pieces.
     pub progress: watch::Sender<u64>,
 }
@@ -107,6 +112,7 @@ enum Ev {
     Peers(Vec<SocketAddr>),
     Verified { index: u32, ok: bool, disk_error: Option<String> },
     Checked { pieces: Vec<u32>, good: Vec<u32> },
+    Recorded,
 }
 
 struct Peer {
@@ -182,6 +188,9 @@ struct Actor {
     busy: HashSet<u32>,
     /// Set after a disk write failed; no new blocks are requested until then.
     disk_retry_at: Option<Instant>,
+    /// Pieces in the last resume record, when it was written, and whether one is being written now.
+    recorded: (usize, Instant),
+    recording: bool,
     peers: HashMap<u64, Peer>,
     next_peer: u64,
     connecting: usize,
@@ -207,6 +216,8 @@ pub(crate) fn spawn(ctx: TorrentCtx, info: Option<Info>, cmds: mpsc::UnboundedRe
         active: HashMap::new(),
         busy: HashSet::new(),
         disk_retry_at: None,
+        recorded: (0, now),
+        recording: false,
         peers: HashMap::new(),
         next_peer: 1,
         connecting: 0,
@@ -239,6 +250,25 @@ impl Actor {
         for peer in self.peers.values() {
             peer.cancel.cancel();
         }
+        self.record();
+    }
+
+    /// Writes down which pieces are verified, when that changed.
+    fn record(&mut self) {
+        let Some(storage) = self.storage.clone() else { return };
+        let count = self.have.count();
+        if self.recording || count == self.recorded.0 {
+            return;
+        }
+        self.recording = true;
+        self.recorded = (count, Instant::now());
+        let (dir, info_hash, have, events) = (self.ctx.dir.clone(), self.ctx.info_hash, self.have.clone(), self.events.clone());
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = resume::save(&dir, &info_hash, &storage, &have) {
+                tracing::debug!(%error, "could not record the verified pieces");
+            }
+            let _ = events.blocking_send(Ev::Recorded);
+        });
     }
 
     fn spawn_sources(&self) {
@@ -360,6 +390,7 @@ impl Actor {
                 }
                 self.focus = Some(focus);
                 if !self.ctx.shared.lock().wanted_files.get(file).copied().unwrap_or(false) {
+                    self.ctx.shared.lock().checking += 1;
                     return self.on_cmd(Cmd::WantFile(file));
                 }
                 let ids: Vec<u64> = self.peers.keys().copied().collect();
@@ -368,10 +399,16 @@ impl Actor {
                 }
             }
             Cmd::WantFile(index) => {
-                let (Some(info), Some(storage)) = (self.info.clone(), self.storage.clone()) else { return };
-                let Some(file) = info.files.get(index).filter(|f| !f.padding) else { return };
-                self.ctx.shared.lock().wanted_files[index] = true;
-                let Some((first, last)) = info.file_pieces(file) else { return };
+                let pieces = self.info.clone().zip(self.storage.clone()).and_then(|(info, storage)| {
+                    let file = info.files.get(index).filter(|f| !f.padding)?;
+                    self.ctx.shared.lock().wanted_files[index] = true;
+                    let pieces = info.file_pieces(file)?;
+                    Some((info, storage, pieces))
+                });
+                let Some((info, storage, (first, last))) = pieces else {
+                    self.checked_file();
+                    return;
+                };
                 let fresh: Vec<u32> = (first..=last).filter(|p| !self.wanted.get(*p as usize)).collect();
                 for piece in &fresh {
                     self.wanted.set(*piece as usize, true);
@@ -379,9 +416,10 @@ impl Actor {
                 }
                 self.publish();
                 // Re-check what is already on disk so restarts resume instead of starting over.
-                let events = self.events.clone();
+                let (events, dir, info_hash) = (self.events.clone(), self.ctx.dir.clone(), self.ctx.info_hash);
                 tokio::task::spawn_blocking(move || {
-                    let good = fresh.iter().copied().filter(|p| storage.verify_piece(&info, *p)).collect();
+                    let known = resume::load(&dir, &info_hash, &storage, &info);
+                    let good = fresh.iter().copied().filter(|p| known.get(*p as usize) || storage.verify_piece(&info, *p)).collect();
                     let _ = events.blocking_send(Ev::Checked { pieces: fresh, good });
                 });
             }
@@ -565,6 +603,7 @@ impl Actor {
                 }
                 self.publish();
             }
+            Ev::Recorded => self.recording = false,
             Ev::Checked { pieces, good } => {
                 for piece in pieces {
                     self.busy.remove(&piece);
@@ -573,6 +612,7 @@ impl Actor {
                     self.mark_have(piece);
                 }
                 self.publish();
+                self.checked_file();
                 let ids: Vec<u64> = self.peers.keys().copied().collect();
                 for id in ids {
                     self.update_interest(id);
@@ -580,6 +620,11 @@ impl Actor {
                 }
             }
         }
+    }
+
+    fn checked_file(&self) {
+        let mut shared = self.ctx.shared.lock();
+        shared.checking = shared.checking.saturating_sub(1);
     }
 
     fn mark_have(&mut self, index: u32) {
@@ -1031,6 +1076,10 @@ impl Actor {
             self.last_rate = (now, self.stats.bytes_read, self.stats.bytes_written);
         }
         self.publish();
+        let whole = self.ctx.shared.lock().left == 0 && self.busy.is_empty();
+        if whole || self.recorded.1.elapsed() >= RECORD_EVERY {
+            self.record();
+        }
     }
 
     fn publish(&mut self) {

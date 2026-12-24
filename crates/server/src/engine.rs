@@ -84,6 +84,10 @@ impl RuntimeTorrent for Handle {
         self.0.metainfo().ok_or_else(|| anyhow::anyhow!("torrent metadata is not known yet"))
     }
 
+    fn checking(&self) -> bool {
+        self.0.checking()
+    }
+
     fn files(&self) -> Vec<RuntimeFile> {
         self.0
             .files()

@@ -24,8 +24,7 @@ use std::{
 use tokio::{runtime::Handle, task::AbortHandle};
 
 pub struct Services {
-    #[cfg(target_os = "macos")]
-    pub(crate) restart: Option<updates::mac::Session>,
+    pub(crate) restart: Option<updates::Session>,
     runtime: Handle,
     addr: std::net::SocketAddr,
     owner_code: String,
@@ -42,7 +41,6 @@ impl Services {
     }
     pub fn new(runtime: &tokio::runtime::Runtime, server: &Server) -> Option<Self> {
         Some(Self {
-            #[cfg(target_os = "macos")]
             restart: None,
             runtime: runtime.handle().clone(),
             addr: server.addr,
@@ -234,9 +232,7 @@ pub(crate) struct PageFrame {
 
 pub struct Desktop {
     live: PageFrame,
-    #[cfg(target_os = "macos")]
     pub(crate) update_window: std::cell::Cell<(gpui::WindowBounds, bool)>,
-    pending_art: HashSet<String>,
     art_revision: u64,
     preparing_art: bool,
     diagnostics: crate::frames::Diagnostics,
@@ -269,7 +265,9 @@ pub struct Desktop {
     request: Option<AbortHandle>,
     quality: &'static str,
     attempted: HashSet<String>,
-    art_job: Option<AbortHandle>,
+    /// Artwork on its way, with a number that tells a repeated request from the first.
+    art_jobs: HashMap<String, (u64, AbortHandle)>,
+    art_slots: Arc<tokio::sync::Semaphore>,
     http: Option<reqwest::Client>,
 }
 
@@ -283,9 +281,7 @@ impl Desktop {
         Self {
             diagnostics,
             live: PageFrame::default(),
-            #[cfg(target_os = "macos")]
             update_window: Default::default(),
-            pending_art: HashSet::new(),
             art_revision: 0,
             preparing_art: false,
             preferences,
@@ -317,7 +313,8 @@ impl Desktop {
             request: None,
             quality: "1080p",
             attempted: HashSet::new(),
-            art_job: None,
+            art_jobs: HashMap::new(),
+            art_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(7))
@@ -1080,7 +1077,8 @@ impl Desktop {
     pub fn key(&mut self, event: &KeyDownEvent, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
-        let command = stroke.modifiers.platform || stroke.modifiers.control;
+        // Windows reports AltGr as Ctrl+Alt. "@" on a German keyboard is text.
+        let command = !event.prefer_character_input && (stroke.modifiers.platform || stroke.modifiers.control);
         if let Some(menu) = &mut self.menu {
             let count = menu.items.len();
             match key {

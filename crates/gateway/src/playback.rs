@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow, bail};
 use parking_lot::Mutex;
@@ -67,7 +67,13 @@ pub(crate) struct Runtime {
     /// Set by Stop until the player is seen idle: a player that takes a moment to wind
     /// down must not count as something that ended by itself.
     stopped: bool,
+    /// The connection was gone when the queue wanted to go on: try the same
+    /// video again at this time, and how often that has happened.
+    queue_waits: Option<(Instant, u32)>,
 }
+
+/// First pause before the queue tries again without a connection; doubles up to four minutes.
+const QUEUE_RETRY: Duration = Duration::from_secs(15);
 
 impl Runtime {
     fn set_loading_title(&self, title: Option<&str>) {
@@ -101,6 +107,7 @@ impl Runtime {
         self.preview_proxy = None;
         self.play_generation += 1;
         self.youtube_started = false;
+        self.queue_waits = None;
         self.track_attempts = 4;
         self.switching = false;
         self.app.playback.buffering = false;
@@ -131,7 +138,7 @@ pub(crate) struct Core {
     /// then this switch.
     pub switch: Option<Arc<SwitchPlayer>>,
     pub connector: Connector,
-    pub ytdlp: YtDlp,
+    pub ytdlp: Arc<YtDlp>,
     pub sponsorblock: SponsorBlock,
     pub streams: Arc<crate::stream_proxy::StreamProxy>,
     pub browser: BrowserAuth,
@@ -197,7 +204,7 @@ impl Core {
         }
         Arc::new(Self {
             previews: Default::default(),
-            ytdlp,
+            ytdlp: Arc::new(ytdlp),
             sponsorblock: SponsorBlock::new(http.clone(), settings.sponsorblock_api_url.clone()),
             streams: Arc::new(crate::stream_proxy::StreamProxy::new()),
             browser: BrowserAuth::new(
@@ -228,6 +235,7 @@ impl Core {
                 cancel: CancellationToken::new(),
                 switching: false,
                 stopped: false,
+                queue_waits: None,
             }),
             commands: Default::default(),
             observing: Default::default(),
@@ -520,7 +528,30 @@ impl Core {
         // Keep resolving after a client disconnects, including Next and replay.
         // Register the intent above before dispatching any background work.
         let core = self.clone();
-        tokio::spawn(async move { core.resolve_video(video_id, generation, cancel, separate_audio, start).await }).await?
+        tokio::spawn(async move {
+            let result = core.resolve_video(video_id, generation, cancel, separate_audio, start).await;
+            if let Err(error) = &result && crate::youtube::is_offline(error) {
+                core.put_back(video, generation).await;
+            }
+            result
+        })
+        .await?
+    }
+
+    /// Without a connection a queued video was not played, so it stays next.
+    async fn put_back(&self, video: Value, generation: u64) {
+        {
+            let mut runtime = self.runtime.lock();
+            let queued = |item: &Value| item["queueId"] == video["queueId"];
+            if runtime.play_generation != generation || !video["queueId"].is_string() || runtime.app.queue.iter().any(queued) {
+                return;
+            }
+            runtime.app.queue.insert(0, video);
+        }
+        self.broadcast_state();
+        if let Err(error) = self.persist().await {
+            tracing::warn!("Unable to save the queue: {error}");
+        }
     }
 
     async fn resolve_video(
@@ -570,9 +601,28 @@ impl Core {
             if self.player.separate_audio() {
                 // The built-in player reads through this server, which fetches upstream in
                 // pieces and so gets far ahead of playback.
-                let local = |url: &str| format!("{}{}", self.config.public_base_url, self.streams.register(url));
-                let audio = audio_url.as_deref().map(local);
-                let video = local(&stream_url);
+                let local = |url: &str, sound: bool| {
+                    if crate::youtube::is_live_playlist(url) {
+                        return url.to_owned();
+                    }
+                    let (ytdlp, id) = (self.ytdlp.clone(), video_id.clone());
+                    let renew: crate::stream_proxy::Renew = Arc::new(move |refused| {
+                        let (ytdlp, id) = (ytdlp.clone(), id.clone());
+                        Box::pin(async move {
+                            match ytdlp.renew(&id, separate_audio, &refused).await {
+                                Ok(stream) if sound => stream.audio,
+                                Ok(stream) => Some(stream.url),
+                                Err(error) => {
+                                    tracing::warn!("Could not renew a video link: {error}");
+                                    None
+                                }
+                            }
+                        })
+                    });
+                    format!("{}{}", self.config.public_base_url, self.streams.register(url, Some(renew)))
+                };
+                let audio = audio_url.as_deref().map(|url| local(url, true));
+                let video = local(&stream_url, false);
                 self.player.play_stream(&video, audio.as_deref(), start, name).await?;
                 self.runtime.lock().preview_proxy = Some(video);
             } else {
@@ -708,6 +758,11 @@ impl Core {
         self.broadcast_playback();
     }
 
+    #[cfg(test)]
+    pub fn retry_queue_now(&self) {
+        self.runtime.lock().queue_waits = None;
+    }
+
     async fn poll_inner(self: &Arc<Self>) -> Result<()> {
         let generation = {
             let runtime = self.runtime.lock();
@@ -723,8 +778,15 @@ impl Core {
         }
         let status = observed?;
         let Some(active) = status.active else {
+            let failure = self.switch.as_ref().filter(|s| s.choice() == PlayerChoice::Builtin).and_then(|s| s.local().take_failure());
             let next = {
                 let mut runtime = self.runtime.lock();
+                if let Some(reason) = failure {
+                    tracing::warn!("Playback failed: {reason}");
+                    runtime.app.playback.error = Some(Some(format!("This video could not be played ({reason}).")));
+                    // It may have failed before anyone saw it play. The queue goes on after it.
+                    runtime.had_active_player |= runtime.youtube_started && !runtime.stopped;
+                }
                 runtime.set_loading_title(None);
                 let playback = &mut runtime.app.playback;
                 playback.paused = true;
@@ -734,6 +796,9 @@ impl Core {
                 }
                 runtime.stopped = false;
                 let wants_next = runtime.had_active_player && !runtime.app.queue.is_empty();
+                if wants_next && runtime.queue_waits.is_some_and(|(until, _)| Instant::now() < until) {
+                    return Ok(());
+                }
                 if wants_next && self.advancing_queue.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                     // Another observation is already starting the next video.
                     return Ok(());
@@ -743,8 +808,10 @@ impl Core {
             if let Some(next) = next {
                 // The player went idle after playing something: advance.
                 // On failure `had_active_player` stays set, so the next
-                // poll tries the following queue item.
+                // poll tries the following queue item, or later the same
+                // one when there was no connection.
                 drop(command);
+                let waits = self.runtime.lock().queue_waits.map_or(0, |(_, times)| times);
                 let result = self.start_video(next, Some(generation)).await;
                 let _command = self.commands.lock().await;
                 if self.runtime.lock().play_generation != generation + 1 {
@@ -756,6 +823,10 @@ impl Core {
                     // poll cannot advance a second time.
                     self.runtime.lock().had_active_player = false;
                 }
+                self.runtime.lock().queue_waits = result
+                    .as_ref()
+                    .is_err_and(crate::youtube::is_offline)
+                    .then(|| (Instant::now() + QUEUE_RETRY * (1 << waits.min(4)), waits + 1));
                 self.advancing_queue.store(false, Ordering::SeqCst);
                 result?;
                 return Ok(());

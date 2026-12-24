@@ -5,6 +5,31 @@ use player::Player;
 
 pub struct Screen(pub Player);
 
+/// Stands in for a player that could not start. The library, downloads and
+/// the phones keep working, and every attempt to play says what is wrong.
+pub struct Broken(pub String);
+
+impl VideoOutput for Broken {
+    fn play(&self, _: &str, _: Option<&str>, _: f64) -> anyhow::Result<()> {
+        anyhow::bail!("{}", self.0)
+    }
+    fn stop(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn set_paused(&self, _: bool) -> anyhow::Result<()> {
+        anyhow::bail!("{}", self.0)
+    }
+    fn seek_to(&self, _: f64) -> anyhow::Result<()> {
+        anyhow::bail!("{}", self.0)
+    }
+    fn set_volume(&self, _: f64) -> anyhow::Result<()> {
+        anyhow::bail!("{}", self.0)
+    }
+    fn state(&self) -> OutputState {
+        OutputState::default()
+    }
+}
+
 impl VideoOutput for Screen {
     fn play(&self, source: &str, title: Option<&str>, start_seconds: f64) -> anyhow::Result<()> {
         self.0.play(source, title, start_seconds, None)
@@ -26,6 +51,9 @@ impl VideoOutput for Screen {
     }
     fn take_finished(&self) -> bool {
         self.0.take_finished()
+    }
+    fn take_failure(&self) -> Option<String> {
+        self.0.take_failure()
     }
     fn loaded(&self, file: &std::path::Path) -> bool {
         self.0.property("path").as_deref() == file.to_str()

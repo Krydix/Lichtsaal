@@ -219,7 +219,7 @@ async fn the_assistant_picks_the_release_and_guests_cannot_download() {
     let candidate = |id: &str, score: i64, accepted: bool| {
         json!({"id": id, "title": format!("Film.2020.{id}"), "indexerName": "Local", "size": 4_200_000_000_i64, "seeders": 40, "peers": 2,
             "parsed": {"Resolution": "1080p", "Source": "", "Languages": ["en"]},
-            "decision": {"accepted": accepted, "score": score, "reasons": [{"kind": "reject", "message": "Too small for 1080p"}, {"kind": "score", "message": "Preferred source"}]}})
+            "decision": {"accepted": accepted, "score": score, "reasons": [{"kind": "rejection", "message": "Too small for 1080p"}, {"kind": "score", "message": "Preferred source"}]}})
     };
     let search = json!({"items": [candidate("low", 10, true), candidate("bad", 99, false), candidate("best", 80, true)],
         "indexers": [{"indexerName": "Local", "resultCount": 3}, {"indexerName": "Down", "error": "timed out"}]});

@@ -17,6 +17,14 @@ pub fn enqueue(queue: &mut Vec<Value>, mut video: Value) -> String {
     queue_id
 }
 
+/// The whole queue is saved and sent to every phone with each change.
+const LIMIT: usize = 200;
+
+/// Whether the video can be added. One that already waits only moves.
+pub fn has_room(queue: &[Value], video: &Value) -> bool {
+    queue.len() < LIMIT || queue.iter().any(|row| row["id"] == video["id"])
+}
+
 /// Simultaneous adds from different phones must not create duplicates.
 /// Only the client that inserted the row gets an id for Undo.
 pub fn add(queue: &mut Vec<Value>, video: Value, next: bool) -> Option<String> {

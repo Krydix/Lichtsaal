@@ -86,7 +86,7 @@ impl Settings {
             max_cookie_header_length: 7000,
             browser_executable: None,
             browser_profile_dir: default_browser_profile_dir(),
-            browser_debug_port: 9222,
+            browser_debug_port: 0,
         }
     }
 
@@ -111,8 +111,8 @@ impl Settings {
             browser_profile_dir: env_string("YOUTUBE_BROWSER_PROFILE_DIR")
                 .map(PathBuf::from)
                 .unwrap_or(defaults.browser_profile_dir),
-            browser_debug_port: u16::try_from(env_number("YOUTUBE_BROWSER_DEBUG_PORT", 9222))
-                .unwrap_or(9222),
+            browser_debug_port: u16::try_from(env_number("YOUTUBE_BROWSER_DEBUG_PORT", 0))
+                .unwrap_or(0),
             ..defaults
         }
     }
@@ -192,7 +192,9 @@ fn yt_dlp_command(path: &str, update: Option<&YtDlpUpdate>) -> std::process::Com
         Some(YtDlpUpdate::Executable(exe)) if program.ends_with("helpers/yt-dlp.exe") => {
             platform::background_command(&exe.to_string_lossy())
         }
-        Some(YtDlpUpdate::Packages(packages)) if cfg!(target_os = "linux") && path == "yt-dlp" => {
+        Some(YtDlpUpdate::Packages(packages))
+            if cfg!(target_os = "linux") && (path == "yt-dlp" || program.ends_with("helpers/yt-dlp")) =>
+        {
             let mut command = platform::background_command(SYSTEM_PYTHON);
             command.args(["-I", "-c", PYTHON_YT_DLP]).env("LICHTSAAL_YT_DLP_PACKAGES", packages);
             command
@@ -218,11 +220,11 @@ pub fn media_command(path: &str) -> tokio::process::Command {
     let mut command = tokio::process::Command::from(yt_dlp_command(path, update.as_ref()));
     let program = Path::new(path);
     // An updated executable still uses the bundled FFmpeg and Deno.
-    if program.ends_with("helpers/yt-dlp.exe") && let Some(dir) = program.parent() {
+    if (program.ends_with("helpers/yt-dlp.exe") || program.ends_with("helpers/yt-dlp")) && let Some(dir) = program.parent() {
         command.args(["--ignore-config", "--no-plugin-dirs", "--ffmpeg-location"])
             .arg(dir)
             .arg("--js-runtimes")
-            .arg(format!("deno:{}", dir.join("deno.exe").display()));
+            .arg(format!("deno:{}", dir.join("deno").with_extension(program.extension().unwrap_or_default()).display()));
     }
     command
 }
@@ -241,6 +243,8 @@ fn portable_tools_and_runtime_follow_the_executable() {
     let yt = helpers.join("yt-dlp.exe");
     let command = media_command(yt.to_str().unwrap());
     assert!(command.as_std().get_args().any(|arg| arg.to_string_lossy() == format!("deno:{}", helpers.join("deno.exe").display())));
+    let command = media_command(helpers.join("yt-dlp").to_str().unwrap());
+    assert!(command.as_std().get_args().any(|arg| arg.to_string_lossy() == format!("deno:{}", helpers.join("deno").display())));
 }
 
 #[test]
@@ -263,6 +267,8 @@ fn verified_yt_dlp_updates_replace_only_the_shipped_copy() {
     if cfg!(target_os = "linux") {
         assert_eq!(linux.get_program(), SYSTEM_PYTHON);
         assert_eq!(linux.get_args().nth(2).unwrap(), PYTHON_YT_DLP);
+        let image = yt_dlp_command("/tmp/.mount_Lichts/usr/lib/lichtsaal/helpers/yt-dlp", Some(&packages));
+        assert_eq!(image.get_program(), SYSTEM_PYTHON);
     } else {
         assert_eq!(linux.get_program(), "yt-dlp");
     }

@@ -299,7 +299,13 @@ async fn queue_changed(core: &Core, status: StatusCode) -> ApiResult {
 async fn queue_add(State(core): Shared, body: Body) -> ApiResult {
     let body = read_json(body).await?;
     let video = normalize_video(&body).ok_or_else(|| ApiError::new("Invalid video."))?;
-    let inserted = crate::queue::add(&mut core.runtime.lock().app.queue, video, body["playNext"] == true);
+    let inserted = {
+        let queue = &mut core.runtime.lock().app.queue;
+        if !crate::queue::has_room(queue, &video) {
+            return Err(ApiError::new("The queue is full. Remove a video first."));
+        }
+        crate::queue::add(queue, video, body["playNext"] == true)
+    };
     core.prepare_next();
     core.persist().await?;
     core.broadcast_state();

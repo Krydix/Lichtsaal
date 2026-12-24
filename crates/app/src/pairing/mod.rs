@@ -101,7 +101,7 @@ pub fn reduce_motion() -> bool {
 
 #[cfg(not(target_os = "macos"))]
 pub fn reduce_motion() -> bool {
-    false
+    platform::reduce_motion()
 }
 
 #[derive(Clone, Copy)]
@@ -244,7 +244,7 @@ impl Layout {
         };
         let serif = |y, text| {
             self.label(y, 94., text)
-                .font_family("Bodoni 72")
+                .font_family(crate::board::PROGRAMME)
                 .font_weight(FontWeight::BOLD)
         };
         div()
@@ -262,11 +262,11 @@ impl Layout {
             )
             .child(
                 self.label(168., 23., "L I C H T S A A L")
-                    .font_family("Futura"),
+                    .font_family(crate::board::PLACARD),
             )
             .child(serif(300., "What should"))
             .child(serif(394., "we watch?"))
-            .child(self.label(537., 34., status).font_family("Futura"))
+            .child(self.label(537., 34., status).font_family(crate::board::PLACARD))
             .child(self.label(600., 25., "Tap the screen icon and choose “Show on TV”."))
             .child(self.label(668., 20., "◆"))
     }
@@ -411,19 +411,19 @@ impl Card {
                     .child(
                         layout
                             .label(230., 36., "L I C H T S A A L")
-                            .font_family("Futura"),
+                            .font_family(crate::board::PLACARD),
                     )
                     .child(
                         layout
                             .label(390., 54., title.as_str())
-                            .font_family("Bodoni 72")
+                            .font_family(crate::board::PROGRAMME)
                             .font_weight(FontWeight::BOLD)
                             .truncate(),
                     )
                     .child(
                         layout
                             .label(if title.is_empty() { 425. } else { 565. }, 33., *status)
-                            .font_family("Futura"),
+                            .font_family(crate::board::PLACARD),
                     );
             }
             Card::Pair(code) => code,
@@ -433,7 +433,7 @@ impl Card {
             .child(
                 layout
                     .label(202., 145., "Lichtsaal")
-                    .font_family("Bodoni 72")
+                    .font_family(crate::board::PROGRAMME)
                     .font_weight(FontWeight::BOLD),
             )
             .child(
@@ -446,7 +446,7 @@ impl Card {
             .child(
                 layout
                     .label(683., 43., "Scan to join")
-                    .font_family("Futura"),
+                    .font_family(crate::board::PLACARD),
             )
     }
 }

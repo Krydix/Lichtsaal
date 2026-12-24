@@ -1,4 +1,10 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use axum::{Router, http::StatusCode, routing::get};
 
@@ -375,6 +381,39 @@ async fn serve(app: Router) -> String {
     format!("http://{address}")
 }
 
+/// A new download is attached by its job and by the restore loop of the
+/// runtime that the job just started. Both can be fetching the torrent file.
+/// Whatever happens to the slower fetch must not undo the start.
+#[tokio::test]
+async fn a_slower_second_fetch_of_the_torrent_file_does_not_undo_the_start() {
+    for second_fails in [false, true] {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let answered = Arc::new(AtomicUsize::new(0));
+        let route = {
+            let (hits, answered) = (hits.clone(), answered.clone());
+            get(move || async move {
+                let second = hits.fetch_add(1, Ordering::SeqCst) == 1;
+                tokio::time::sleep(Duration::from_millis(if second { 600 } else { 200 })).await;
+                answered.fetch_add(1, Ordering::SeqCst);
+                if second && second_fails { Err(StatusCode::FORBIDDEN) } else { Ok(super::metainfo::tests::torrent()) }
+            })
+        };
+        let base = serve(Router::new().route("/download", route)).await;
+        let searcher = FixtureSearcher { download_url: format!("{base}/download"), ..FixtureSearcher::default() };
+        let h = harness_with(TestGate::open(), searcher, TorrentState::single("Arrival.2016.mkv", 1_000, 0), |_| {}).await;
+        let selection = h.select().await;
+        let queued = h.supervisor.queue(&selection.request.id, &selection.candidate.id).await.unwrap();
+        assert_eq!(queued.state, DownloadState::Downloading);
+        while answered.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let stored = h.download(&selection.request.id).await;
+        assert_eq!((stored.state, stored.error.as_str()), (DownloadState::Downloading, ""));
+        assert_eq!(h.factory.runtime().metainfos.lock().unwrap().len(), 1);
+    }
+}
+
 #[tokio::test]
 async fn torrent_file_sources_are_fetched_through_the_gate_network() {
     let base = serve(
@@ -391,7 +430,7 @@ async fn torrent_file_sources_are_fetched_through_the_gate_network() {
     let runtime = h.factory.runtime();
     assert!(runtime.magnets.lock().unwrap().is_empty());
     assert_eq!(runtime.metainfos.lock().unwrap().as_slice(), [super::metainfo::tests::torrent()]);
-    assert_eq!(queued.metainfo, super::metainfo::tests::torrent());
+    assert_eq!(h.store.download_metainfo(queued.id.clone()).await.unwrap(), super::metainfo::tests::torrent());
     let encoded = serde_json::to_string(&queued).unwrap();
     assert!(!encoded.contains("secret") && !encoded.contains("127.0.0.1"), "{encoded}");
 
@@ -561,7 +600,8 @@ async fn watching_picks_a_release_buffers_and_starts_the_player_when_ready() {
 
     // Ending the session leaves a playing film and its download alone.
     assert_eq!(watcher.stop().unwrap().phase, WatchPhase::Playing);
-    assert!(watcher.status().is_none() && watcher.stream(&token).is_none());
+    // The player still asks for the stream when someone seeks.
+    assert!(watcher.status().is_none() && watcher.stream(&token).is_some());
     assert!(!torrent.stream.lock().unwrap().stopped && !torrent.is_dropped());
 }
 
@@ -722,4 +762,127 @@ async fn waiting_requests_join_the_automatic_pipeline_and_fail_visibly() {
     assert!(matches!(handler.handle(&last).await, JobResult::Failed(_)));
     let failed = h.service.get_request(&request.id).await.unwrap();
     assert!(failed.status == RequestStatus::Failed && !failed.error.is_empty(), "{failed:?}");
+}
+
+#[tokio::test]
+async fn sources_that_do_not_answer_are_asked_again() {
+    let searcher = FixtureSearcher { error: "timed out".into(), ..Default::default() };
+    let h = harness_with(TestGate::open(), searcher, TorrentState::single("Arrival.2016.mkv", 1_000, 0), |_| {}).await;
+    h.service.create_indexer(torznab_command("Fixture")).await.unwrap();
+    let request = h.service.create_request(CreateRequestCommand { auto_download: Some(true), ..movie_command("329865", "Arrival") }).await.unwrap();
+    let mut job = h.service.list_jobs(&request.id, 10).await.unwrap().remove(0);
+    let handler = AutoSelectHandler::new(h.service.clone(), h.gate.clone());
+    let JobResult::Wait { reason, delay } = handler.handle(&job).await else { panic!("the search is not over") };
+    assert!(reason.contains("could not be reached") && delay == Duration::from_secs(10), "{reason} {delay:?}");
+    assert_eq!(h.status(&request.id).await, RequestStatus::Searching);
+    // Not forever.
+    job.created_at -= chrono::Duration::hours(25);
+    assert_eq!(handler.handle(&job).await, JobResult::Succeeded);
+    let failed = h.service.get_request(&request.id).await.unwrap();
+    assert_eq!((failed.status, failed.error.as_str()), (RequestStatus::Failed, "The download sources could not be reached"));
+}
+
+#[tokio::test]
+async fn checking_data_on_disk_loses_neither_progress_nor_the_import() {
+    let h = harness_with(TestGate::open(), FixtureSearcher::default(), TorrentState::single("Arrival.2016.mkv", 1_000, 0), |_| {}).await;
+    let selection = h.select().await;
+    let id = selection.request.id.clone();
+    h.supervisor.queue(&id, &selection.candidate.id).await.unwrap();
+    h.factory.runtime().torrent().state.lock().unwrap().files[0].bytes_completed = 600;
+    h.supervisor.refresh_now().await;
+
+    // The VPN reconnects; the new engine reads the disk for longer than a stall may take.
+    h.factory.checking.store(true, std::sync::atomic::Ordering::SeqCst);
+    h.gate.set_open();
+    h.supervisor.sync_gate().await;
+    h.supervisor.refresh_now().await;
+    h.clock.advance(Duration::from_secs(3 * 3600));
+    h.supervisor.refresh_now().await;
+    let waiting = h.download(&id).await;
+    assert_eq!((waiting.state, waiting.completed_bytes, waiting.files[0].completed_bytes), (DownloadState::Downloading, 600, 600));
+
+    let torrent = h.factory.runtime().torrent();
+    torrent.complete();
+    torrent.checking.store(false, std::sync::atomic::Ordering::SeqCst);
+    h.supervisor.refresh_now().await;
+    assert_eq!(h.download(&id).await.state, DownloadState::Completed);
+
+    // Again while the finished film waits for its import.
+    h.gate.set_open();
+    h.supervisor.sync_gate().await;
+    h.supervisor.refresh_now().await;
+    let finished = h.download(&id).await;
+    assert_eq!((finished.state, finished.files[0].completed_bytes), (DownloadState::Completed, 1_000));
+}
+
+#[tokio::test]
+async fn a_dead_release_is_replaced_by_the_next_unless_someone_chose_it() {
+    let searcher = FixtureSearcher { releases: 5, ..Default::default() };
+    let h = harness_with(TestGate::open(), searcher, TorrentState::single("Arrival.2016.mkv", 1_000, 0), |_| {}).await;
+    h.service.create_indexer(torznab_command("Fixture")).await.unwrap();
+    let request = h.service.create_request(movie_command("329865", "Arrival")).await.unwrap();
+    let mut taken = vec![h.service.acquire_best_release(&request.id, "system:test", false).await.unwrap().selected_release_id];
+    let payload = h.supervisor.inner.config.data_dir.join("0123456789abcdef0123456789abcdef01234567");
+    for attempt in 1..=3 {
+        h.supervisor.queue(&request.id, taken.last().unwrap()).await.unwrap();
+        std::fs::create_dir_all(&payload).unwrap();
+        h.clock.advance(Duration::from_secs(21 * 60));
+        h.supervisor.refresh_now().await;
+        let now = h.service.get_request(&request.id).await.unwrap();
+        assert!(h.factory.runtime().torrent().is_dropped());
+        if attempt == 3 {
+            assert_eq!(now.status, RequestStatus::Failed);
+            assert!(now.error.contains("received no data"), "{}", now.error);
+            break;
+        }
+        assert_eq!(now.status, RequestStatus::ReleaseSelected);
+        assert!(!taken.contains(&now.selected_release_id));
+        taken.push(now.selected_release_id);
+        assert!(h.service.list_downloads(&request.id, 10).await.unwrap().is_empty());
+        for _ in 0..100 {
+            if !payload.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!payload.exists(), "the data of a replaced release stays behind");
+    }
+    // Trying again starts over with a new search.
+    let again = h.service.retry_request(&request.id, "user:test").await.unwrap();
+    assert_eq!((again.status, again.selected_release_id.as_str()), (RequestStatus::Requested, ""));
+    assert_eq!(h.service.list_jobs(&request.id, 10).await.unwrap()[0].job_type, JOB_TYPE_AUTO_SELECT);
+
+    let chosen = h.service.create_request(movie_command("2", "Chosen")).await.unwrap();
+    let search = h.service.search_request_releases(&chosen.id, "user:test", "").await.unwrap();
+    h.service.select_release_candidate(&chosen.id, &search.items[0].id, "user:test", "").await.unwrap();
+    h.supervisor.queue(&chosen.id, &search.items[0].id).await.unwrap();
+    h.clock.advance(Duration::from_secs(21 * 60));
+    h.supervisor.refresh_now().await;
+    assert_eq!(h.status(&chosen.id).await, RequestStatus::Failed);
+}
+
+#[tokio::test]
+async fn data_is_deleted_only_when_no_request_needs_it() {
+    let h = harness(TestGate::open()).await;
+    let selection = h.select().await;
+    let id = selection.request.id.clone();
+    let download = h.supervisor.queue(&id, &selection.candidate.id).await.unwrap();
+    let payload = h.supervisor.inner.config.data_dir.join(&download.info_hash);
+    let stranger = h.supervisor.inner.config.data_dir.join("f".repeat(40));
+    std::fs::create_dir_all(&stranger).unwrap();
+    std::fs::create_dir_all(&payload).unwrap();
+    std::fs::write(payload.join("Arrival.2016.mkv"), b"partial").unwrap();
+    let mut record = payload.clone().into_os_string();
+    record.push(".resume");
+    std::fs::write(&record, b"record").unwrap();
+    h.supervisor.clean_up().await;
+    assert!(payload.exists(), "a running download lost its data");
+
+    h.service.cancel_request(&id, "user:test", "").await.unwrap();
+    h.supervisor.clean_up().await;
+    assert!(payload.exists(), "deleted under a torrent that is still attached");
+    h.supervisor.refresh_now().await;
+    h.supervisor.clean_up().await;
+    assert!(!payload.exists() && !std::path::Path::new(&record).exists());
+    assert!(stranger.exists(), "only data of known downloads is deleted");
 }

@@ -4,7 +4,7 @@ use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use player::{Player, PlayerState};
 use std::{
-    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc},
+    sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc},
     time::Duration,
 };
 use tokio::sync::watch;
@@ -21,6 +21,21 @@ pub struct Update {
     pub state: PlayerState,
     pub picture: Option<Picture>,
     pub error: Option<String>,
+}
+
+/// The size of the window in real pixels, for the worker.
+#[derive(Default)]
+pub struct WindowPixels(AtomicU64);
+
+impl WindowPixels {
+    pub fn set(&self, width: f32, height: f32) {
+        self.0.store((width.ceil() as u64) << 32 | u64::from(height.ceil() as u32), Ordering::Relaxed);
+    }
+
+    fn get(&self) -> (usize, usize) {
+        let size = self.0.load(Ordering::Relaxed);
+        ((size >> 32) as usize, (size & u64::from(u32::MAX)) as usize)
+    }
 }
 
 #[derive(Default)]
@@ -100,19 +115,29 @@ pub use metrics::Diagnostics;
 mod benchmark;
 pub use benchmark::run as benchmark;
 
-fn projection_size((w, h): (usize, usize)) -> (usize, usize) {
-    let factor = (1920. / w as f64).min(1080. / h as f64).min(1.);
+fn projection_size(size: (usize, usize)) -> (usize, usize) {
+    fit(size, (1920, 1080))
+}
+
+/// The largest size of the same shape inside `bounds`, never larger than the video.
+fn fit((w, h): (usize, usize), bounds: (usize, usize)) -> (usize, usize) {
+    let factor = (bounds.0 as f64 / w as f64).min(bounds.1 as f64 / h as f64).min(1.);
     let scale = |v| (v as f64 * factor).round().max(1.) as usize;
     (scale(w), scale(h))
 }
 
-pub fn start(player: Player, projecting: Arc<AtomicBool>, diagnostics: Diagnostics) -> anyhow::Result<watch::Receiver<Update>> {
+pub fn start(player: Player, projecting: Arc<AtomicBool>, window: Arc<WindowPixels>, diagnostics: Diagnostics) -> anyhow::Result<watch::Receiver<Update>> {
     let (wake, signals) = mpsc::sync_channel(1);
     let events = wake.clone();
     player.enable_video(move || {
         let _ = wake.try_send(());
     })?;
-    player.on_event(move |_| {
+    let failure = Arc::new(std::sync::Mutex::new(None));
+    let failed = failure.clone();
+    player.on_event(move |event| {
+        if let player::PlayerEvent::Failed(reason) = event {
+            *failed.lock().unwrap() = Some(format!("This video could not be played ({reason})."));
+        }
         let _ = events.try_send(());
     });
     let (send, receive) = watch::channel(Update::default());
@@ -125,10 +150,15 @@ pub fn start(player: Player, projecting: Arc<AtomicBool>, diagnostics: Diagnosti
         let mut update = Update::default();
         let mut first_frame = None;
         let mut metrics = None;
+        let mut drawn = (0, 0);
         while !send.is_closed() {
             let state = player.playback();
             let size = (state.width.clamp(0, 7680) as usize, state.height.clamp(0, 4320) as usize);
             let mut changed = state != update.state;
+            if let Some(reason) = failure.lock().unwrap().take() {
+                update.error = Some(reason);
+                changed = true;
+            }
             if !state.active || state.paused || state.buffering { metrics = None; }
             if !state.active || size.0 == 0 || size.1 == 0 {
                 if !state.active {
@@ -136,7 +166,7 @@ pub fn start(player: Player, projecting: Arc<AtomicBool>, diagnostics: Diagnosti
                 }
                 changed |= update.picture.take().is_some();
                 player.discard_frame();
-            } else if player.has_new_frame() {
+            } else {
                 // Keep projection live for the entire roll. Bound the upload
                 // after entry, including while a window is minimized. A 4K
                 // surface readback on the UI thread would stall the camera.
@@ -146,23 +176,37 @@ pub fn start(player: Player, projecting: Arc<AtomicBool>, diagnostics: Diagnosti
                 } else {
                     size
                 };
-                let before = std::time::Instant::now();
-                match renderer.draw(&player, size.0, size.1, projected) {
-                    Ok(Some(picture)) => {
-                        // mpv can still report seeking when it delivers the first
-                        // decoded frame. Capture its format before timing steady playback.
-                        if first_frame.is_none() || (!state.paused && !state.buffering) {
-                            metrics.get_or_insert_with(metrics::Window::new)
-                                .record(&diagnostics, &player, &state, &picture, renderer.output, before.elapsed());
+                // Images are copied to the graphics card for every frame. More
+                // pixels than the window shows only cost time and memory.
+                let size = if renderer.output == Output::Image && window.get().0 > 0 && window.get().1 > 0 {
+                    fit(size, window.get())
+                } else {
+                    size
+                };
+                // A paused picture follows the window as well.
+                if update.picture.is_some() && drawn != size && state.paused && renderer.output == Output::Image {
+                    player.redraw();
+                }
+                drawn = size;
+                if player.has_new_frame() {
+                    let before = std::time::Instant::now();
+                    match renderer.draw(&player, size.0, size.1, projected) {
+                        Ok(Some(picture)) => {
+                            // mpv can still report seeking when it delivers the first
+                            // decoded frame. Capture its format before timing steady playback.
+                            if first_frame.is_none() || (!state.paused && !state.buffering) {
+                                metrics.get_or_insert_with(metrics::Window::new)
+                                    .record(&diagnostics, &player, &state, &picture, renderer.output, before.elapsed());
+                            }
+                            first_frame.get_or_insert_with(std::time::Instant::now);
+                            update.picture = Some(picture);
+                            changed = true;
                         }
-                        first_frame.get_or_insert_with(std::time::Instant::now);
-                        update.picture = Some(picture);
-                        changed = true;
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        update.error = Some(e.to_string());
-                        changed = true;
+                        Ok(None) => {}
+                        Err(e) => {
+                            update.error = Some(e.to_string());
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -215,8 +259,9 @@ mod tests {
         assert!(status.unwrap().success());
         let player = Player::new().unwrap();
         let projecting = Arc::new(AtomicBool::new(true));
+        let window = Arc::new(WindowPixels::default());
         let diagnostics = Diagnostics::default();
-        let receiver = start(player.clone(), projecting.clone(), diagnostics.clone()).unwrap();
+        let receiver = start(player.clone(), projecting.clone(), window.clone(), diagnostics.clone()).unwrap();
         player.play(path.to_str().unwrap(), Some("Lichtsaal, Teil 1 — 35 mm"), 0., None).unwrap();
         let wait = |active| {
             let start = Instant::now();
@@ -264,6 +309,23 @@ mod tests {
             assert!(Instant::now() < deadline, "playback stalled after the projection");
             drop(frame);
             std::thread::sleep(Duration::from_millis(10));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            // The picture follows the window, even while it is paused.
+            let width = || match &receiver.borrow().picture {
+                Some(Picture::Image(image)) => image.size(0).width.0,
+                None => 0,
+            };
+            player.set_paused(true).unwrap();
+            for (window_size, expected) in [((160., 200.), 160), ((1000., 1000.), 320)] {
+                window.set(window_size.0, window_size.1);
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while width() != expected {
+                    assert!(Instant::now() < deadline, "picture is {} pixels wide, not {expected}", width());
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
         }
         player.stop().unwrap();
         wait(false);

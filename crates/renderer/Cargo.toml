@@ -1,6 +1,7 @@
 [package]
 name = "renderer"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 version.workspace = true
 description = "Lichtsaal SDR video composition and GPU surface interop"

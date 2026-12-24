@@ -262,6 +262,9 @@ fn folder_and_file_names_are_parsed() {
     let release = parse_name("Loose.Movie.2011.1080p.BluRay.x264");
     assert_eq!((release.title.as_str(), release.year), ("Loose Movie", Some(2011)));
     assert_eq!(parse_name("No.Year.720p.WEB").title, "No Year");
+    let numbered = parse_name("Blade.Runner.2049.2017.1080p.WEB");
+    assert_eq!((numbered.title.as_str(), numbered.year), ("Blade Runner 2049", Some(2017)));
+    assert_eq!(parse_name("Blade.Runner.2049.1080p.WEB").title, "Blade Runner 2049");
     // Other tag spellings, and things that only look like tags.
     assert_eq!(parse_name("Film [tmdbid-12]").tmdb.as_deref(), Some("12"));
     assert_eq!(parse_name("Film {imdb-tt42}").imdb.as_deref(), Some("tt42"));
@@ -273,16 +276,21 @@ fn episode_numbers_are_found_anywhere_in_the_name() {
     let parse = |stem: &str, season: Option<i64>| parse_episode(stem, season);
     assert_eq!(
         parse("South Park - S14E03 - Episode 03 [1080p BLU-RAY]", Some(14)),
-        Some((14, 3, "Episode 03".into()))
+        Some((14, 3, 3, "Episode 03".into()))
     );
-    assert_eq!(parse("show.s02e11.1080p.web.h264-grp", None), Some((2, 11, String::new())));
-    assert_eq!(parse("Show S01 E02", None), Some((1, 2, String::new())));
-    assert_eq!(parse("Show - 3x07 - Title", None), Some((3, 7, "Title".into())));
+    assert_eq!(parse("show.s02e11.1080p.web.h264-grp", None), Some((2, 11, 11, String::new())));
+    assert_eq!(parse("Show S01 E02", None), Some((1, 2, 2, String::new())));
+    assert_eq!(parse("Show - 3x07 - Title", None), Some((3, 7, 7, "Title".into())));
     assert_eq!(parse("Show 1920x1080 clip", None), None);
-    assert_eq!(parse("05 - The One", Some(2)), Some((2, 5, "The One".into())));
-    assert_eq!(parse("Episode 12", Some(0)), Some((0, 12, String::new())));
+    assert_eq!(parse("05 - The One", Some(2)), Some((2, 5, 5, "The One".into())));
+    assert_eq!(parse("Episode 12", Some(0)), Some((0, 12, 12, String::new())));
     assert_eq!(parse("Behind the scenes", Some(1)), None);
     assert_eq!(parse("05 - The One", None), None);
+    assert_eq!(parse("Show.S01E02E03E04.1080p", None), Some((1, 2, 4, String::new())));
+    assert_eq!(parse("Show - S01E02-E03 - Episodes 02-03 [1080p]", None), Some((1, 2, 3, "Episodes 02-03".into())));
+    assert_eq!(parse("Show S01E02-03", None), Some((1, 2, 3, String::new())));
+    assert_eq!(parse("Show - S01E02 - 24 Hours", None), Some((1, 2, 2, "24 Hours".into())));
+    assert_eq!(parse("Show.S01E02-720p", None), Some((1, 2, 2, "720p".into())));
 
     assert_eq!(season_from_folder("Season 14"), Some(14));
     assert_eq!(season_from_folder("season_02"), Some(2));
@@ -1869,4 +1877,52 @@ async fn library_artwork_is_kept_on_disk_and_served_offline() {
     artcache::store(&artcache::folder(&fixture.data), url, &[0xff, 0xd8, 0xff, 0xdb]).unwrap();
     let image = player.fetch_image(url).await.unwrap();
     assert_eq!((image.content_type.as_str(), &image.bytes[..]), ("image/jpeg", &[0xff, 0xd8, 0xff, 0xdb][..]));
+}
+
+#[tokio::test]
+async fn a_slow_drive_does_not_lose_the_resume_position() {
+    let fixture = Fixture::standard();
+    let player = fixture.player();
+    let id = movie_id(&player, "The Matrix").await;
+    player.play_library_item(LibraryKind::Movies, id, true).await.unwrap();
+    fixture.output.set(true, 3_000.0, 8_000.0);
+    age(&player, 6);
+    player.playback_state().await.unwrap();
+    player.stop().await.unwrap();
+    // mpv reports no position and no length until the drive has woken up.
+    player.play_library_item(LibraryKind::Movies, id, true).await.unwrap();
+    for (position, duration) in [(0.0, 0.0), (0.0, 8_000.0)] {
+        fixture.output.set(true, position, duration);
+        age(&player, 6);
+        player.playback_state().await.unwrap();
+        assert_eq!(player.movie_details(id).await.unwrap()["resume"]["position"], json!(3_000));
+    }
+    // The viewer gives up.
+    player.stop().await.unwrap();
+    assert_eq!(player.movie_details(id).await.unwrap()["resume"]["position"], json!(3_000));
+}
+
+#[tokio::test]
+async fn an_empty_mount_point_is_an_unplugged_drive() {
+    let fixture = Fixture::empty();
+    let nas = fixture.root.join("nas");
+    std::fs::create_dir_all(nas.join("Heat (1995)")).unwrap();
+    std::fs::write(nas.join("Heat (1995)/Heat (1995).mkv"), vec![0u8; 1000]).unwrap();
+    let mut folders = folders::Folders::default();
+    std::fs::create_dir_all(&fixture.data).unwrap();
+    folders.add(folders::FolderKind::Movies, &nas, &fixture.library).unwrap();
+    folders.save(&fixture.data).unwrap();
+    assert_eq!(fixture.player().library_movies().await.unwrap().len(), 1);
+
+    std::fs::rename(&nas, fixture.root.join("away")).unwrap();
+    std::fs::create_dir(&nas).unwrap();
+    for _ in 0..2 {
+        let player = fixture.player();
+        let movies = player.library_movies().await.unwrap();
+        assert_eq!((movies.len(), &movies[0]["offline"]), (1, &json!(true)));
+        assert_eq!(player.folder_status(true).await.unwrap()["sources"][0]["online"], json!(false));
+    }
+    std::fs::remove_dir(&nas).unwrap();
+    std::fs::rename(fixture.root.join("away"), &nas).unwrap();
+    assert_ne!(fixture.player().library_movies().await.unwrap()[0]["offline"], json!(true));
 }

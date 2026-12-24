@@ -96,7 +96,7 @@ impl ProjectorCursor {
         self.deadline = None;
         if self.hidden {
             self.hidden = false;
-            set_pointer_hidden(false);
+            show_pointer();
         }
     }
 
@@ -118,7 +118,7 @@ impl ProjectorCursor {
         let delay = self.time_left(Instant::now());
         if delay.is_zero() {
             if !self.hidden {
-                set_pointer_hidden(true);
+                hide_pointer(window, cx);
                 self.hidden = true;
             }
         } else if !self.pending {
@@ -138,12 +138,45 @@ impl ProjectorCursor {
     }
 }
 
-fn set_pointer_hidden(_hidden: bool) {
-    #[cfg(target_os = "macos")]
+#[cfg(target_os = "macos")]
+fn set_pointer_hidden(hidden: bool) {
     // SAFETY: a class method taking one BOOL, called on the main thread.
     unsafe {
-        let _: () = objc2::msg_send![objc2::class!(NSCursor), setHiddenUntilMouseMoves: _hidden];
+        let _: () = objc2::msg_send![objc2::class!(NSCursor), setHiddenUntilMouseMoves: hidden];
     }
+}
+
+/// Hides the pointer until the mouse moves.
+#[cfg(target_os = "macos")]
+fn hide_pointer(_: &mut Window, _: &mut gpui::App) {
+    set_pointer_hidden(true);
+}
+
+/// The name of a key that no keyboard has.
+const HIDE_POINTER: &str = "hide-pointer";
+
+/// Hides the pointer until the mouse moves. GPUI does that by itself while
+/// someone types and offers no other way, so this types nothing at all.
+#[cfg(not(target_os = "macos"))]
+fn hide_pointer(window: &mut Window, cx: &mut gpui::App) {
+    if !cx.is_cursor_visible() {
+        return;
+    }
+    window.defer(cx, |window, cx| {
+        let keystroke = gpui::Keystroke {
+            key: HIDE_POINTER.into(),
+            key_char: Some(String::new()),
+            ..Default::default()
+        };
+        let typed = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+        window.dispatch_event(gpui::PlatformInput::KeyDown(typed), cx);
+    });
+}
+
+/// Elsewhere the pointer returns with the next movement.
+fn show_pointer() {
+    #[cfg(target_os = "macos")]
+    set_pointer_hidden(false);
 }
 
 pub struct PlayerView {
@@ -159,6 +192,7 @@ pub struct PlayerView {
     projector: pairing::Projector,
     camera: Camera,
     projecting: Arc<AtomicBool>,
+    window_pixels: Arc<frames::WindowPixels>,
     scene: Arc<crate::browse::Scene>,
     // Retain only the last presented picture or shared page. Playback and
     // sharing stop immediately, even while the camera is backing out.
@@ -232,11 +266,16 @@ pub(crate) fn clock(seconds: f64) -> String {
 
 use platform::Awake;
 
+/// Where phones find this computer right now.
+pub type PairingUrl = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+/// How often that is checked, for a laptop that changes networks.
+const ADDRESS_INTERVAL: Duration = Duration::from_secs(5);
+
 impl PlayerView {
     pub fn new(
         player: Option<Player>,
         error: Option<String>,
-        pairing_url: Option<String>,
+        pairing_url: Option<PairingUrl>,
         scene: Option<tokio::sync::watch::Receiver<crate::browse::Scene>>,
         services: Option<Services>,
         cx: &mut Context<Self>,
@@ -249,7 +288,6 @@ impl PlayerView {
         let desktop = services.map(|services| {
             let desktop = cx.new(|cx| {
                 let mut d = Desktop::new(services, focus.clone(), diagnostics.clone());
-                #[cfg(target_os = "macos")]
                 d.restore_update_session();
                 d.start_updates(cx);
                 if desktop_mode { d.browse(cx); }
@@ -286,7 +324,26 @@ impl PlayerView {
             .detach();
             desktop
         });
-        let code = pairing_url.as_deref().and_then(qr_image);
+        let mut address = pairing_url.as_ref().and_then(|url| url());
+        let code = address.as_deref().and_then(qr_image);
+        if let Some(url) = pairing_url {
+            cx.spawn(async move |view, cx| {
+                loop {
+                    cx.background_executor().timer(ADDRESS_INTERVAL).await;
+                    let find = url.clone();
+                    let now = cx.background_executor().spawn(async move { find() }).await;
+                    if now == address {
+                        continue;
+                    }
+                    address = now;
+                    let code = address.as_deref().and_then(qr_image);
+                    if view.update(cx, |v: &mut Self, cx| { v.code = code; cx.notify(); }).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         if let Some(mut updates) = scene {
             cx.spawn(async move |view, cx| {
                 while updates.changed().await.is_ok() {
@@ -305,9 +362,10 @@ impl PlayerView {
             .detach();
         }
         let projecting = Arc::new(AtomicBool::new(true));
+        let window_pixels = Arc::new(frames::WindowPixels::default());
         let mut error = error;
         if let Some(output) = player.clone() {
-            match frames::start(output, projecting.clone(), diagnostics) {
+            match frames::start(output, projecting.clone(), window_pixels.clone(), diagnostics) {
                 Ok(mut updates) => cx
                     .spawn(async move |view, cx| {
                         while updates.changed().await.is_ok() {
@@ -326,7 +384,6 @@ impl PlayerView {
                                                 } else {
                                                     d.playing = update.state.active;
                                                 }
-                                                #[cfg(target_os = "macos")]
                                                 d.resume_pending_update(cx);
                                             });
                                         }
@@ -361,6 +418,7 @@ impl PlayerView {
             projector: Default::default(),
             camera: if desktop_mode { Camera::Inside } else { Camera::Home },
             projecting,
+            window_pixels,
             scene: Default::default(),
             last_picture: None,
             last_share: None,
@@ -486,7 +544,7 @@ impl PlayerView {
 
     fn show_desktop(&mut self, tracks: bool, cx: &mut Context<Self>) {
         if let Some(desktop) = &self.desktop {
-            set_pointer_hidden(false);
+            show_pointer();
             self.projector.skip_intro();
             self.drag_from = None;
             if !self.desktop_mode {
@@ -522,6 +580,9 @@ impl PlayerView {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == HIDE_POINTER {
+            return;
+        }
         if self.desktop_visible()
             && let Some(desktop) = &self.desktop
         {
@@ -942,7 +1003,6 @@ impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(desktop) = &self.desktop && let Some(display) = window.display(cx) {
             let pixels = f32::from(display.bounds().size.height) * window.scale_factor();
-            #[cfg(target_os = "macos")]
             desktop.read(cx).update_window.set((window.window_bounds(), self.desktop_mode));
             desktop.read(cx).display_height(pixels.round() as u32);
         }
@@ -969,6 +1029,7 @@ impl Render for PlayerView {
         // Desktop playback is already inside the theatre, even while mpv buffers.
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width), f32::from(size.height));
+        self.window_pixels.set(w * window.scale_factor(), h * window.scale_factor());
         let desktop_requested = self.desktop_visible();
         let preparing = desktop_requested && !state.active && pairing::has_room(w, h)
             && self.preparing_desktop.is_some_and(|start| start.elapsed() < Duration::from_millis(400))
@@ -1139,7 +1200,7 @@ impl Render for PlayerView {
         let home = !self.desktop_mode && !state.active && self.error.is_none() && at_home && shot.is_none() && self.scene.next.is_none();
         self.projector_cursor.update(home && owns_pointer, window, cx);
         if (was_visible || shot.is_some()) && !credits && !self.bar_visible && !desktop_visible && has_video && owns_pointer {
-            set_pointer_hidden(true);
+            hide_pointer(window, cx);
         }
         let stage = div()
             .relative()
@@ -1257,7 +1318,7 @@ impl Render for PlayerView {
                     let (paper, ink) = if primary { (0xdcdad3, 0x181818) } else { (0x181818, 0xdcdad3) };
                     return div().id(id).cursor_pointer().bg(rgb(paper)).p(px(3.)).hover(|d| d.opacity(0.82))
                         .child(div().border_2().border_color(rgb(ink)).px_4().py_1()
-                            .font_family("Futura").text_size(px(17.)).text_color(rgb(ink)).child(text));
+                            .font_family(crate::board::PLACARD).text_size(px(17.)).text_color(rgb(ink)).child(text));
                 }
                 div().id(id).rounded_md().px_3().py_2().cursor_pointer()
                     .bg(if primary { rgb(0xeeeeee) } else { rgb(0x363636) })
