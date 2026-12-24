@@ -1101,7 +1101,11 @@ impl LocalPlayer {
     /// `data_dir` holds `library-watch.json` and `library-metadata.json`.
     pub fn new(http: reqwest::Client, data_dir: PathBuf, config: LocalConfig) -> Self {
         let watch = load_kept(&data_dir.join("library-watch.json"));
-        let metadata = MetadataCache { file: load_json(&data_dir.join("library-metadata.json")), pending: HashSet::new() };
+        let mut metadata = MetadataCache { file: load_json(&data_dir.join("library-metadata.json")), pending: HashSet::new() };
+        // Older versions kept backdrops at the size of a poster.
+        for data in metadata.file.titles.values_mut().filter_map(|entry| entry.data.as_mut()) {
+            data.backdrop_url = data.backdrop_url.replacen("https://image.tmdb.org/t/p/w500/", "https://image.tmdb.org/t/p/w1280/", 1);
+        }
         Self {
             inner: Arc::new(Inner {
                 http,

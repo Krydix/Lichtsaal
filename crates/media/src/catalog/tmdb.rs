@@ -2,7 +2,14 @@
 //! the environment (which wins and cannot be changed through the API) or
 //! stored encrypted in the settings table.
 
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
 use async_trait::async_trait;
+use futures::future::join_all;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{get_json, http_client, year_of};
@@ -17,6 +24,12 @@ use crate::{
 
 const DEFAULT_BASE_URL: &str = "https://api.themoviedb.org/3";
 const DEFAULT_IMAGE_URL: &str = "https://image.tmdb.org/t/p/w500";
+/// Backdrops fill the window, where the poster size looks blurred.
+const DEFAULT_BACKDROP_URL: &str = "https://image.tmdb.org/t/p/w1280";
+const PAGE_SIZE: usize = 20;
+/// Going back and forth between pages asks for the same titles again.
+const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+const CACHE_ENTRIES: usize = 200;
 pub const TOKEN_SETTING: &str = "catalog.tmdb.token";
 
 /// JSON `null` reads as the type's default.
@@ -148,13 +161,43 @@ struct EpisodeResponse {
     still_path: String,
 }
 
+/// Recent answers by URL.
+#[derive(Default)]
+struct Cache(Mutex<HashMap<String, (Instant, serde_json::Value)>>);
+
+impl Cache {
+    fn get(&self, url: &str) -> Option<serde_json::Value> {
+        let entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        entries.get(url).filter(|(at, _)| at.elapsed() < CACHE_TTL).map(|(_, value)| value.clone())
+    }
+
+    fn put(&self, url: String, value: serde_json::Value) {
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if entries.len() >= CACHE_ENTRIES {
+            entries.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
+        }
+        if entries.len() >= CACHE_ENTRIES
+            && let Some(oldest) = entries.iter().min_by_key(|(_, (at, _))| *at).map(|(url, _)| url.clone())
+        {
+            entries.remove(&oldest);
+        }
+        entries.insert(url, (Instant::now(), value));
+    }
+
+    fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 /// A TMDB API client bound to one token.
 pub struct Client {
     token: String,
     language: String,
     base_url: String,
     image_url: String,
+    backdrop_url: String,
     http: reqwest::Client,
+    cache: Arc<Cache>,
 }
 
 impl Client {
@@ -165,8 +208,15 @@ impl Client {
             language: if language.is_empty() { "en-US".to_string() } else { language.to_string() },
             base_url: DEFAULT_BASE_URL.to_string(),
             image_url: DEFAULT_IMAGE_URL.to_string(),
+            backdrop_url: DEFAULT_BACKDROP_URL.to_string(),
             http: http_client(),
+            cache: Arc::default(),
         }
+    }
+
+    fn sharing(mut self, http: reqwest::Client, cache: Arc<Cache>) -> Self {
+        (self.http, self.cache) = (http, cache);
+        self
     }
 
     pub fn with_base_url(mut self, value: &str) -> Self {
@@ -176,6 +226,7 @@ impl Client {
 
     pub fn with_image_url(mut self, value: &str) -> Self {
         self.image_url = value.trim_end_matches('/').to_string();
+        self.backdrop_url = self.image_url.clone();
         self
     }
 
@@ -186,23 +237,40 @@ impl Client {
     async fn get<T: serde::de::DeserializeOwned>(&self, path: &str, parameters: &[(&str, &str)], action: &str) -> AppResult<T> {
         let url = reqwest::Url::parse_with_params(&format!("{}{path}", self.base_url), parameters)
             .map_err(|_| AppError::invalid("TMDB base URL is invalid"))?;
-        get_json(&self.http, url, Some(&self.token), action, "TMDB").await
+        let key = url.to_string();
+        let value = match self.cache.get(&key) {
+            Some(value) => value,
+            None => {
+                let value: serde_json::Value = get_json(&self.http, url, Some(&self.token), action, "TMDB").await?;
+                self.cache.put(key, value.clone());
+                value
+            }
+        };
+        serde_json::from_value(value).map_err(|error| AppError::invalid(format!("decode TMDB response: {error}")))
     }
 
     async fn paged(&self, path: &str, base: &[(&str, &str)], action: &str, media_type: MediaType, limit: usize) -> AppResult<Vec<CatalogResult>> {
         let mut results = Vec::with_capacity(limit);
-        let mut page = 1;
+        let mut next = 1;
         while results.len() < limit {
-            let number = page.to_string();
-            let mut parameters = base.to_vec();
-            parameters.push(("page", &number));
-            let response: SearchResponse = self.get(path, &parameters, action).await?;
-            let empty = response.results.is_empty();
-            results.extend(response.results.into_iter().take(limit - results.len()).map(|item| self.catalog_result(item, media_type)));
-            if response.page >= response.total_pages || empty {
-                break;
+            let count = (limit - results.len()).div_ceil(PAGE_SIZE);
+            let pages = join_all((next..next + count).map(|page| async move {
+                let number = page.to_string();
+                let mut parameters = base.to_vec();
+                parameters.push(("page", &number));
+                self.get::<SearchResponse>(path, &parameters, action).await
+            }))
+            .await;
+            for page in pages {
+                let response = page?;
+                let empty = response.results.is_empty();
+                results.extend(response.results.into_iter().take(limit - results.len()).map(|item| self.catalog_result(item, media_type)));
+                // Pages after the last one were asked for in vain.
+                if response.page >= response.total_pages || empty {
+                    return Ok(results);
+                }
             }
-            page += 1;
+            next += count;
         }
         Ok(results)
     }
@@ -254,7 +322,7 @@ impl Client {
             year: year_of(&date),
             overview: payload.overview,
             poster_url: self.image(&payload.poster_path),
-            backdrop_url: self.image(&payload.backdrop_path),
+            backdrop_url: image(&self.backdrop_url, &payload.backdrop_path),
             in_library: false,
             genres: payload.genres.into_iter().map(|genre| genre.name.trim().to_string()).filter(|name| !name.is_empty()).collect(),
             release_date: date,
@@ -338,8 +406,12 @@ impl Client {
     }
 
     fn image(&self, path: &str) -> String {
-        if path.trim().is_empty() { String::new() } else { format!("{}/{}", self.image_url, path.trim_start_matches('/')) }
+        image(&self.image_url, path)
     }
+}
+
+fn image(base: &str, path: &str) -> String {
+    if path.trim().is_empty() { String::new() } else { format!("{base}/{}", path.trim_start_matches('/')) }
 }
 
 fn endpoint(media_type: MediaType) -> &'static str {
@@ -374,11 +446,14 @@ pub struct Provider {
     language: String,
     base_url: Option<String>,
     image_url: Option<String>,
+    /// Kept between requests: connections stay open and answers are reused.
+    http: reqwest::Client,
+    cache: Arc<Cache>,
 }
 
 impl Provider {
     pub fn new(store: Store, environment_token: &str, language: &str) -> Self {
-        Self { store, environment: environment_token.trim().to_string(), language: language.to_string(), base_url: None, image_url: None }
+        Self { store, environment: environment_token.trim().to_string(), language: language.to_string(), base_url: None, image_url: None, http: http_client(), cache: Arc::default() }
     }
 
     pub fn with_base_url(mut self, value: &str) -> Self {
@@ -392,7 +467,7 @@ impl Provider {
     }
 
     fn client(&self, token: &str) -> Client {
-        let mut client = Client::new(token, &self.language);
+        let mut client = Client::new(token, &self.language).sharing(self.http.clone(), self.cache.clone());
         if let Some(base_url) = &self.base_url {
             client = client.with_base_url(base_url);
         }
@@ -445,6 +520,7 @@ impl Provider {
             return Err(AppError::conflict("the TMDB token is managed by the environment"));
         }
         self.store.set_setting(TOKEN_SETTING.to_string(), String::new()).await?;
+        self.cache.clear();
         self.status().await
     }
 }

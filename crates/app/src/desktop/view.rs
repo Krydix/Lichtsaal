@@ -1539,12 +1539,15 @@ impl Desktop {
             return;
         }
         self.attempted = set;
-        self.art_revision += 1;
-        let revision = self.art_revision;
         self.live.unavailable.retain(|url| self.attempted.contains(url));
-        if let Some(task) = self.art_job.take() {
-            task.abort();
-        }
+        // Pictures that are still wanted keep loading while the page scrolls.
+        self.art_jobs.retain(|url, (_, task)| {
+            let keep = self.attempted.contains(url);
+            if !keep {
+                task.abort();
+            }
+            keep
+        });
         self.live.images.retain(|url, image| {
             if self.attempted.contains(url) {
                 return true;
@@ -1552,58 +1555,35 @@ impl Desktop {
             cx.drop_image(image.clone(), Some(window));
             false
         });
-        self.pending_art.clear();
         let Some(http) = self.http.clone() else { return };
-        let player = self.services.player.clone();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-        wanted.retain(|s| !self.live.images.contains_key(s) && !self.live.unavailable.contains(s));
-        if wanted.is_empty() {
-            return;
-        }
-        self.pending_art.extend(wanted.iter().cloned());
-        self.art_job = Some(
-            self.services
-                .runtime
-                .spawn(async move {
-                    let mut tasks = tokio::task::JoinSet::new();
-                    for url in wanted {
-                        if tasks.len() >= 4 {
-                            tasks.join_next().await;
-                        }
-                        let (http, player, tx) = (http.clone(), player.clone(), tx.clone());
-                        tasks.spawn(async move {
-                            let image = tokio::time::timeout(
-                                Duration::from_secs(8),
-                                crate::browse::fetch(&url, &http, player.as_ref()),
-                            )
-                            .await.ok().flatten();
-                            let _ = tx.send((url, image)).await;
-                        });
+        wanted.retain(|s| !self.live.images.contains_key(s) && !self.live.unavailable.contains(s) && !self.art_jobs.contains_key(s));
+        for url in wanted {
+            self.art_revision += 1;
+            let revision = self.art_revision;
+            let (http, player, slots, source) = (http.clone(), self.services.player.clone(), self.art_slots.clone(), url.clone());
+            let task = self.services.runtime.spawn(async move {
+                let _slot = slots.acquire_owned().await.ok()?;
+                tokio::time::timeout(Duration::from_secs(8), crate::browse::fetch(&source, &http, player.as_ref())).await.ok().flatten()
+            });
+            self.art_jobs.insert(url.clone(), (revision, task.abort_handle()));
+            cx.spawn(async move |view, cx| {
+                let image = task.await.ok().flatten();
+                let _ = view.update(cx, |v, cx| {
+                    // Dropped, and perhaps asked for again since.
+                    if v.art_jobs.get(&url).is_none_or(|(current, _)| *current != revision) {
+                        return;
                     }
-                    while tasks.join_next().await.is_some() {}
-                })
-                .abort_handle(),
-        );
-        cx.spawn(async move |view, cx| {
-            while let Some((url, image)) = rx.recv().await {
-                if view
-                    .update(cx, |v, cx| {
-                        if revision == v.art_revision && v.pending_art.remove(&url) {
-                            if let Some(image) = image {
-                                v.live.images.insert(url, image);
-                            } else {
-                                v.live.unavailable.insert(url);
-                            }
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
+                    v.art_jobs.remove(&url);
+                    if let Some(image) = image {
+                        v.live.images.insert(url, image);
+                    } else {
+                        v.live.unavailable.insert(url);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 }
 
@@ -1619,7 +1599,7 @@ impl Desktop {
     }
 
     pub fn prepare_projection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.live.loading || (self.preparing_art && !self.pending_art.is_empty()) {
+        if self.live.loading || (self.preparing_art && !self.art_jobs.is_empty()) {
             return false;
         }
         self.preparing_art = true;
@@ -1631,7 +1611,7 @@ impl Desktop {
         let _ = ui.topbar();
         let _ = ui.main();
         self.artwork(ui.artwork.into_inner(), window, cx);
-        self.pending_art.is_empty()
+        self.art_jobs.is_empty()
     }
 
     pub fn projection(view: gpui::Entity<Self>, page: std::rc::Rc<PageFrame>, scale: f32, mono: f32) -> Div {

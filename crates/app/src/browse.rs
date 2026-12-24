@@ -96,8 +96,8 @@ fn decode(bytes: &[u8]) -> Option<Artwork> {
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
     let bitmap = reader.decode().ok()?;
-    let mut buffer = if bitmap.width() > 900 || bitmap.height() > 840 {
-        bitmap.thumbnail(900, 840)
+    let mut buffer = if bitmap.width() > 1280 || bitmap.height() > 840 {
+        bitmap.thumbnail(1280, 840)
     } else {
         bitmap
     }

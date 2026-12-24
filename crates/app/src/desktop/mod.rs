@@ -236,7 +236,6 @@ pub struct Desktop {
     live: PageFrame,
     #[cfg(target_os = "macos")]
     pub(crate) update_window: std::cell::Cell<(gpui::WindowBounds, bool)>,
-    pending_art: HashSet<String>,
     art_revision: u64,
     preparing_art: bool,
     diagnostics: crate::frames::Diagnostics,
@@ -269,7 +268,9 @@ pub struct Desktop {
     request: Option<AbortHandle>,
     quality: &'static str,
     attempted: HashSet<String>,
-    art_job: Option<AbortHandle>,
+    /// Artwork on its way, with a number that tells a repeated request from the first.
+    art_jobs: HashMap<String, (u64, AbortHandle)>,
+    art_slots: Arc<tokio::sync::Semaphore>,
     http: Option<reqwest::Client>,
 }
 
@@ -285,7 +286,6 @@ impl Desktop {
             live: PageFrame::default(),
             #[cfg(target_os = "macos")]
             update_window: Default::default(),
-            pending_art: HashSet::new(),
             art_revision: 0,
             preparing_art: false,
             preferences,
@@ -317,7 +317,8 @@ impl Desktop {
             request: None,
             quality: "1080p",
             attempted: HashSet::new(),
-            art_job: None,
+            art_jobs: HashMap::new(),
+            art_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(7))
