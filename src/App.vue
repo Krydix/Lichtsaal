@@ -2020,6 +2020,25 @@ watch(
     () => [state.value.nowPlaying?.title, state.value.playback.paused],
     ([title, paused]) => (document.title = title ? `${paused ? "❚❚" : "▶"} ${title} · Lichtsaal` : "Lichtsaal"),
 );
+// In-app notifications stay live even outside the Requests tab. Do not replay old matches.
+watch(
+    () => identity.value.household || identity.value.admin,
+    (allowed, _, onCleanup) => {
+        if (!allowed || !("EventSource" in window)) return;
+        const events = new EventSource("/api/media/v1/events?live=monitors");
+        events.addEventListener("request.created", event => {
+            const { title, scope } = JSON.parse(event.data).payload;
+            const episode = scope.kind === "episode" ? ` · S${scope.season} E${scope.episode}` : "";
+            showToast(`Release found · ${title}${episode}`, false, {
+                label: "Activity",
+                run: () => openRequests("activity"),
+            });
+        });
+        onCleanup(() => events.close());
+    },
+    { immediate: true },
+);
+
 onMounted(async () => {
     window.addEventListener("keydown", onRemoteKey);
     nowPlayingSession = createNowPlayingSession({

@@ -174,7 +174,13 @@ impl Service {
                 request.external_ids = merged.external_ids;
             }
         }
-        let mut result = searcher.search(&enabled, &ReleaseSearchQuery { request: request.clone(), year }).await?;
+        let result = searcher.search(&enabled, &ReleaseSearchQuery { request: request.clone(), year }).await?;
+        self.record_search(&request, result, actor_id, correlation_id).await
+    }
+
+    pub(super) async fn record_search(
+        &self, request: &MediaRequest, mut result: ReleaseSearchResult, actor_id: &str, correlation_id: &str,
+    ) -> AppResult<ReleaseSearchResult> {
         result.id = new_id();
         result.request_id = request.id.clone();
         result.created_at = self.now();
@@ -204,7 +210,13 @@ impl Service {
     /// Searches releases for a title without requesting it: nothing is
     /// stored and nothing downloads. Only releases that could be downloaded
     /// are returned. `pickbench` records these to tune the automatic picker.
-    pub async fn preview_release_search(&self, mut command: CreateRequestCommand) -> AppResult<ReleaseSearchResult> {
+    pub async fn preview_release_search(&self, command: CreateRequestCommand) -> AppResult<ReleaseSearchResult> {
+        self.preview_with_details(command, None).await
+    }
+
+    pub(super) async fn preview_with_details(
+        &self, mut command: CreateRequestCommand, known: Option<&CatalogDetails>,
+    ) -> AppResult<ReleaseSearchResult> {
         command.validate()?;
         if command.scope.kind == ScopeKind::Show {
             return Err(AppError::invalid("release search requires a movie, season, or episode"));
@@ -233,7 +245,10 @@ impl Service {
             updated_at: self.now(),
         };
         let mut year = 0;
-        if let Some(catalog) = self.inner.catalog.as_ref()
+        if let Some(details) = known {
+            // Monitor queries already carry the catalog ids for this batch.
+            year = details.year;
+        } else if let Some(catalog) = self.inner.catalog.as_ref()
             && let Ok(details) = catalog.details(request.media.media_type, &request.media.id).await
         {
             year = details.year;
@@ -356,7 +371,7 @@ impl Service {
         Ok(true)
     }
 
-    async fn select_release(
+    pub(super) async fn select_release(
         &self,
         request_id: &str,
         candidate_id: &str,

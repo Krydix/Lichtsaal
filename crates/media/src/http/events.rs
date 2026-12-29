@@ -29,7 +29,8 @@ pub(super) async fn stream(State(state): State<SharedState>, headers: HeaderMap,
     if let Some(value) = query.get("after").filter(|value| !value.is_empty()) {
         after = value.trim().parse().unwrap_or(0);
     }
-    let live_only = query.get("live").is_some_and(|v| v == "1");
+    let monitors = query.get("live").is_some_and(|v| v == "monitors");
+    let live_only = monitors || query.get("live").is_some_and(|v| v == "1");
     let (sender, mut receiver) = mpsc::channel::<Bytes>(64);
     // Subscribe before the replay so nothing published in between is lost.
     let mut live = state.service.bus().subscribe();
@@ -70,7 +71,10 @@ pub(super) async fn stream(State(state): State<SharedState>, headers: HeaderMap,
                     Ok(event) if event.sequence <= after => {}
                     Ok(event) => {
                         after = event.sequence;
-                        if live_only {
+                        if monitors {
+                            if event.event_type == "request.created" && event.actor_id == "system:release-monitor"
+                                && let Some(bytes) = frame(&event) && sender.send(bytes).await.is_err() { return; }
+                        } else if live_only {
                             if sender.send(Bytes::from_static(b"data: changed\n\n")).await.is_err(){return;}
                         } else if let Some(bytes) = frame(&event) && sender.send(bytes).await.is_err() {
                             return;

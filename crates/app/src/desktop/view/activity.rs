@@ -156,7 +156,31 @@ impl Ui<'_, '_> {
         let mut body = column();
         let data = &self.page.data;
         let requests = list(&data["requests"]);
-        if requests.is_empty() {
+        for m in list(&data["monitors"]) {
+            let path = format!("/api/media/v1/requests/monitors/{}", encode(text(m, "id")));
+            let scope = match m["season"].as_u64() {
+                Some(n) => format!("Season {n}"),
+                None if m["media"]["type"] == "movie" => "Movie".to_string(),
+                None => "New episodes".to_string(),
+            };
+            body = body.child(self.line()
+                .child(self.tinted(CLOCK, GOOD))
+                .child(column().flex_1().min_w_0()
+                    .child(format!("{}   ·   {scope}   ·   {}", text(m, "title"), text(m, "qualityProfile")))
+                    .child(self.label(text(m, "summary"))))
+                .when(m["qualityProfile"] == "1080p", |row| {
+                    let enabled = m["upgrades"] == true;
+                    let update = post(format!("{path}/check?upgrades={}", !enabled), Value::Null);
+                    if enabled {
+                        row.child(self.button("Disable upgrades", update))
+                    } else {
+                        row.child(self.button("Upgrade to 1080p", confirm("Upgrade this monitor’s 720p and 1080i copies to 1080p? Both files will be kept.", update)))
+                    }
+                })
+                .child(self.button("Check now", post(format!("{path}/check"), Value::Null)))
+                .child(self.button("Stop monitoring", remove(path))));
+        }
+        if requests.is_empty() && list(&data["monitors"]).is_empty() {
             return body.child(self.label("No requests yet."));
         }
         for item in requests {
