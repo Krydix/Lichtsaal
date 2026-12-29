@@ -437,15 +437,23 @@ impl Service {
                     format!("No suitable release yet, and {} could not be reached", silent.join(", "))
                 }));
             }
-            let reason = "No suitable release was found";
+            let reason = self.not_aired_yet(&request).await.unwrap_or_else(|| "No suitable release was found".to_string());
             let request = self.get_request(&request.id).await?;
-            self.transition_request(request, RequestStatus::Failed, "request.failed", actor_id, "", reason).await?;
+            self.transition_request(request, RequestStatus::Failed, "request.failed", actor_id, "", &reason).await?;
             return Err(AppError::conflict(reason));
         };
         if let Some(pick) = &picked {
             tracing::info!(request = %request.id, release = %best.title, "picked automatically: {}", pick.reason);
         }
         Ok(self.select_release(&request.id, &best.id, actor_id, "", true).await?.request)
+    }
+
+    /// Says so when a season or an episode has not fully aired, which explains
+    /// better than anything else why there is no release of it.
+    async fn not_aired_yet(&self, request: &MediaRequest) -> Option<String> {
+        let season = request.scope.season?;
+        let details = self.inner.catalog.as_ref()?.season(&request.media.id, season).await.ok()?;
+        airing_reason(&details, request.scope.episode, self.now().date_naive())
     }
 
     pub async fn list_jobs(&self, request_id: &str, limit: i64) -> AppResult<Vec<Job>> {
@@ -460,6 +468,24 @@ impl Service {
     pub async fn get_job(&self, id: &str) -> AppResult<Job> {
         self.inner.store.get_job(id.trim().to_string()).await
     }
+}
+
+/// Episodes without a date count as not aired only next to one that has a
+/// date in the future; catalogs leave dates out of old seasons too.
+fn airing_reason(details: &CatalogSeasonDetails, episode: Option<i32>, today: chrono::NaiveDate) -> Option<String> {
+    let date = |entry: &CatalogEpisode| entry.air_date.get(..10)?.parse::<chrono::NaiveDate>().ok();
+    let long = |date: chrono::NaiveDate| date.format("%-d %B %Y").to_string();
+    if let Some(number) = episode {
+        let airs = date(details.episodes.iter().find(|entry| entry.number == number)?)?;
+        return (airs > today).then(|| format!("Episode {number} airs on {}", long(airs)));
+    }
+    let next = details.episodes.iter().filter_map(date).filter(|airs| *airs > today).min()?;
+    let aired = details.episodes.iter().filter_map(date).filter(|airs| *airs <= today).count();
+    Some(if aired == 0 {
+        format!("Season {} starts on {}", details.number, long(next))
+    } else {
+        format!("Season {} is still airing: {aired} of {} episodes are out, next on {}", details.number, details.episodes.len(), long(next))
+    })
 }
 
 fn builtin_configuration_id(builtin_id: &str) -> String {
@@ -506,4 +532,22 @@ fn the_old_ranked_pick_is_kept_for_comparison() {
     assert_eq!(pick(&ranked, true).as_deref(), Some("web"));
     assert_eq!(pick(&ranked[..1], false), None);
     assert_eq!(best_release(&ranked[..1], false).map(|item| item.id.as_str()), None);
+}
+
+#[cfg(test)]
+#[test]
+fn an_unfinished_season_says_what_has_aired() {
+    let season = |dates: &[&str]| CatalogSeasonDetails {
+        number: 1,
+        episodes: dates.iter().zip(1..).map(|(date, number)| CatalogEpisode { number, air_date: date.to_string(), ..CatalogEpisode::default() }).collect(),
+        ..CatalogSeasonDetails::default()
+    };
+    let today = "2026-03-10".parse().unwrap();
+    let airing = season(&["2026-03-03", "2026-03-10", "2026-03-17", ""]);
+    assert_eq!(airing_reason(&airing, None, today).as_deref(), Some("Season 1 is still airing: 2 of 4 episodes are out, next on 17 March 2026"));
+    assert_eq!(airing_reason(&airing, Some(3), today).as_deref(), Some("Episode 3 airs on 17 March 2026"));
+    assert_eq!(airing_reason(&airing, Some(2), today), None);
+    assert_eq!(airing_reason(&airing, Some(4), today), None);
+    assert_eq!(airing_reason(&season(&["2026-04-01"]), None, today).as_deref(), Some("Season 1 starts on 1 April 2026"));
+    assert_eq!(airing_reason(&season(&["2020-01-01", ""]), None, today), None);
 }
