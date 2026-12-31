@@ -7,7 +7,7 @@
 //! encode. A [`PickPolicy`] weighs these; `pickbench` compares policies on
 //! real searches so the weights can be tuned.
 
-use super::types::ReleaseCandidate;
+use super::types::{REASON_LOWER_RESOLUTION, REASON_UNKNOWN_RESOLUTION, ReleaseCandidate};
 
 /// How much the swarm, the size and the quality each count.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,13 +64,24 @@ pub fn quality_points(candidate: &ReleaseCandidate) -> i32 {
     candidate.decision.score.saturating_sub(swarm)
 }
 
-/// Picks among the accepted releases that can be downloaded. `items` are in
+/// 0 for the requested quality, 1 for a lower resolution, 2 for a release that
+/// does not say its resolution.
+pub fn fallback_level(candidate: &ReleaseCandidate) -> u8 {
+    let has = |code: &str| candidate.decision.reasons.iter().any(|reason| reason.code == code);
+    if has(REASON_UNKNOWN_RESOLUTION) {
+        2
+    } else {
+        u8::from(has(REASON_LOWER_RESOLUTION))
+    }
+}
+
+/// Picks among the accepted releases that can be downloaded, and among the
+/// fallbacks only when none has the requested quality. `items` are in
 /// the search's ranking, which breaks ties.
 pub fn auto_pick<'a>(items: &'a [ReleaseCandidate], policy: &PickPolicy) -> Option<AutoPick<'a>> {
     let usable: Vec<&ReleaseCandidate> = items.iter().filter(|item| item.decision.accepted && !item.download_url.trim().is_empty()).collect();
-    if usable.is_empty() {
-        return None;
-    }
+    let level = usable.iter().map(|item| fallback_level(item)).min()?;
+    let usable: Vec<&ReleaseCandidate> = usable.into_iter().filter(|item| fallback_level(item) == level).collect();
     let plausible: Vec<&ReleaseCandidate> = usable.iter().copied().filter(|item| !undersized(item, &usable, policy)).collect();
     let pool = if plausible.is_empty() { usable.clone() } else { plausible };
 
@@ -195,6 +206,20 @@ mod tests {
         let modest = [release("best", "1080p", 540, 8, 3.0), release("shared", "1080p", 400, 60, 3.0)];
         assert_eq!(pick(&modest, &BALANCED).as_deref(), Some("best"));
         assert_eq!(pick(&modest, &STREAMING).as_deref(), Some("shared"));
+    }
+
+    #[test]
+    fn fallbacks_are_only_taken_when_nothing_better_exists() {
+        let fallback = |id: &str, resolution: &str, code: &str| {
+            let mut item = release(id, resolution, 400, 900, 3.0);
+            item.decision.reasons.push(DecisionReason { code: code.into(), ..DecisionReason::default() });
+            item
+        };
+        let (lower, unknown) = (fallback("lower", "480p", REASON_LOWER_RESOLUTION), fallback("unknown", "", REASON_UNKNOWN_RESOLUTION));
+        let wanted = release("wanted", "720p", 200, 1, 1.0);
+        assert_eq!(pick(&[unknown.clone(), lower.clone(), wanted], &BALANCED).as_deref(), Some("wanted"));
+        assert_eq!(pick(&[unknown.clone(), lower], &BALANCED).as_deref(), Some("lower"));
+        assert_eq!(pick(&[unknown], &BALANCED).as_deref(), Some("unknown"));
     }
 
     #[test]

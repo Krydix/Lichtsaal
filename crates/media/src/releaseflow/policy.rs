@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use releasekit::{indexers, releases, scoring};
 
 use crate::{
-    app::{DecisionReason, MediaType, ParsedRelease, REASON_REJECTION, REASON_SCORE, ReleaseDecision, ReleaseSearchQuery, ScopeKind},
+    app::{DecisionReason, MediaType, ParsedRelease, REASON_LOWER_RESOLUTION, REASON_REJECTION, REASON_SCORE, REASON_UNKNOWN_RESOLUTION, ReleaseDecision, ReleaseSearchQuery, ScopeKind},
     error::{AppError, AppResult},
 };
 
@@ -112,16 +112,50 @@ pub(super) fn profile(name: &str) -> scoring::Profile {
     };
     match name.trim().to_lowercase().as_str() {
         "4k" => {
-            base.allowed_resolutions = names(&["2160p"]);
-            base.reject_unknown_resolution = true;
+            base.allowed_resolutions = names(&["2160p", "1080p", "1080i", "720p", "576p", "480p"]);
         }
         "any" => {}
         _ => {
-            base.allowed_resolutions = names(&["1080p", "1080i", "720p"]);
-            base.reject_unknown_resolution = true;
+            base.allowed_resolutions = names(&["1080p", "1080i", "720p", "576p", "480p"]);
         }
     }
     base
+}
+
+/// The resolutions a request really asks for. Lower ones and releases that do
+/// not name theirs are allowed too, but only taken when none of these exist.
+fn preferred_resolutions(name: &str) -> Option<&'static [&'static str]> {
+    match name.trim().to_lowercase().as_str() {
+        "4k" => Some(&["2160p"]),
+        "any" => None,
+        _ => Some(&["1080p", "1080i", "720p"]),
+    }
+}
+
+/// Larger than all other points together, so that a fallback always ranks
+/// below a release in the requested quality.
+const FALLBACK_PENALTY: i32 = 1_000;
+
+/// Marks releases below the requested quality, and those that do not say what
+/// they are, as fallbacks. `autopick` takes them only when nothing better exists.
+pub(super) fn apply_resolution_fallback(decision: &mut ReleaseDecision, profile_name: &str, parsed: &releases::Release) {
+    let Some(preferred) = preferred_resolutions(profile_name) else { return };
+    let (code, points, message) = if parsed.resolution.is_empty() {
+        (REASON_UNKNOWN_RESOLUTION, -2 * FALLBACK_PENALTY, "release does not say its resolution, used only as a last resort".to_string())
+    } else if preferred.contains(&parsed.resolution.as_str()) || !decision.accepted {
+        return;
+    } else {
+        (REASON_LOWER_RESOLUTION, -FALLBACK_PENALTY, format!("{} is below the requested quality, used only when nothing better exists", parsed.resolution))
+    };
+    decision.score = decision.score.saturating_add(points);
+    decision.reasons.push(DecisionReason {
+        code: code.to_string(),
+        kind: REASON_SCORE.to_string(),
+        field: "resolution".to_string(),
+        value: parsed.resolution.clone(),
+        points,
+        message,
+    });
 }
 
 fn reject(decision: &mut ReleaseDecision, code: &str, field: &str, value: String, message: String) {
@@ -282,6 +316,7 @@ mod tests {
         let parsed = releases::parse(title);
         let mut decision = release_decision(scoring::evaluate(&profile(&query.request.quality_profile), &parsed));
         apply_identity(&mut decision, query, &parsed);
+        apply_resolution_fallback(&mut decision, &query.request.quality_profile, &parsed);
         decision
     }
 
@@ -340,8 +375,32 @@ mod tests {
     }
 
     #[test]
+    fn lower_and_unknown_resolutions_are_fallbacks() {
+        let mut show = query(RequestScope::season(1), MediaType::Tv, "Example Show", 0);
+        let score = |query: &ReleaseSearchQuery, title: &str| {
+            let decision = decide(query, title);
+            assert!(decision.accepted, "{title}: {decision:?}");
+            decision.score
+        };
+        // The best unlabelled and lower releases still rank below the plainest wanted one.
+        let wanted = score(&show, "Example.Show.S01.720p.HDTV-GROUP");
+        let lower = score(&show, "Example.Show.S01.480p.BluRay.REMUX.x265.PROPER-GROUP");
+        let unknown = score(&show, "Example.Show.S01.BluRay.REMUX.x265.PROPER-GROUP");
+        assert!(wanted > lower + 100 && lower > unknown + 100, "{wanted} {lower} {unknown}");
+        assert_eq!(codes(&decide(&show, "Example.Show.S01.2160p.WEB-DL.x265-GROUP")), ["disallowed_resolution"]);
+        // The other checks hold for fallbacks as well.
+        assert_eq!(codes(&decide(&show, "Example.Show.S02.480p.WEB-DL-GROUP")), ["season_mismatch"]);
+        assert_eq!(codes(&decide(&show, "Other.Show.S01.WEB-DL-GROUP")), ["title_mismatch"]);
+        assert!(!decide(&show, "Example.Show.S01.CAM-GROUP").accepted);
+
+        show.request.quality_profile = "4k".into();
+        assert!(score(&show, "Example.Show.S01.2160p.HDTV-GROUP") > score(&show, "Example.Show.S01.1080p.BluRay.x265-GROUP") + 100);
+        show.request.quality_profile = "any".into();
+        assert!(score(&show, "Example.Show.S01.480p.WEB-DL-GROUP") > 0);
+    }
+
+    #[test]
     fn profiles_swarm_and_keys() {
-        assert_eq!(profile("4k").allowed_resolutions, ["2160p"]);
         assert!(profile("any").allowed_resolutions.is_empty() && !profile("any").reject_unknown_resolution);
         assert_eq!(profile(" 1080P "), profile("unknown profile"));
         let mut decision = ReleaseDecision { accepted: true, score: 10, reasons: Vec::new() };

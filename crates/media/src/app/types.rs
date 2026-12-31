@@ -583,6 +583,9 @@ pub const RELEASE_KIND_SEASON_PACK: &str = "season-pack";
 
 pub const REASON_SCORE: &str = "score";
 pub const REASON_REJECTION: &str = "rejection";
+/// Reason codes of releases that are only taken when none has the requested quality.
+pub const REASON_LOWER_RESOLUTION: &str = "lower_resolution";
+pub const REASON_UNKNOWN_RESOLUTION: &str = "unknown_resolution";
 pub const REASON_INFORMATION: &str = "information";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

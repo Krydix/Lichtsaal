@@ -140,6 +140,24 @@ async fn search_returns_fast_results_without_waiting_for_a_slow_indexer() {
 }
 
 #[tokio::test]
+async fn a_fallback_does_not_cut_slower_sources_off() {
+    let feed = |title: &'static str, wait: u64| {
+        Router::new().route(
+            "/api",
+            get(move || async move {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                xml(format!(r#"{FEED_HEAD}<item><title>{title}</title><guid>{title}</guid><link>https://indexer.test/{wait}</link></item></channel></rss>"#))
+            }),
+        )
+    };
+    let fast = serve(feed("Example.Film.2020", 0)).await;
+    let slow = serve(feed("Example.Film.2020.1080p.WEB-DL.x265-GROUP", 400)).await;
+    let flow = ReleaseFlow::new(TestGate::open()).with_search_timeout(Duration::from_secs(10)).with_fast_result_grace(Duration::from_millis(20));
+    let result = flow.search(&[torznab("fast", "Fast", &fast, ""), torznab("slow", "Slow", &slow, "")], &movie_query("Example Film", "1", "1080p", 2020)).await.unwrap();
+    assert_eq!(result.items.iter().map(|item| (item.indexer_name.as_str(), item.decision.accepted)).collect::<Vec<_>>(), [("Slow", true), ("Fast", true)]);
+}
+
+#[tokio::test]
 async fn search_bounds_the_wait_when_no_indexer_finds_results() {
     let slow = serve(Router::new().route("/api", get(|| async { tokio::time::sleep(Duration::from_secs(30)).await }))).await;
     let flow = ReleaseFlow::new(TestGate::open()).with_search_timeout(Duration::from_millis(40));
