@@ -72,3 +72,22 @@ pub(super) async fn select_release(
 pub(super) async fn preview_releases(State(state): State<SharedState>, JsonBody(command): JsonBody<CreateRequestCommand>) -> ApiResult {
     ok(&state.service.preview_release_search(command).await?)
 }
+
+pub(super) async fn follow(State(state): State<SharedState>, JsonBody(command): JsonBody<crate::app::MonitorCommand>) -> ApiResult {
+    ok(&state.service.follow(command).await?)
+}
+
+pub(super) async fn stop_monitor(State(state): State<SharedState>, Path(id): Path<String>) -> ApiResult {
+    state.service.stop_monitor(&id).await?;
+    ok(&json!({"stopped": true}))
+}
+
+pub(super) async fn check_monitor(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+    axum::extract::Query(query): QueryMap,
+) -> ApiResult {
+    let upgrades =
+        query.get("upgrades").map(|v| v.parse::<bool>().map_err(|_| AppError::invalid("invalid upgrade option"))).transpose()?;
+    ok(&state.service.check_now(&id, upgrades).await?)
+}

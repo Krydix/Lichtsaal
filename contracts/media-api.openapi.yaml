@@ -242,6 +242,71 @@ paths:
                         application/json:
                             schema: { $ref: "#/components/schemas/IndexerHealth" }
                 "404": { $ref: "#/components/responses/NotFound" }
+    /activity:
+        get:
+            operationId: mediaActivity
+            responses:
+                "200":
+                    description: Current activity and release monitors
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    monitors: { type: array, items: { $ref: "#/components/schemas/ReleaseMonitor" } }
+                                    requests: { type: array, items: { $ref: "#/components/schemas/MediaRequest" } }
+                                    jobs: { type: array, items: { $ref: "#/components/schemas/Job" } }
+                                    downloads: { type: array, items: { $ref: "#/components/schemas/Download" } }
+                                    imports: { type: array, items: { $ref: "#/components/schemas/MediaImport" } }
+                                    scans: { type: array, items: { $ref: "#/components/schemas/KodiScan" } }
+    /requests/monitors:
+        post:
+            operationId: followRelease
+            description: Follow a movie, new TV episodes, or all missing episodes in one season.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            additionalProperties: false
+                            required: [media, qualityProfile]
+                            properties:
+                                media: { $ref: "#/components/schemas/MediaRef" }
+                                season: { type: [integer, "null"], minimum: 0 }
+                                qualityProfile: { enum: ["1080p", "4k", "any"] }
+            responses:
+                "200":
+                    description: Active monitor
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/ReleaseMonitor" }
+                "400": { $ref: "#/components/responses/InvalidRequest" }
+                "409": { description: Already monitoring with a different quality profile }
+    /requests/monitors/{id}:
+        delete:
+            operationId: stopReleaseMonitor
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+            responses:
+                "200": { description: Monitoring stopped, existing requests unchanged }
+    /requests/monitors/{id}/check:
+        post:
+            operationId: checkReleaseMonitor
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: string } }
+                - {
+                      name: upgrades,
+                      in: query,
+                      schema: { type: boolean },
+                      description: Enable or disable upgrades for a 1080p monitor,
+                  }
+            responses:
+                "200":
+                    description: Check queued
+                    content:
+                        application/json:
+                            schema: { $ref: "#/components/schemas/ReleaseMonitor" }
     /requests:
         get:
             operationId: listMediaRequests
@@ -659,10 +724,27 @@ components:
                 airDate: { type: string, format: date }
                 posterUrl: { type: string, format: uri }
                 inLibrary: { type: boolean }
+        ReleaseMonitor:
+            type: object
+            required: [id, media, title, season, qualityProfile, since, nextCheck, summary, matched, upgrades]
+            properties:
+                id: { type: string }
+                media: { $ref: "#/components/schemas/MediaRef" }
+                title: { type: string }
+                season: { type: [integer, "null"], minimum: 0 }
+                qualityProfile: { enum: ["1080p", "4k", "any"] }
+                since: { type: string, format: date }
+                lastCheck: { type: [string, "null"], format: date-time }
+                nextCheck: { type: string, format: date-time }
+                summary: { type: string }
+                matched: { type: integer, minimum: 0 }
+                upgrades: { type: boolean }
         CatalogDetails:
             type: object
             required: [media, title, inLibrary, genres, seasons]
             properties:
+                monitors: { type: array, items: { $ref: "#/components/schemas/ReleaseMonitor" } }
+                releasePicker: { enum: [auto, manual] }
                 media: { $ref: "#/components/schemas/MediaRef" }
                 title: { type: string }
                 year: { type: integer }

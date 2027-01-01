@@ -4598,3 +4598,25 @@ input[type="range"]:focus-visible {
     min-width: 44px;
     cursor: pointer;
 }
+
+.monitor-strip {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin: 12px 0;
+    padding: 14px;
+    background: #ffffff08;
+    border: 1px solid #ffffff12;
+    border-radius: 13px;
+}
+.monitor-strip > div {
+    display: grid;
+    gap: 5px;
+    flex: 1 1 200px;
+}
+.monitor-strip small {
+    color: #b7c1cc;
+    line-height: 1.4;
+}

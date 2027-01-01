@@ -36,6 +36,8 @@ pub(super) struct Inner {
     pub(super) searcher: Option<Arc<dyn ReleaseSearcher>>,
     pub(super) bus: Bus,
     pub(super) clock: Clock,
+    pub(super) monitor_lock: tokio::sync::Mutex<()>,
+    pub(super) monitor_wake: tokio::sync::Notify,
 }
 
 impl Service {
@@ -45,7 +47,7 @@ impl Service {
         searcher: Option<Arc<dyn ReleaseSearcher>>,
         bus: Bus,
     ) -> Self {
-        Self { inner: Arc::new(Inner { store, catalog, searcher, bus, clock: system_clock() }) }
+        Self { inner: Arc::new(Inner { store, catalog, searcher, bus, clock: system_clock(), monitor_lock: Default::default(), monitor_wake: Default::default() }) }
     }
 
     pub fn bus(&self) -> &Bus {

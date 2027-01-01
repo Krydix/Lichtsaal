@@ -133,6 +133,11 @@ fn absolute(path: &Path) -> anyhow::Result<PathBuf> {
 #[async_trait::async_trait]
 pub trait CatalogLibrary: Send + Sync {
     async fn annotate(&self, payload: serde_json::Value) -> serde_json::Value;
+
+    /// A failed library lookup must not trigger an automatic download.
+    async fn checked_availability(&self, payload: serde_json::Value) -> AppResult<serde_json::Value> {
+        Ok(self.annotate(payload).await)
+    }
 }
 
 impl Media {
@@ -222,6 +227,12 @@ impl Media {
     /// and the voice assistant. The same controls are on the HTTP router.
     pub fn watcher(&self) -> &Watcher {
         &self.inner.watcher
+    }
+
+    /// Start after the host library is available so the first pass can skip owned episodes.
+    pub async fn start_release_monitor(&self, library: Arc<dyn CatalogLibrary>) {
+        let task = self.inner.service.clone().run_monitors(library, self.inner.cancel.clone());
+        self.inner.tasks.lock().await.push(tokio::spawn(task));
     }
 
     /// The application service, for in-process callers.

@@ -49,7 +49,14 @@ fn catalog_id(value: &str) -> Result<String, ApiError> {
 
 pub(super) async fn details(State(state): State<SharedState>, Path((media_type, id)): Path<(String, String)>) -> ApiResult {
     let media_type = required_media_type(&media_type)?;
-    catalog_response(&state, json!(state.service.catalog_details(media_type, &catalog_id(&id)?).await?)).await
+    let details = state.service.catalog_details(media_type, &catalog_id(&id)?).await?;
+    let mut payload = json!(&details);
+    let monitors: Vec<_> = state.service.monitors().await?.into_iter().filter(|m| {
+        m.media.media_type == media_type && (m.media == details.media || details.external_ids.get(&m.media.source) == Some(&m.media.id))
+    }).collect();
+    payload["monitors"] = json!(monitors);
+    payload["releasePicker"] = json!(state.service.download_settings().await?.release_picker);
+    catalog_response(&state, payload).await
 }
 
 pub(super) async fn season(State(state): State<SharedState>, Path((id, number)): Path<(String, String)>) -> ApiResult {

@@ -327,6 +327,12 @@ impl media::CatalogLibrary for CatalogLibrary {
     async fn annotate(&self, payload: Value) -> Value {
         self.0.enrich_catalog_availability(payload).await
     }
+
+    async fn checked_availability(&self, mut payload: Value) -> media::AppResult<Value> {
+        self.0.player().enrich_catalog(&mut payload).await
+            .map_err(|_| media::AppError::invalid("Library unavailable"))?;
+        Ok(payload)
+    }
 }
 
 /// Owned only by the native UI. Dispatch directly to the same handlers as the
@@ -483,7 +489,9 @@ impl Server {
         media.watcher().set_screen(Arc::new(Screen { gateway: gateway.clone(), base_url: format!("http://{}", SocketAddr::new(internal, addr.port())) }));
         gateway.set_metadata_source(Arc::new(CatalogMetadata(media.service().clone())));
 
-        let media_routes = media.router_with_library(Some(Arc::new(CatalogLibrary(gateway.clone()))));
+        let library = Arc::new(CatalogLibrary(gateway.clone()));
+        media.start_release_monitor(library.clone()).await;
+        let media_routes = media.router_with_library(Some(library));
         let mut pairing = pairing::Pairing::new(config.data_dir.join("devices.json"))?;
         pairing.native_settings = config.output.is_some();
         let mut routes = Router::new().merge(media_routes).merge(vpn.router()).merge(gateway.router());

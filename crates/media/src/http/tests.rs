@@ -82,7 +82,9 @@ impl Catalog for FakeCatalog {
             media: MediaRef::new("tmdb", MediaType::Tv, id),
             number: season,
             name: format!("Season {season}"),
-            episodes: (1..=3).map(|number| CatalogEpisode { number, name: format!("Episode {number}"), ..Default::default() }).collect(),
+            episodes: (1..=3).map(|number| CatalogEpisode { number, name: format!("Episode {number}"),
+                air_date: (chrono::Utc::now().date_naive() + chrono::Duration::days(i64::from(number - 2))).to_string(),
+                ..Default::default() }).collect(),
             ..Default::default()
         })
     }
@@ -565,4 +567,241 @@ async fn events_stream_replays_then_follows_live_events() {
     api.shutdown.cancel();
     let end = tokio::time::timeout(Duration::from_secs(5), body.frame()).await.expect("the stream ends on shutdown");
     assert!(end.is_none());
+}
+
+struct EpisodeLibrary;
+
+#[async_trait]
+impl crate::CatalogLibrary for EpisodeLibrary {
+    async fn annotate(&self, mut payload: Value) -> Value {
+        if let Some(episodes) = payload["episodes"].as_array_mut() {
+            episodes[0]["inLibrary"] = json!(true);
+        }
+        payload
+    }
+}
+
+const MONITORS: &str = "/api/media/v1/requests/monitors";
+
+fn follow_body() -> Value {
+    json!({"media":{"source":"tmdb","type":"tv","id":"95396"},"qualityProfile":"1080p"})
+}
+
+#[tokio::test]
+async fn monitor_new_episodes_respects_dates_library_cancel_and_restart() {
+    let api = api().await;
+    api.service.create_indexer(torznab_command("Fixture")).await.unwrap();
+    let m = api.send("POST", MONITORS, &[], Some(follow_body())).await.json();
+    let id = m["id"].as_str().unwrap();
+    let path = format!("{MONITORS}/{id}");
+    let duplicate = api.send("POST", MONITORS, &[], Some(follow_body())).await.json();
+    assert_eq!(duplicate["id"], id);
+    assert_eq!(api.get("/api/media/v1/catalog/tv/tt11280740").await.json()["monitors"][0]["id"], id);
+    let restored = open_store(api._directory.path()).await;
+    assert_eq!(restored.monitors().await.unwrap()[0].id, id);
+    api.service.check_due(&EpisodeLibrary).await.unwrap();
+    let snapshot = api.get("/api/media/v1/activity").await;
+    assert!(!snapshot.text.contains("passkey") && !snapshot.text.contains("apikey"));
+    let data = snapshot.json();
+    assert_eq!(data["monitors"][0]["matched"], 1);
+    let requests = data["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["scope"]["episode"], 2);
+    assert_eq!(requests[0]["status"], "release_selected");
+    assert_eq!(data["jobs"][0]["type"], JOB_TYPE_ACQUIRE_RELEASE);
+    api.service.cancel_request(requests[0]["id"].as_str().unwrap(), "user:test", "").await.unwrap();
+    assert_eq!(api.send("POST", &format!("{path}/check"), &[], None).await.status, StatusCode::OK);
+    api.service.check_due(&EpisodeLibrary).await.unwrap();
+    assert_eq!(api.service.list_requests(20).await.unwrap().len(), 1);
+    assert_eq!(api.send("DELETE", &path, &[], None).await.status, StatusCode::OK);
+    assert!(restored.monitors().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn monitor_season_waits_for_release_then_preserves_manual_choice() {
+    let api = api_with(|store| {
+        (
+            Service::new(
+                store.clone(),
+                Some(Arc::new(FakeCatalog)),
+                Some(Arc::new(FixtureSearcher { releases: 0, ..Default::default() })),
+                Bus::new(),
+            ),
+            None,
+        )
+    })
+    .await;
+    api.service.create_indexer(torznab_command("Fixture")).await.unwrap();
+    let mut body = follow_body();
+    body["season"] = json!(1);
+    let m = api.send("POST", MONITORS, &[], Some(body)).await.json();
+    api.service.check_due(&EpisodeLibrary).await.unwrap();
+    assert!(api.service.list_requests(20).await.unwrap().is_empty());
+    let service = Service::new(api.store.clone(), Some(Arc::new(FakeCatalog)), Some(Arc::new(SecretSearcher)), Bus::new());
+    service.set_download_settings(DownloadSettings { release_picker: ReleasePicker::Manual }).await.unwrap();
+    service.check_due(&EpisodeLibrary).await.unwrap();
+    assert!(service.list_requests(20).await.unwrap().is_empty(), "honors next check");
+    service.check_now(m["id"].as_str().unwrap(), None).await.unwrap();
+    service.check_due(&EpisodeLibrary).await.unwrap();
+    let requests = service.list_requests(20).await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].status, RequestStatus::Searching);
+    assert_eq!(service.latest_request_release_search(&requests[0].id).await.unwrap().items.len(), 1);
+    assert!(service.list_jobs("", 20).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn monitor_rejects_bad_scopes_and_does_not_duplicate_a_movie_request() {
+    let api = api().await;
+    let mut body = follow_body();
+    body["season"] = json!(99);
+    assert_eq!(api.send("POST", MONITORS, &[], Some(body.clone())).await.status, StatusCode::BAD_REQUEST);
+    body["media"]["type"] = json!("movie");
+    assert_eq!(api.send("POST", MONITORS, &[], Some(body.clone())).await.status, StatusCode::BAD_REQUEST);
+    body["season"] = Value::Null;
+    let m = api.send("POST", MONITORS, &[], Some(body)).await;
+    assert_eq!(m.status, StatusCode::OK);
+    api.service.create_request(movie_command("95396", "Fixture")).await.unwrap();
+    api.service.check_due(&EpisodeLibrary).await.unwrap();
+    assert_eq!(api.service.monitors().await.unwrap()[0].summary, "Up to date");
+    assert_eq!(api.service.list_requests(20).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn monitor_upgrades_only_its_own_completed_fallback_once() {
+    struct OwnedMovie;
+    #[async_trait]
+    impl crate::CatalogLibrary for OwnedMovie {
+        async fn annotate(&self, mut payload: Value) -> Value {
+            payload["inLibrary"] = json!(true);
+            payload
+        }
+    }
+    let service_for = |store: &Store, resolution: &str| {
+        let searcher =
+            FixtureSearcher { parsed: ParsedRelease { resolution: resolution.into(), ..Default::default() }, ..Default::default() };
+        Service::new(store.clone(), Some(Arc::new(FakeCatalog)), Some(Arc::new(searcher)), Bus::new())
+    };
+    let api = api_with(|store| (service_for(store, "720p"), None)).await;
+    api.service.create_indexer(torznab_command("Fixture")).await.unwrap();
+    let mut body = follow_body();
+    body["media"]["type"] = json!("movie");
+    let m = api.send("POST", MONITORS, &[], Some(body)).await.json();
+    let id = m["id"].as_str().unwrap();
+    api.service.check_due(&EpisodeLibrary).await.unwrap();
+    // Simulate the library scanner finishing the first import.
+    api.store
+        .call(|db| {
+            db.conn.execute("UPDATE media_requests SET status='available'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let full = service_for(&api.store, "1080p");
+    full.check_now(id, None).await.unwrap();
+    full.check_due(&OwnedMovie).await.unwrap();
+    assert_eq!(full.list_requests(20).await.unwrap().len(), 1, "off by default");
+    let path = format!("{MONITORS}/{id}/check?upgrades=true");
+    assert_eq!(api.send("POST", &path, &[], None).await.json()["upgrades"], true);
+    api.service.check_due(&OwnedMovie).await.unwrap();
+    assert_eq!(full.list_requests(20).await.unwrap().len(), 1, "ignore another 720p");
+    for _ in 0..2 {
+        full.check_now(id, None).await.unwrap();
+        full.check_due(&OwnedMovie).await.unwrap();
+    }
+    let requests = full.list_requests(20).await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.iter().filter(|r| r.quality_profile == "1080p-only").count(), 1);
+}
+
+#[tokio::test]
+async fn monitor_waits_for_the_requested_quality() {
+    let service_for = |store: &Store, code: Option<&str>| {
+        let reasons = code.map(|code| DecisionReason { code: code.into(), kind: REASON_SCORE.into(), ..Default::default() }).into_iter().collect();
+        let searcher = FixtureSearcher { reasons, ..Default::default() };
+        Service::new(store.clone(), Some(Arc::new(FakeCatalog)), Some(Arc::new(searcher)), Bus::new())
+    };
+    let api = api_with(|store| (service_for(store, Some(REASON_LOWER_RESOLUTION)), None)).await;
+    api.service.create_indexer(torznab_command("Fixture")).await.unwrap();
+    let m = api.send("POST", MONITORS, &[], Some(follow_body())).await.json();
+    let id = m["id"].as_str().unwrap();
+    api.service.check_due(&EpisodeLibrary).await.unwrap();
+    assert!(api.service.monitors().await.unwrap()[0].summary.starts_with("Waiting for a match"));
+    for (code, requests) in [(Some(REASON_UNKNOWN_RESOLUTION), 0), (None, 1)] {
+        let service = service_for(&api.store, code);
+        service.check_now(id, None).await.unwrap();
+        service.check_due(&EpisodeLibrary).await.unwrap();
+        assert_eq!(service.list_requests(20).await.unwrap().len(), requests, "{code:?}");
+    }
+}
+
+#[tokio::test]
+async fn monitor_waits_for_vpn_and_never_treats_an_unavailable_library_as_empty() {
+    struct Offline;
+    #[async_trait]
+    impl crate::CatalogLibrary for Offline {
+        async fn annotate(&self, payload: Value) -> Value {
+            payload
+        }
+        async fn checked_availability(&self, _: Value) -> AppResult<Value> {
+            Err(AppError::invalid("library unavailable"))
+        }
+    }
+    let api = api().await;
+    api.service.create_indexer(torznab_command("Fixture")).await.unwrap();
+    let m = api.send("POST", MONITORS, &[], Some(follow_body())).await.json();
+    api.service.check_due(&Offline).await.unwrap();
+    assert!(api.service.list_requests(20).await.unwrap().is_empty());
+    assert!(api.service.monitors().await.unwrap()[0].summary.contains("failed"));
+    let service = Service::new(
+        api.store.clone(),
+        Some(Arc::new(FakeCatalog)),
+        Some(Arc::new(ReleaseFlow::new(TestGate::closed()))),
+        Bus::new(),
+    );
+    service.check_now(m["id"].as_str().unwrap(), None).await.unwrap();
+    service.check_due(&EpisodeLibrary).await.unwrap();
+    let waiting = service.monitors().await.unwrap().remove(0);
+    assert_eq!(waiting.summary, "Waiting for VPN");
+    assert_eq!(waiting.next_check - waiting.last_check.unwrap(), chrono::Duration::minutes(5));
+    assert!(service.list_requests(20).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn monitor_worker_wakes_and_sends_only_new_matches_to_remote() {
+    struct Empty;
+    #[async_trait]
+    impl crate::CatalogLibrary for Empty {
+        async fn annotate(&self, payload: Value) -> Value {
+            payload
+        }
+    }
+    let api = api().await;
+    api.service.create_indexer(torznab_command("Fixture")).await.unwrap();
+    let stream = Request::get("/api/media/v1/events?live=monitors").body(Body::empty()).unwrap();
+    let mut body = api.router.clone().oneshot(stream).await.unwrap().into_body();
+    let worker = tokio::spawn(api.service.clone().run_monitors(Arc::new(Empty), api.shutdown.clone()));
+    api.service.create_request(movie_command("10", "Unrelated")).await.unwrap();
+    let mut input = follow_body();
+    input["season"] = json!(1);
+    let response = api.send("POST", MONITORS, &[], Some(input)).await;
+    assert_eq!(response.status, StatusCode::OK);
+    for expected in [1, 2] {
+        let frame = tokio::time::timeout(Duration::from_secs(3), body.frame()).await.unwrap().unwrap().unwrap();
+        let data = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
+        assert!(data.contains("event: request.created"));
+        let event: Value = serde_json::from_str(data.lines().nth(2).unwrap().strip_prefix("data: ").unwrap()).unwrap();
+        assert_eq!(event["payload"]["scope"]["episode"], expected);
+        assert_eq!(event["payload"]["title"], "Severance");
+    }
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while api.service.monitors().await.unwrap()[0].matched != 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    api.shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(2), worker).await.unwrap().unwrap();
+    assert_eq!(api.service.list_requests(20).await.unwrap().len(), 3);
 }
