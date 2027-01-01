@@ -437,9 +437,9 @@ impl Service {
                     format!("No suitable release yet, and {} could not be reached", silent.join(", "))
                 }));
             }
-            let reason = "No suitable release was found";
+            let reason = nothing_suitable(&search.items);
             let request = self.get_request(&request.id).await?;
-            self.transition_request(request, RequestStatus::Failed, "request.failed", actor_id, "", reason).await?;
+            self.transition_request(request, RequestStatus::Failed, "request.failed", actor_id, "", &reason).await?;
             return Err(AppError::conflict(reason));
         };
         if let Some(pick) = &picked {
@@ -469,6 +469,42 @@ fn builtin_configuration_id(builtin_id: &str) -> String {
     } else {
         format!("{BUILTIN_INDEXER_ID_PREFIX}{builtin_id}")
     }
+}
+
+/// Why none of the releases a search found can be downloaded, with the most
+/// common reasons first: "3 releases found, none suitable: 2 of another season, 1 of another title".
+fn nothing_suitable(items: &[ReleaseCandidate]) -> String {
+    if items.is_empty() {
+        return "No releases were found".to_string();
+    }
+    let mut groups: Vec<(&str, usize)> = Vec::new();
+    for item in items {
+        let has = |code: &str| item.decision.reasons.iter().any(|reason| reason.kind == REASON_REJECTION && reason.code == code);
+        // One reason for each release. A wrong title says more than whatever else is wrong with it.
+        let why = [
+            ("title_mismatch", "of another title"),
+            ("media_kind_mismatch", "not a movie"),
+            ("year_mismatch", "from another year"),
+            ("several_seasons", "with several seasons in one"),
+            ("season_mismatch", "not the complete season"),
+            ("episode_mismatch", "of other episodes"),
+            ("disallowed_resolution", "in a higher resolution than requested"),
+            ("disallowed_source", "of poor quality, such as a cinema recording"),
+        ]
+        .into_iter()
+        .find(|(code, _)| has(code))
+        .map_or(if item.decision.accepted { "without a download link" } else { "unsuitable for other reasons" }, |(_, why)| why);
+        match groups.iter_mut().find(|(known, _)| *known == why) {
+            Some((_, count)) => *count += 1,
+            None => groups.push((why, 1)),
+        }
+    }
+    groups.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    if let ([(why, _)], 1) = (groups.as_slice(), items.len()) {
+        return format!("1 release found, but it is not suitable: {why}");
+    }
+    let reasons: Vec<String> = groups.iter().map(|(why, count)| format!("{count} {why}")).collect();
+    format!("{} releases found, none suitable: {}", items.len(), reasons.join(", "))
 }
 
 /// The release the search ranked first that enough people share: how
@@ -506,4 +542,24 @@ fn the_old_ranked_pick_is_kept_for_comparison() {
     assert_eq!(pick(&ranked, true).as_deref(), Some("web"));
     assert_eq!(pick(&ranked[..1], false), None);
     assert_eq!(best_release(&ranked[..1], false).map(|item| item.id.as_str()), None);
+}
+
+#[cfg(test)]
+#[test]
+fn a_failed_search_says_what_was_wrong() {
+    let rejected = |codes: &[&str]| ReleaseCandidate {
+        decision: ReleaseDecision {
+            reasons: codes.iter().map(|code| DecisionReason { code: code.to_string(), kind: REASON_REJECTION.into(), ..Default::default() }).collect(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(nothing_suitable(&[]), "No releases were found");
+    assert_eq!(nothing_suitable(&[rejected(&["disallowed_resolution"])]), "1 release found, but it is not suitable: in a higher resolution than requested");
+    assert_eq!(
+        nothing_suitable(&[rejected(&["season_mismatch", "title_mismatch"]), rejected(&["season_mismatch"]), rejected(&["season_mismatch"])]),
+        "3 releases found, none suitable: 2 not the complete season, 1 of another title"
+    );
+    let linkless = ReleaseCandidate { decision: ReleaseDecision { accepted: true, ..Default::default() }, ..Default::default() };
+    assert_eq!(nothing_suitable(&[linkless, rejected(&["rejected_term"])]), "2 releases found, none suitable: 1 without a download link, 1 unsuitable for other reasons");
 }

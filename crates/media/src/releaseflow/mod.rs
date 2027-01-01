@@ -29,7 +29,7 @@ use self::policy::*;
 use crate::{
     app::{
         BuiltinIndexer, INDEXER_TYPE_BUILTIN, INDEXER_TYPE_TORZNAB, IndexerConfiguration, IndexerSearchStatus, ReleaseCandidate, ReleaseSearchQuery,
-        ReleaseSearchResult, ReleaseSearcher, redact_secret,
+        ReleaseSearchResult, ReleaseSearcher, autopick::fallback_level, redact_secret,
     },
     error::{AppError, AppResult},
     ports::VpnGate,
@@ -162,6 +162,8 @@ impl ReleaseSearcher for ReleaseFlow {
         // One network handle for the whole search; it is not kept afterwards.
         let http = HttpClient::new(self.net()?).with_timeout(self.search_timeout);
 
+        let profile = profile(&query.request.quality_profile);
+
         let mut tasks = tokio::task::JoinSet::new();
         let mut pending: HashMap<tokio::task::Id, IndexerConfiguration> = HashMap::new();
         for configuration in configurations {
@@ -192,10 +194,14 @@ impl ReleaseSearcher for ReleaseFlow {
                         None => break,
                     };
                     if let Some(configuration) = pending.remove(&id) {
-                        // Only an answer that has the requested title in it lets the search stop
-                        // waiting for slower sources; a page of unrelated rows does not.
+                        // Only a release that fits in the requested quality lets the search stop
+                        // waiting for slower sources. Unrelated rows and fallbacks do not, as a
+                        // slower source may have the real thing.
                         let useful = outcome.as_ref().is_ok_and(|releases| {
-                            releases.iter().any(|release| policy::same_title(&releases::parse(&release.title).title, &query.request.title))
+                            releases.iter().any(|release| {
+                                let item = candidate(&configuration, release.clone(), query, &profile);
+                                item.decision.accepted && fallback_level(&item) == 0
+                            })
                         });
                         responses.push(Response { configuration, outcome });
                         if useful && !pending.is_empty() && fast_deadline.is_none() {
@@ -218,7 +224,6 @@ impl ReleaseSearcher for ReleaseFlow {
         responses.sort_by(|left, right| {
             (left.configuration.name.to_lowercase(), &left.configuration.id).cmp(&(right.configuration.name.to_lowercase(), &right.configuration.id))
         });
-        let profile = profile(&query.request.quality_profile);
         let mut result = ReleaseSearchResult::default();
         let mut seen = HashSet::new();
         for response in responses {
@@ -260,6 +265,7 @@ fn candidate(configuration: &IndexerConfiguration, release: indexers::Release, q
     let parsed = releases::parse(&release.title);
     let mut decision = release_decision(scoring::evaluate(profile, &parsed));
     apply_identity(&mut decision, query, &parsed);
+    apply_resolution_fallback(&mut decision, &query.request.quality_profile, &parsed);
     apply_swarm_score(&mut decision, release.seeders);
     ReleaseCandidate {
         indexer_id: configuration.id.clone(),
