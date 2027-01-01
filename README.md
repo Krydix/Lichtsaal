@@ -179,6 +179,14 @@ Open **Settings → Downloads** in the desktop app. Choose NordVPN for token set
 
 The app compares your normal IPv4 address (ipify, icanhazip or ifconfig.me) with the VPN exit on connection and every five minutes. It requests Cloudflare’s trace endpoint through the tunnel for the exit IP and estimated country code. If that fails, it tries the same IP services through the tunnel without a country estimate. The last successful check applies to the current configuration and can remain visible while downloads are paused. If two VPN exit checks time out on NordVPN at an MTU of 1420 bytes, Lichtsaal retries the same server at 1280 bytes. It remembers the smaller size only after verification succeeds. Replacing the configuration resets this preference. Imported WireGuard profiles keep their own MTU. Other connection or verification failures advance to the next server. Downloads stay blocked until verified. Normal playback, catalog lookups and YouTube use the regular network. Enable at least one release source. New sources start disabled. Set the seeding limit and free-space reserve here, then restart to apply those limits.
 
+### Following a release
+
+In **Find TV shows** or **Requests → TV Shows**, open a title and select the quality first. Choose **Follow new episodes** for regular episodes dated today or later (UTC), including future seasons. Open a season and select **Monitor missing** to include earlier gaps in that season. Specials require a separate season selection. Episodes without a known air date wait for a catalog update. Use **Monitor release** in movie details to watch for a movie.
+
+While the app or headless server runs, it checks immediately and then every 30 minutes. Checks resume from SQLite on restart. Each pass looks for up to six missing episodes per monitor, rotating through larger backlogs. Searches use enabled indexers, including Torznab RSS responses, through the VPN. A closed gate retries in five minutes. Catalog lookups use the same connection as browsing. The automatic picker starts matching downloads and the usual verified import. Manual selection leaves the results in **Activity** for approval. A connected household remote shows a notification when a match becomes a request.
+
+Use **Activity → Monitoring** to check immediately, stop following, or enable 1080p upgrades. Upgrades are off by default. They look for a separate 1080p file only for 720p or 1080i releases this monitor has already imported. Both copies stay on disk. Stopping a monitor leaves existing requests alone. Cancel a request separately to dismiss that episode for this monitor.
+
 ### From a phone
 
 Use a trusted local network. The remote uses HTTP. The phone’s **Settings** shows the remote address for devices without a camera. Desktop **Settings → Pair phone** lists addresses and pairing codes. Lichtsaal advertises its service via mDNS and tries a different port if the default `8095` is occupied. Explicit port overrides are honored.

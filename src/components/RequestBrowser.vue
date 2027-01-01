@@ -69,6 +69,50 @@
         </div>
         <p v-if="message" class="notice request-success" role="status">{{ message }}</p>
 
+        <section
+            v-if="section === 'activity' && monitors.length"
+            class="request-activity"
+            aria-label="Release monitors"
+        >
+            <h2>Monitoring</h2>
+            <article v-for="m in monitors" :key="m.id" class="request-activity-item">
+                <span class="request-activity-icon" aria-hidden="true">
+                    <svg class="ui-icon" viewBox="0 0 24 24">
+                        <path :d="m.media.type === 'movie' ? ICON_FILM : ICON_TV" />
+                    </svg>
+                </span>
+                <div class="request-activity-title">
+                    <strong>{{ m.title }}</strong>
+                    <small>{{ monitorLabel(m) }} · {{ qualityLabel(m.qualityProfile) }}</small>
+                </div>
+                <span class="request-state">{{ m.matched }} found</span>
+                <div v-if="canManage" class="request-activity-actions">
+                    <button class="button secondary small" :disabled="monitorBusy" @click="manageMonitor(m, true)">
+                        Check now
+                    </button>
+                    <button class="button secondary small" :disabled="monitorBusy" @click="manageMonitor(m)">
+                        Stop monitoring
+                    </button>
+                </div>
+                <label v-if="canManage && m.qualityProfile === '1080p'" class="request-activity-hint">
+                    <input
+                        type="checkbox"
+                        :checked="m.upgrades"
+                        :disabled="monitorBusy"
+                        @change="manageMonitor(m, true, null, !m.upgrades)"
+                    />
+                    Upgrade this monitor’s 720p or 1080i copies to 1080p. Keep both files.
+                </label>
+                <p class="request-activity-hint">
+                    {{ m.summary
+                    }}<template v-if="m.lastCheck">
+                        · Last check {{ monitorTime(m.lastCheck) }} · Next {{ monitorTime(m.nextCheck) }}</template
+                    >
+                </p>
+            </article>
+            <h2 v-if="visibleRequests.length">Requests</h2>
+        </section>
+
         <div v-if="section === 'activity' && visibleRequests.length" class="request-activity">
             <article
                 v-for="(item, activityIndex) in visibleRequests"
@@ -417,7 +461,7 @@
             <span v-for="index in 12" :key="index" class="poster-placeholder" />
         </div>
 
-        <div v-else-if="!loading" class="empty-state request-empty">
+        <div v-else-if="!loading && (section !== 'activity' || !monitors.length)" class="empty-state request-empty">
             <span class="request-empty-icon" aria-hidden="true">
                 <svg class="ui-icon" viewBox="0 0 24 24">
                     <path
@@ -520,6 +564,45 @@
                             </button>
                         </div>
 
+                        <div
+                            v-if="
+                                canManage &&
+                                selected.releasePicker &&
+                                (selected.media.type === 'tv' || !selected.inLibrary || currentMonitor())
+                            "
+                            class="monitor-strip"
+                        >
+                            <div>
+                                <strong>{{ selected.media.type === "tv" ? "New episodes" : "Release monitor" }}</strong>
+                                <small v-if="currentMonitor()"
+                                    >{{ qualityLabel(currentMonitor().qualityProfile) }} ·
+                                    {{ currentMonitor().summary }}</small
+                                >
+                                <small v-else
+                                    >{{
+                                        selected.media.type === "tv"
+                                            ? "Episodes airing from today."
+                                            : "Check every 30 minutes."
+                                    }}
+                                    {{ monitorAction }}</small
+                                >
+                            </div>
+                            <button
+                                class="button secondary small"
+                                :disabled="monitorBusy"
+                                @click="manageMonitor(currentMonitor())"
+                            >
+                                {{
+                                    currentMonitor()
+                                        ? "Stop monitoring"
+                                        : selected.media.type === "tv"
+                                          ? "Follow new episodes"
+                                          : "Monitor release"
+                                }}
+                            </button>
+                        </div>
+                        <p v-if="monitorError" class="notice error-text" role="alert">{{ monitorError }}</p>
+
                         <section
                             v-if="selected.media.type === 'tv' && selected.seasons?.length"
                             class="request-seasons"
@@ -571,6 +654,26 @@
                                 </div>
 
                                 <div v-if="openSeason === season.number" class="request-episodes">
+                                    <div v-if="canManage && selected.releasePicker" class="monitor-strip">
+                                        <div>
+                                            <strong>Missing episodes</strong>
+                                            <small v-if="currentMonitor(season.number)"
+                                                >{{ qualityLabel(currentMonitor(season.number).qualityProfile) }} ·
+                                                {{ currentMonitor(season.number).summary }}</small
+                                            >
+                                            <small v-else
+                                                >Includes past and future episodes in this season.
+                                                {{ monitorAction }}</small
+                                            >
+                                        </div>
+                                        <button
+                                            class="button secondary small"
+                                            :disabled="monitorBusy"
+                                            @click="manageMonitor(currentMonitor(season.number), false, season.number)"
+                                        >
+                                            {{ currentMonitor(season.number) ? "Stop monitoring" : "Monitor missing" }}
+                                        </button>
+                                    </div>
                                     <p v-if="seasonLoading === season.number" class="request-detail-loading">
                                         Loading episodes…
                                     </p>
@@ -697,6 +800,48 @@ const qualityChoices = [
 const qualityProfile = ref(readQualityProfile());
 const results = ref([]);
 const requests = ref([]);
+const monitors = ref([]);
+const monitorBusy = ref(false);
+const monitorError = ref("");
+const monitorAction = computed(() =>
+    selected.value?.releasePicker === "manual"
+        ? "Review matches in Activity."
+        : `Download ${qualityLabel(qualityProfile.value)} matches automatically.`,
+);
+function currentMonitor(season = null) {
+    return selected.value?.monitors?.find(item => item.season === season);
+}
+function monitorLabel(m) {
+    if (m.media.type === "movie") return "Movie";
+    return m.season === null ? "New episodes" : seasonName(m.season);
+}
+function monitorTime(value) {
+    return new Date(value).toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+    });
+}
+async function manageMonitor(m, check = false, season = null, upgrades) {
+    if (monitorBusy.value || !canManage.value) return;
+    const generation = detailGeneration;
+    monitorBusy.value = true;
+    monitorError.value = "";
+    try {
+        if (m && check) await api.checkMonitor(m.id, upgrades);
+        else if (m) await api.stopMonitor(m.id);
+        else await api.followRelease({ media: selected.value.media, qualityProfile: qualityProfile.value, season });
+        if (disposed) return;
+        if (generation === detailGeneration && selected.value) await loadDetails();
+        if (props.section === "activity") await loadActivity();
+    } catch (caught) {
+        if (generation === detailGeneration && selected.value) monitorError.value = caught.message;
+        else error.value = caught.message;
+    } finally {
+        monitorBusy.value = false;
+    }
+}
 const loading = ref(false);
 const requesting = ref("");
 const cancelling = ref("");
@@ -936,6 +1081,7 @@ function isPastRequest(item) {
 async function openDetails(item, event) {
     detailOpener = event?.currentTarget ?? document.activeElement;
     selected.value = { ...item };
+    monitorError.value = "";
     detailError.value = "";
     openSeason.value = null;
     seasonData.value = {};
@@ -1082,6 +1228,7 @@ async function loadActivity(silent = false) {
         const snapshot = await api.activity(signal);
         if (signal.aborted) return;
         requests.value = snapshot.requests ?? [];
+        monitors.value = snapshot.monitors ?? [];
         jobs.value = snapshot.jobs ?? [];
         downloads.value = snapshot.downloads ?? [];
         imports.value = snapshot.imports ?? [];
@@ -1113,7 +1260,7 @@ async function loadActivity(silent = false) {
             if (dirty) {
                 dirty = false;
                 scheduleActivityRefresh(350);
-            } else if (requests.value.some(isActive) || !activityEvents)
+            } else if (monitors.value.length || requests.value.some(isActive) || !activityEvents)
                 scheduleActivityRefresh(activityEvents?.readyState === 1 ? 15000 : 5000);
         }
     }
@@ -1404,6 +1551,7 @@ function hasTechnicalDetails(item) {
 }
 
 function qualityLabel(profile) {
+    if (profile === "1080p-only") return "1080p upgrade";
     return { "1080p": "1080p", "4k": "4K", any: "Any quality" }[profile] ?? profile;
 }
 

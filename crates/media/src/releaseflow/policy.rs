@@ -111,6 +111,10 @@ pub(super) fn profile(name: &str) -> scoring::Profile {
         ..scoring::Profile::default()
     };
     match name.trim().to_lowercase().as_str() {
+        "1080p-only" => {
+            base.allowed_resolutions = names(&["1080p"]);
+            base.reject_unknown_resolution = true;
+        }
         "4k" => {
             base.allowed_resolutions = names(&["2160p", "1080p", "1080i", "720p", "576p", "480p"]);
         }
@@ -401,6 +405,7 @@ mod tests {
 
     #[test]
     fn profiles_swarm_and_keys() {
+        assert_eq!(profile("1080p-only").allowed_resolutions, ["1080p"]);
         assert!(profile("any").allowed_resolutions.is_empty() && !profile("any").reject_unknown_resolution);
         assert_eq!(profile(" 1080P "), profile("unknown profile"));
         let mut decision = ReleaseDecision { accepted: true, score: 10, reasons: Vec::new() };

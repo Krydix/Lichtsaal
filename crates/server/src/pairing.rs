@@ -300,6 +300,7 @@ mod tests {
             Router::new()
                 .route("/api/settings/quality", axum::routing::put(|| async { "ok" }))
                 .nest("/api/media/v1", Router::new().route("/settings/tmdb", get(|| async { "ok" })))
+                .route("/api/media/v1/requests/monitors", axum::routing::post(|| async { "ok" }))
                 .route("/api/media/v1/requests/123/releases", get(|| async { "ok" }))
                 .route("/api/vpn/config", axum::routing::put(|| async { "ok" }))
                 .route("/api/status", get(|| async { "ok" }))
@@ -338,6 +339,10 @@ mod tests {
         for path in ["/api/settings/languages", "/api/settings/series-option"] {
             let req = Request::put(path).header("cookie", &cookie).body(Body::empty()).unwrap();
             assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 403);
+        }
+        for (device, status) in [(&guest, 403), (&cookie, 200)] {
+            let follow = Request::post("/api/media/v1/requests/monitors").header("cookie", device).body(Body::empty()).unwrap();
+            assert_eq!(app.clone().oneshot(follow).await.unwrap().status(), status);
         }
         let release = "/api/media/v1/requests/123/releases";
         assert_eq!(access(app.clone(), release, &guest).await.unwrap().status(), 403);

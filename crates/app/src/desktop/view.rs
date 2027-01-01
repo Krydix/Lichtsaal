@@ -964,6 +964,9 @@ impl Ui<'_, '_> {
         if section == Films {
             actions = actions.child(self.request(item, item, json!({"kind":"movie"})));
         }
+        if section == Series || (section == Films && item["inLibrary"] != true) {
+            actions = actions.child(self.monitor_button(item, None));
+        }
         summary = summary.child(actions);
         let backdrop = [text(item, "fanart"), text(item, "backdropUrl")]
             .into_iter()
@@ -1052,6 +1055,7 @@ impl Ui<'_, '_> {
                         Action::Open(Page::Season(item.clone(), number)),
                     ))
                     .child(spacer())
+                    .child(self.monitor_button(item, Some(number)))
                     .child(self.request(item, season, json!({"kind":"season","season":number}))),
             );
         }
@@ -1129,6 +1133,26 @@ impl Ui<'_, '_> {
 }
 
 impl Ui<'_, '_> {
+    fn monitor_button(&self, item: &Value, season: Option<u64>) -> Div {
+        let path = "/api/media/v1/requests/monitors";
+        if let Some(m) = list(&item["monitors"]).iter().find(|m| m["season"].as_u64() == season) {
+            return row().child(self.button("Stop monitoring", remove(format!("{path}/{}", encode(text(m, "id"))))));
+        }
+        let label = if season.is_some() {
+            "Monitor missing"
+        } else if item["media"]["type"] == "movie" {
+            "Monitor release"
+        } else {
+            "Follow new episodes"
+        };
+        let body = json!({"media":item["media"],"season":season,"qualityProfile":self.d.quality});
+        let action = post(path, body);
+        let verb = if item["releasePicker"] == "manual" { "List matches for approval" } else { "Download matches automatically" };
+        let scope = if season.is_some() { "all missing episodes in this season" }
+            else if item["media"]["type"] == "movie" { "this movie" } else { "episodes airing from today onward" };
+        row().child(self.button(label, confirm(&format!("{verb} for {scope} · {}?", self.d.quality), action)))
+    }
+
     fn request(&self, item: &Value, target: &Value, scope: Value) -> Div {
         if target["inLibrary"] == true {
             return self.label("In library");

@@ -51,6 +51,14 @@ export const api = {
             headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {},
             body: JSON.stringify(payload),
         }),
+    followRelease: payload =>
+        request("/api/media/v1/requests/monitors", { method: "POST", body: JSON.stringify(payload) }),
+    stopMonitor: id => request(`/api/media/v1/requests/monitors/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    checkMonitor: (id, upgrades) =>
+        request(
+            `/api/media/v1/requests/monitors/${encodeURIComponent(id)}/check${upgrades === undefined ? "" : "?upgrades=" + upgrades}`,
+            { method: "POST" },
+        ),
     watchStatus: signal => request("/api/media/v1/watch", { signal }),
     watchMediaRequest: id => request(`/api/media/v1/requests/${encodeURIComponent(id)}/watch`, { method: "POST" }),
     watchPlayNow: () => request("/api/media/v1/watch/play", { method: "POST" }),

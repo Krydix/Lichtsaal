@@ -312,3 +312,33 @@ impl Db {
         )
     }
 }
+
+// A cancelled monitor request stays dismissed for the life of that follow.
+// A manual request that failed before the monitor started may be tried again.
+impl Store {
+    pub(crate) async fn monitor_coverage(
+        &self,
+        media: MediaRef,
+        ids: ExternalIds,
+        monitor: String,
+    ) -> AppResult<std::collections::HashSet<RequestScope>> {
+        self.call(move |db| {
+            let rows = query_all(
+                &db.conn,
+                &format!("{REQUEST_SELECT} WHERE media_type=? AND (status NOT IN ('cancelled','failed') OR correlation_id=?)"),
+                params![media.media_type.as_str(), monitor],
+                request_from_row,
+            )?;
+            Ok(rows
+                .into_iter()
+                .filter(|r| {
+                    r.media == media
+                        || r.external_ids.get(&media.source) == Some(&media.id)
+                        || ids.iter().any(|(source, id)| !id.is_empty() && r.external_ids.get(source) == Some(id))
+                })
+                .map(|r| r.scope)
+                .collect())
+        })
+        .await
+    }
+}

@@ -2,6 +2,8 @@
 //! operations every adapter (HTTP, job runner, supervisors) goes through.
 
 pub mod autopick;
+mod monitor;
+pub use monitor::{MonitorCommand, ReleaseMonitor};
 mod ports;
 mod service;
 mod service_downloads;
