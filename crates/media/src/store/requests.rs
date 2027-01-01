@@ -122,8 +122,18 @@ impl Db {
         query_all(&self.conn, &sql, params_from_iter(active), request_from_row)
     }
 
+    /// A failed request is left out once the same title was requested again:
+    /// the newer request stands for both.
     pub(super) fn list_requests(&mut self, limit: i64) -> AppResult<Vec<MediaRequest>> {
-        query_all(&self.conn, &format!("{REQUEST_SELECT} {}", newest_active_first("media_requests", "id", "created_at")), [limit], request_from_row)
+        let visible = format!(
+            "(SELECT * FROM media_requests old WHERE old.status <> '{}' OR NOT EXISTS (
+                SELECT 1 FROM media_requests new
+                WHERE new.media_source = old.media_source AND new.media_type = old.media_type AND new.media_id = old.media_id
+                  AND new.scope_kind = old.scope_kind AND new.season IS old.season AND new.episode IS old.episode
+                  AND (new.created_at, new.id) > (old.created_at, old.id)))",
+            RequestStatus::Failed.as_str()
+        );
+        query_all(&self.conn, &format!("{REQUEST_SELECT} {}", newest_active_first(&visible, "id", "created_at")), [limit], request_from_row)
     }
 
     pub(super) fn merge_request_external_ids(&mut self, id: String, ids: ExternalIds) -> AppResult<MediaRequest> {
