@@ -372,3 +372,24 @@ async fn running_work_is_listed_before_newer_finished_work_and_history_is_pruned
     assert_eq!(service.list_downloads("", 100).await.unwrap().len(), 5);
     assert_eq!(service.latest_request_release_search(&running.request.id).await.unwrap().items.len(), 1);
 }
+
+#[tokio::test]
+async fn requesting_a_failed_title_again_shows_one_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open_store(directory.path()).await;
+    let service = plain_service(&store);
+    let season = |number| request_command(MediaType::Tv, "1", "Show", RequestScope { kind: ScopeKind::Season, season: Some(number), episode: None });
+    let mut last = String::new();
+    for _ in 0..3 {
+        let request = service.create_request(season(1)).await.unwrap();
+        service.fail_request_search(&request.id, "user:test", "nothing").await.unwrap();
+        last = request.id;
+    }
+    let other = service.create_request(season(2)).await.unwrap();
+    service.fail_request_search(&other.id, "user:test", "nothing").await.unwrap();
+    let listed: Vec<String> = service.list_requests(100).await.unwrap().into_iter().map(|request| request.id).collect();
+    assert_eq!(listed, [other.id, last.clone()]);
+    service.retry_request(&last, "user:test").await.unwrap();
+    assert_eq!(service.create_request(season(1)).await.unwrap().id, last);
+    assert_eq!(service.list_requests(100).await.unwrap().len(), 2);
+}
