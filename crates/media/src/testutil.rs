@@ -15,6 +15,7 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct FixtureSearcher {
     pub parsed: ParsedRelease,
+    pub reasons: Vec<DecisionReason>,
     pub title_suffix: String,
     pub download_url: String,
     pub size: i64,
@@ -28,6 +29,7 @@ impl Default for FixtureSearcher {
     fn default() -> Self {
         Self {
             parsed: ParsedRelease::default(),
+            reasons: Vec::new(),
             title_suffix: String::new(),
             download_url: "magnet:?xt=urn:btih:fixture".to_string(),
             size: 0,
@@ -61,7 +63,7 @@ impl ReleaseSearcher for FixtureSearcher {
                 download_url: self.download_url.clone(),
                 size: self.size,
                 parsed: self.parsed.clone(),
-                decision: ReleaseDecision { accepted: true, score: 100, reasons: Vec::new() },
+                decision: ReleaseDecision { accepted: true, score: 100, reasons: self.reasons.clone() },
                 ..ReleaseCandidate::default()
             }).collect(),
             ..ReleaseSearchResult::default()

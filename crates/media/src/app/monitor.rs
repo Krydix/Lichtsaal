@@ -258,6 +258,9 @@ impl Service {
             if upgrade {
                 result.items.retain(|candidate| candidate.parsed.resolution == "1080p");
             }
+            // A monitor keeps looking, so it waits for the requested quality. Only a
+            // request someone made takes a fallback.
+            result.items.retain(|candidate| autopick::fallback_level(candidate) == 0);
             m.cursor = (m.cursor + 1) % scopes.len();
             if autopick::auto_pick(&result.items, &autopick::BALANCED).is_none() {
                 if !result.indexers.is_empty() && result.indexers.iter().all(|i| !i.error.is_empty()) {

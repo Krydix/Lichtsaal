@@ -715,6 +715,27 @@ async fn monitor_upgrades_only_its_own_completed_fallback_once() {
 }
 
 #[tokio::test]
+async fn monitor_waits_for_the_requested_quality() {
+    let service_for = |store: &Store, code: Option<&str>| {
+        let reasons = code.map(|code| DecisionReason { code: code.into(), kind: REASON_SCORE.into(), ..Default::default() }).into_iter().collect();
+        let searcher = FixtureSearcher { reasons, ..Default::default() };
+        Service::new(store.clone(), Some(Arc::new(FakeCatalog)), Some(Arc::new(searcher)), Bus::new())
+    };
+    let api = api_with(|store| (service_for(store, Some(REASON_LOWER_RESOLUTION)), None)).await;
+    api.service.create_indexer(torznab_command("Fixture")).await.unwrap();
+    let m = api.send("POST", MONITORS, &[], Some(follow_body())).await.json();
+    let id = m["id"].as_str().unwrap();
+    api.service.check_due(&EpisodeLibrary).await.unwrap();
+    assert!(api.service.monitors().await.unwrap()[0].summary.starts_with("Waiting for a match"));
+    for (code, requests) in [(Some(REASON_UNKNOWN_RESOLUTION), 0), (None, 1)] {
+        let service = service_for(&api.store, code);
+        service.check_now(id, None).await.unwrap();
+        service.check_due(&EpisodeLibrary).await.unwrap();
+        assert_eq!(service.list_requests(20).await.unwrap().len(), requests, "{code:?}");
+    }
+}
+
+#[tokio::test]
 async fn monitor_waits_for_vpn_and_never_treats_an_unavailable_library_as_empty() {
     struct Offline;
     #[async_trait]
