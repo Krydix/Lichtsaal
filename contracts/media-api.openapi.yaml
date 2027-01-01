@@ -295,7 +295,12 @@ paths:
             operationId: checkReleaseMonitor
             parameters:
                 - { name: id, in: path, required: true, schema: { type: string } }
-                - { name: upgrades, in: query, schema: { type: boolean }, description: Enable or disable upgrades for a 1080p monitor }
+                - {
+                      name: upgrades,
+                      in: query,
+                      schema: { type: boolean },
+                      description: Enable or disable upgrades for a 1080p monitor,
+                  }
             responses:
                 "200":
                     description: Check queued
